@@ -1,0 +1,12 @@
+/target/
+/.cargo-home/
+/config.toml
+/web/node_modules/
+/web/dist/
+/web/coverage/
+.env
+*.log
+*.tsbuildinfo
+.DS_Store
+coverage/
+.pnpm-store/

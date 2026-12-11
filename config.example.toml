@@ -1,0 +1,14 @@
+# Local development configuration. Do not put credentials in this file.
+
+[server]
+listen_addr = "127.0.0.1:8080"
+
+[logging]
+filter = "tianqu_gateway=info,tower_http=info"
+# Human-readable locally; use "json" for machine parsing in deployment.
+format = "pretty"
+
+# Local-only interactive API documentation. Keep disabled on untrusted networks
+# until the admin authentication boundary is available.
+[docs]
+enabled = true
