@@ -24,12 +24,108 @@ body,
   min-height: 100vh;
 }
 
+.admin-main {
+  min-width: 0;
+}
+
 .admin-sider {
   border-right: 1px solid #edf0f5;
 }
 
+/* antd draws a second line on its root menu (inline when expanded, vertical
+   when collapsed); the sider already provides the single rail line the handle
+   rides on. One class more specific than antd's own rule, so it wins
+   regardless of style injection order. */
+.admin-sider .ant-menu-root.ant-menu-light.ant-menu-inline,
+.admin-sider .ant-menu-root.ant-menu-light.ant-menu-vertical {
+  border-inline-end: 0;
+}
+
+/* The handle rides on the sider's right border line, so the rail must follow
+   the sider width without clipping the half that sticks out. `display: flex`
+   keeps the sider stretched to the full shell height inside the rail. */
+.admin-sider-rail {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.admin-sider-handle {
+  position: absolute;
+  top: 50%;
+  right: -14px;
+  z-index: 1;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid #dfe3ea;
+  border-radius: 50%;
+  color: #8a94a6;
+  background: #fff;
+  box-shadow:
+    0 1px 2px rgb(23 35 61 / 4%),
+    0 4px 12px rgb(23 35 61 / 6%);
+  cursor: pointer;
+  transition:
+    color 0.2s,
+    background-color 0.2s,
+    border-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.08s;
+}
+
+/* Invisible 36px hit area around the 28px circle. */
+.admin-sider-handle::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+}
+
+.admin-sider-handle__icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  transition: transform 0.2s ease;
+}
+
+.admin-sider-handle[aria-expanded="false"] .admin-sider-handle__icon {
+  transform: rotate(180deg);
+}
+
+.admin-sider-handle:hover {
+  border-color: rgb(22 119 255 / 45%);
+  color: #1677ff;
+  box-shadow:
+    0 2px 4px rgb(22 119 255 / 8%),
+    0 6px 16px rgb(22 119 255 / 16%);
+}
+
+.admin-sider-handle:active {
+  background: #f0f7ff;
+  box-shadow: 0 1px 2px rgb(22 119 255 / 8%);
+  transform: scale(0.94);
+  transition-duration: 0.08s;
+}
+
+.admin-sider-handle:focus-visible {
+  outline: 2px solid #1677ff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-sider-handle,
+  .admin-sider-handle__icon {
+    transition: none;
+  }
+}
+
 .admin-brand {
   display: flex;
+  overflow: hidden;
   align-items: center;
   gap: 12px;
   height: 72px;
@@ -67,10 +163,19 @@ body,
   font-size: 12px;
 }
 
+.admin-sider.ant-layout-sider-collapsed .admin-brand {
+  padding: 0 22px;
+}
+
+.admin-sider.ant-layout-sider-collapsed .admin-brand__text {
+  display: none;
+}
+
 .admin-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   height: 72px;
   padding: 0 28px;
   border-bottom: 1px solid #edf0f5;
@@ -79,6 +184,29 @@ body,
 
 .admin-header .ant-typography {
   margin: 0;
+}
+
+.admin-header__leading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.admin-header__title {
+  min-width: 0;
+}
+
+.admin-nav-toggle {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  font-size: 18px;
+}
+
+.admin-nav-toggle:focus-visible {
+  outline: 2px solid #1677ff;
+  outline-offset: 2px;
 }
 
 .admin-header__eyebrow {
@@ -92,9 +220,18 @@ body,
 
 .admin-content {
   width: 100%;
+  min-width: 0;
   max-width: 1440px;
   margin: 0 auto;
   padding: 24px 28px;
+}
+
+.admin-mobile-drawer .ant-drawer-body {
+  padding: 0;
+}
+
+.admin-mobile-drawer .admin-brand {
+  border-bottom: 1px solid #edf0f5;
 }
 
 .overview-page {
@@ -146,6 +283,7 @@ body,
 
 .admin-header__account {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 16px;
 }
@@ -234,7 +372,16 @@ body,
 
 @media (max-width: 768px) {
   .admin-header {
-    padding: 0 18px;
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .admin-header__leading {
+    gap: 8px;
+  }
+
+  .admin-header__eyebrow {
+    display: none;
   }
 
   .admin-content {
@@ -254,5 +401,18 @@ body,
   .role-editor {
     align-items: stretch;
     flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-shell *,
+  .admin-mobile-navigation-root,
+  .admin-mobile-navigation-root *,
+  .ant-tooltip,
+  .ant-tooltip * {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

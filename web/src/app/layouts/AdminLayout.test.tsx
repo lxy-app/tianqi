@@ -1,12 +1,13 @@
-import { screen } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionContext } from '../../features/auth/session-context';
 import type { Session } from '../../features/auth/types';
 import { redirectToLogin } from '../../shared/api/navigation';
 import { emptyResponse, jsonResponse } from '../../test/http';
 import { renderWithProviders } from '../../test/render';
+import { setMockViewportWidth } from '../../test/setup';
 import { AdminLayout } from './AdminLayout';
 
 vi.mock('../../shared/api/navigation', async (importOriginal) => {
@@ -14,6 +15,8 @@ vi.mock('../../shared/api/navigation', async (importOriginal) => {
     await importOriginal<typeof import('../../shared/api/navigation')>();
   return { ...actual, redirectToLogin: vi.fn() };
 });
+
+const sidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
 
 const session: Session = {
   user: {
@@ -28,15 +31,24 @@ const session: Session = {
   expires_at: '2026-12-12T02:00:00Z',
 };
 
-function renderLayout() {
+function renderLayout(initialPath = '/admin/overview') {
   return renderWithProviders(
     <SessionContext.Provider value={session}>
-      <MemoryRouter initialEntries={['/admin/overview']}>
+      <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route element={<AdminLayout />}>
             <Route
               path="/admin/overview"
               element={<div>概览内容</div>}
+            />
+            <Route path="/admin/users" element={<div>用户列表内容</div>} />
+            <Route
+              path="/admin/users/:id"
+              element={<div>用户详情内容</div>}
+            />
+            <Route
+              path="/admin/audit-events"
+              element={<div>审计内容</div>}
             />
           </Route>
         </Routes>
@@ -46,9 +58,253 @@ function renderLayout() {
 }
 
 describe('AdminLayout', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.clearAllMocks();
+    setMockViewportWidth(1280);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('collapses to an accessible icon navigation and expands with the keyboard', async () => {
+    const user = userEvent.setup();
+    renderLayout();
+
+    const collapseButton = screen.getByRole('button', { name: '收起侧边栏' });
+    expect(collapseButton).toHaveAttribute('aria-expanded', 'true');
+    expect(collapseButton).toHaveAttribute(
+      'aria-controls',
+      'admin-desktop-navigation',
+    );
+    expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
+      'width: 224px',
+    );
+    expect(
+      screen.getByRole('menuitem', { name: '运行概览' }),
+    ).toHaveAttribute('aria-current', 'page');
+
+    await user.click(collapseButton);
+
+    const expandButton = screen.getByRole('button', { name: '展开侧边栏' });
+    expect(expandButton).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
+      'width: 80px',
+    );
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
+
+    const usersMenuItem = screen.getByRole('menuitem', { name: '用户管理' });
+    await user.hover(usersMenuItem);
+    expect(
+      await screen.findByRole('tooltip', { name: '用户管理' }),
+    ).toBeInTheDocument();
+    await user.click(usersMenuItem);
+
+    expect(await screen.findByText('用户列表内容')).toBeInTheDocument();
+    expect(usersMenuItem).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByText('概览内容')).not.toBeInTheDocument();
+
+    expandButton.focus();
+    await user.keyboard(' ');
+
+    expect(
+      screen.getByRole('button', { name: '收起侧边栏' }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBe('false');
+  });
+
+  it('mounts the collapse handle on the sidebar rail instead of the header', () => {
+    renderLayout();
+
+    const handle = screen.getByRole('button', { name: '收起侧边栏' });
+    const header = screen.getByRole('banner');
+
+    expect(handle).toHaveClass('admin-sider-handle');
+    expect(handle.parentElement).toContainElement(
+      document.getElementById('admin-desktop-navigation'),
+    );
+    expect(header).not.toContainElement(handle);
+    expect(
+      within(header).queryByRole('button', { name: /侧边栏/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('restores the desktop preference after remounting', async () => {
+    const user = userEvent.setup();
+    const firstRender = renderLayout();
+
+    await user.click(screen.getByRole('button', { name: '收起侧边栏' }));
+    firstRender.unmount();
+    renderLayout();
+
+    expect(
+      screen.getByRole('button', { name: '展开侧边栏' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
+      'width: 80px',
+    );
+  });
+
+  it.each(['invalid', '1', 'TRUE'])(
+    'falls back to expanded navigation for the invalid stored value %s',
+    (value) => {
+      window.localStorage.setItem(sidebarStorageKey, value);
+      renderLayout();
+
+      expect(
+        screen.getByRole('button', { name: '收起侧边栏' }),
+      ).toHaveAttribute('aria-expanded', 'true');
+      expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
+        'width: 224px',
+      );
+    },
+  );
+
+  it('keeps navigation usable when local storage is unavailable', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage is blocked', 'SecurityError');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage is blocked', 'SecurityError');
+    });
+    renderLayout();
+
+    await user.click(screen.getByRole('button', { name: '收起侧边栏' }));
+
+    expect(
+      screen.getByRole('button', { name: '展开侧边栏' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('menuitem', { name: '运行概览' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('keeps user detail routes selected under user management', () => {
+    renderLayout('/admin/users/user-2');
+
+    expect(screen.getByRole('heading', { name: '用户详情' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '用户管理' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('opens mobile navigation, moves focus inside, and closes after routing', async () => {
+    const user = userEvent.setup();
+    setMockViewportWidth(390);
+    renderLayout();
+
+    expect(document.getElementById('admin-desktop-navigation')).toBeNull();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: '打开导航菜单' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveAttribute(
+      'aria-controls',
+      'admin-mobile-navigation',
+    );
+
+    await user.click(trigger);
+
+    const drawer = await screen.findByRole('dialog', { name: '导航菜单' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() =>
+      expect(drawer).toContainElement(
+        document.activeElement as HTMLElement | null,
+      ),
+    );
+    await user.click(within(drawer).getByRole('menuitem', { name: '用户管理' }));
+
+    expect(await screen.findByText('用户列表内容')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it('closes mobile navigation with Escape, the mask, and the close button', async () => {
+    const user = userEvent.setup();
+    setMockViewportWidth(390);
+    renderLayout();
+
+    const trigger = screen.getByRole('button', { name: '打开导航菜单' });
+    await user.click(trigger);
+    await screen.findByRole('dialog', { name: '导航菜单' });
+    await user.keyboard('{Escape}');
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    await user.click(trigger);
+    await screen.findByRole('dialog', { name: '导航菜单' });
+    const mask = document.querySelector('.ant-drawer-mask');
+    expect(mask).toBeInTheDocument();
+    await user.click(mask as HTMLElement);
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+
+    await user.click(trigger);
+    const drawer = await screen.findByRole('dialog', { name: '导航菜单' });
+    await user.click(
+      within(drawer).getByRole('button', { name: '关闭导航菜单' }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBeNull();
+  });
+
+  it('isolates temporary mobile state from the persisted desktop preference', async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(sidebarStorageKey, 'true');
+    renderLayout();
+
+    expect(screen.getByRole('button', { name: '展开侧边栏' })).toBeVisible();
+    act(() => setMockViewportWidth(390));
+    expect(screen.queryByRole('button', { name: '展开侧边栏' })).toBeNull();
+
+    const trigger = screen.getByRole('button', { name: '打开导航菜单' });
+    await user.click(trigger);
+    await screen.findByRole('dialog', { name: '导航菜单' });
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
+
+    act(() => setMockViewportWidth(1280));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '展开侧边栏' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    act(() => setMockViewportWidth(390));
+    expect(
+      screen.getByRole('button', { name: '打开导航菜单' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('switches between desktop and mobile navigation at exactly 992px', () => {
+    setMockViewportWidth(992);
+    renderLayout();
+
+    expect(screen.getByRole('button', { name: '收起侧边栏' })).toBeVisible();
+    act(() => setMockViewportWidth(991));
+    expect(screen.getByRole('button', { name: '打开导航菜单' })).toBeVisible();
+    expect(document.getElementById('admin-desktop-navigation')).toBeNull();
+
+    act(() => setMockViewportWidth(992));
+    expect(screen.getByRole('button', { name: '收起侧边栏' })).toBeVisible();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('shows the current user and logs out through a same-origin POST', async () => {
     const user = userEvent.setup();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(emptyResponse()));
+    window.localStorage.setItem(sidebarStorageKey, 'true');
     renderLayout();
 
     expect(screen.getByText('当前管理员')).toBeInTheDocument();
@@ -63,6 +319,7 @@ describe('AdminLayout', () => {
       credentials: 'same-origin',
     });
     expect(new Headers(init?.headers).has('Origin')).toBe(false);
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
   });
 
   it('does not report a successful logout when the backend rejects it', async () => {
