@@ -385,7 +385,7 @@ mod tests {
 
         assert_eq!(
             config.listen_addr(),
-            SocketAddr::from(([127, 0, 0, 1], 8080))
+            SocketAddr::from(([127, 0, 0, 1], 9090))
         );
         assert_eq!(config.log_filter(), "tianqu_gateway=info,tower_http=info");
         assert_eq!(config.log_format(), LogFormat::Pretty);

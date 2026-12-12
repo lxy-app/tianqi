@@ -1,0 +1,572 @@
+# 天衢部署与 Dex 配置指南
+
+> 适用版本：当前工作区 `tianqu-gateway` / `tq` 0.1.0，Dex 2.46.x。
+>
+> 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Provider 转发、MCP、Casbin、数据面 Token、SCIM、KMS/Vault 尚未实现，不应在部署时视为已开放能力。
+
+## 1. 部署形态
+
+当前推荐拓扑：
+
+```text
+浏览器
+   │ HTTPS
+   ▼
+gateway.example.com（Nginx）
+   ├── /、/admin/*              → web/dist 中的 React SPA
+   ├── /auth/*、/api/*、/docs/*  → tianqu-gateway 127.0.0.1:8080
+   ├── /api-docs/*              → tianqu-gateway
+   └── /v1/*                    → tianqu-gateway（当前未注册路径返回 404）
+                                      │
+                                      ▼
+                              tianqu PostgreSQL 数据库
+
+tianqu-gateway ──HTTPS Discovery/Token──▶ dex.example.com/dex
+                                              │
+                                              ▼
+                                    企业 OIDC IdP 与 Dex 数据库
+```
+
+关键约束：
+
+- SPA 和网关生产上必须同源。Rust 二进制**不内嵌前端静态文件**，由 Nginx 或其他同源入口同时托管 `web/dist` 和反向代理 API。
+- `tianqu-gateway` 只读取启动时工作目录下的 `config.toml`，不读取 `.env` 或 `TIANQU_*` 环境变量。
+- PostgreSQL 是用户、角色、会话和审计的权威存储，最低版本为 **18**；网关启动时自动执行迁移。
+- 网关与 Dex 的 `issuer`、`redirect_uri` 必须精确一致，路径和末尾 `/` 都不能随意改变。
+- 当前登出只撤销网关会话，不注销 Dex 或上游企业 IdP，也不会把 ID Token 放进登出 URL。
+
+示例域名如下，实施时全部替换为实际值：
+
+| 名称 | 示例 |
+|---|---|
+| 管理产品外部地址 | `https://gateway.example.com` |
+| Dex issuer | `https://dex.example.com/dex` |
+| 网关回调 | `https://gateway.example.com/auth/callback` |
+| Dex 连接器回调 | `https://dex.example.com/dex/callback` |
+| 数据库 | `db.example.com:5432` |
+
+## 2. 本地开发：启动完整登录流程
+
+准备以下工具：
+
+- Rust 1.95.0（含 `rustfmt`、`clippy`），由仓库 `rust-toolchain.toml` 固定。
+- Node.js 22.12+ 与 pnpm 10+。
+- 可用的 Docker 守护进程。
+
+本地使用 Docker 启动 PostgreSQL 和 Dex 的 `mockCallback` 连接器。该连接器只用于联调，**不得用于生产**。
+
+### 2.1 启动 PostgreSQL
+
+```bash
+docker run -d \
+  --name tianqu-dev-pg \
+  -e POSTGRES_USER=tianqu \
+  -e POSTGRES_PASSWORD=tianqu \
+  -e POSTGRES_DB=tianqu \
+  -p 127.0.0.1:5432:5432 \
+  postgres:18
+```
+
+若本机 5432 已占用，修改映射端口，并同步修改 `config.toml` 的 `database.url`。
+
+### 2.2 配置本地 Dex
+
+创建被 Git 忽略的目录和文件 `dev/dex.yaml`：
+
+```bash
+mkdir -p dev
+```
+
+写入：
+
+```yaml
+issuer: http://127.0.0.1:5556/dex
+
+storage:
+  type: sqlite3
+  config:
+    file: /tmp/dex-dev.db
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  responseTypes: ["code"]
+  grantTypes: ["authorization_code"]
+  pkce:
+    enforce: true
+    codeChallengeMethodsSupported: ["S256"]
+
+staticClients:
+  - id: tianqu-local
+    secret: local-dex-client-secret
+    name: Tianqu Local Development
+    redirectURIs:
+      - http://127.0.0.1:5173/auth/callback
+
+connectors:
+  - type: mockCallback
+    id: mock
+    name: Mock
+
+logger:
+  level: info
+```
+
+启动 Dex：
+
+```bash
+docker run -d \
+  --name tianqu-dev-dex \
+  -p 127.0.0.1:5556:5556 \
+  -v "$PWD/dev/dex.yaml:/etc/dex/config.yaml:ro" \
+  ghcr.io/dexidp/dex:v2.46.1 \
+  dex serve /etc/dex/config.yaml
+```
+
+挂载源必须是已存在文件的绝对路径。若 5556 已被其他服务占用，同时修改 Dex `issuer`、Docker 端口映射和 `config.toml` 的 `auth.issuer`，不能仅改其中一个。
+
+检查 Discovery：
+
+```bash
+curl http://127.0.0.1:5556/dex/.well-known/openid-configuration
+```
+
+返回的 `issuer` 必须为 `http://127.0.0.1:5556/dex`，签名算法列表应包含 `RS256`。
+
+### 2.3 启动网关和管理前端
+
+```bash
+cp config.example.toml config.toml
+make web-install
+cargo run
+```
+
+另开终端：
+
+```bash
+pnpm --dir web dev
+```
+
+开发服务器监听 `http://127.0.0.1:5173`，并将 `/api`、`/auth` 代理到 `127.0.0.1:9090`。
+
+### 2.4 初始化第一个平台管理员
+
+`config.example.toml` 中的 `bootstrap_subject = "local-admin-sub"` 是占位值，不是 mock 用户的真实 subject。
+
+1. 暂时保持占位值，访问 `http://127.0.0.1:5173/admin/overview`。
+2. 按页面跳转完成 Dex mock 登录和授权。此时用户已建档但没有管理角色，返回 403 是预期行为。
+3. 在同一浏览器访问 `http://127.0.0.1:5173/auth/session`，复制 JSON 中的 `user.subject`。
+4. 将该值写入 `config.toml`：
+
+   ```toml
+   bootstrap_subject = "替换为 /auth/session 返回的 subject"
+   ```
+
+5. 重启 `cargo run`，再次登录。`/auth/session` 应包含：
+
+   ```json
+   {
+     "user": {
+       "roles": ["platform_admin"]
+     }
+   }
+   ```
+
+6. 打开 `http://127.0.0.1:5173/admin/users`，确认可以查看用户、角色和审计事件。
+
+只有系统当前没有活跃平台管理员，且 `(issuer, subject)` 与配置完全匹配时，才会授予 `platform_admin`。生产完成初始化后建议移除 `bootstrap_subject` 并重启，避免未来异常状态下再次触发 bootstrap；同时应另行准备受控的 break-glass 运维流程。
+
+本地停止环境：
+
+```bash
+docker rm -f tianqu-dev-dex tianqu-dev-pg
+```
+
+这会删除容器中的本地开发数据。
+
+## 3. 生产构建
+
+在构建机执行：
+
+```bash
+make web-install
+make verify-all
+cargo build --release --workspace --locked
+pnpm --dir web build
+```
+
+主要产物：
+
+| 产物 | 用途 |
+|---|---|
+| `target/release/tianqu-gateway` | 网关服务 |
+| `target/release/tq` | 独立 CLI；当前 quota/recharge 仍是失败退出的占位命令，不是网关必需组件 |
+| `web/dist/` | Nginx 托管的管理 SPA |
+| `crates/tianqu-gateway/migrations/` | 构建时嵌入网关，启动时自动迁移；运行机不需要另行执行 SQL 文件 |
+
+建议目录：
+
+```text
+/etc/tianqu/
+├── config.toml
+└── secrets/
+    ├── database-url
+    ├── dex-client-secret
+    └── postgres-ca.crt
+
+/opt/tianqu/
+├── bin/tianqu-gateway
+└── web/                 # web/dist 的全部内容
+```
+
+创建服务账户和目录：
+
+```bash
+sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin tianqu
+sudo install -d -m 0755 /opt/tianqu/bin /opt/tianqu/web
+sudo install -d -m 0750 -o root -g tianqu /etc/tianqu /etc/tianqu/secrets
+sudo install -m 0755 target/release/tianqu-gateway /opt/tianqu/bin/tianqu-gateway
+sudo cp -a web/dist/. /opt/tianqu/web/
+```
+
+## 4. 配置生产 Dex
+
+### 4.1 准备数据库
+
+建议 Dex 与天衢使用不同数据库和不同数据库账户。Dex 会自动迁移，且其数据库中还包含签名密钥等敏感数据，必须限制网络与 ACL，并启用备份。
+
+示例（密码仅为占位）：
+
+```sql
+CREATE USER dex WITH PASSWORD '替换为独立强密码';
+CREATE DATABASE dex_db OWNER dex;
+
+CREATE USER tianqu WITH PASSWORD '替换为另一独立强密码';
+CREATE DATABASE tianqu OWNER tianqu;
+```
+
+当前网关启动时使用同一数据库账户执行迁移和业务读写，因此该账户需要迁移所需的建表/改表权限。不要给网关账户授予其他数据库的权限。
+
+### 4.2 Dex 配置示例
+
+以下配置展示 PostgreSQL 存储、企业 OIDC 连接器和天衢机密客户端。将所有 `REPLACE_*` 替换为真实值，并将渲染后的文件限制为 Dex 服务账户可读。
+
+```yaml
+issuer: https://dex.example.com/dex
+
+storage:
+  type: postgres
+  config:
+    host: db.example.com
+    port: 5432
+    database: dex_db
+    user: dex
+    password: REPLACE_WITH_DEX_DATABASE_PASSWORD
+    ssl:
+      mode: verify-full
+      caFile: /etc/dex/secrets/postgres-ca.crt
+
+web:
+  http: 127.0.0.1:5556
+
+oauth2:
+  responseTypes: ["code"]
+  grantTypes: ["authorization_code"]
+  pkce:
+    enforce: true
+    codeChallengeMethodsSupported: ["S256"]
+
+staticClients:
+  - id: tianqu-prod
+    secret: REPLACE_WITH_TIANQU_CLIENT_SECRET
+    name: Tianqu AI Gateway
+    redirectURIs:
+      - https://gateway.example.com/auth/callback
+
+connectors:
+  - type: oidc
+    id: corporate
+    name: Corporate IdP
+    config:
+      issuer: https://idp.example.com
+      clientID: $CORPORATE_OIDC_CLIENT_ID
+      clientSecret: $CORPORATE_OIDC_CLIENT_SECRET
+      redirectURI: https://dex.example.com/dex/callback
+      scopes:
+        - profile
+        - email
+        - groups
+      # 只有确认企业 IdP 的 groups 更新语义后才启用；组信息可能在下一次登录前保持旧值。
+      insecureEnableGroups: true
+      # 若 ID Token 缺少所需 claims，可按实际 IdP 能力启用：
+      # getUserInfo: true
+      # 非标准 claims 按实际字段映射，例如：
+      # claimMapping:
+      #   email: mail
+      #   groups: roles
+
+logger:
+  level: info
+```
+
+注意事项：
+
+- `clientID` / `clientSecret` 以 `$` 开头时由 Dex 从环境变量读取；这是 Dex 连接器的配置能力，不要据此假设天衢的 TOML 也支持环境变量。
+- 在企业 IdP 中为 Dex 注册 `https://dex.example.com/dex/callback`，在 Dex `staticClients` 中为天衢注册 `https://gateway.example.com/auth/callback`，两者不能混用。
+- 不建议开启 `insecureSkipEmailVerified`。用户主键使用 Dex 返回的 `(iss, sub)`，不使用邮箱。
+- 天衢只将 groups 作为用户资料展示，不会把 IdP 的 group/role claim 自动映射为管理角色。管理角色由本地平台管理员显式分配。
+- Dex 的 PostgreSQL `ssl.mode` 默认严格程度以所用版本为准，生产应显式配置 CA 和证书校验。
+- Dex 配置文件本身包含数据库密码和天衢 client secret，应通过部署系统的 secret 渲染/挂载能力生成并限制权限，不能提交到仓库。
+- Dex 由独立 Nginx/Ingress 以 `https://dex.example.com/dex` 对外提供 HTTPS。不要把明文 HTTP 的 5556 直接暴露到非回环网络。
+
+更多字段以 [Dex OIDC 连接器](https://dexidp.io/docs/connectors/oidc/) 和 [Dex 存储配置](https://dexidp.io/docs/configuration/storage/) 为准。
+
+## 5. 配置天衢网关
+
+### 5.1 写入 secret 文件
+
+将以下内容分别写入 `/etc/tianqu/secrets/database-url` 和 `/etc/tianqu/secrets/dex-client-secret`，不要通过 shell 历史或进程参数传递真实值：
+
+```text
+postgres://tianqu:URL编码后的数据库密码@db.example.com:5432/tianqu?sslmode=verify-full&sslrootcert=%2Fetc%2Ftianqu%2Fsecrets%2Fpostgres-ca.crt
+```
+
+```text
+与 Dex staticClients.secret 完全一致的随机客户端密钥
+```
+
+同时放入 PostgreSQL CA 文件，并设置权限：
+
+```bash
+sudo chown root:tianqu /etc/tianqu/secrets/*
+sudo chmod 0640 /etc/tianqu/secrets/*
+```
+
+数据库密码和 `sslrootcert` 路径需要进行 URL 编码。secret 文件只去除末尾 CR/LF，不会去除空格。
+
+### 5.2 创建 `/etc/tianqu/config.toml`
+
+```toml
+[server]
+listen_addr = "127.0.0.1:8080"
+
+[logging]
+filter = "tianqu_gateway=info,tower_http=info"
+format = "json"
+
+[docs]
+enabled = false
+
+[database]
+url_file = "/etc/tianqu/secrets/database-url"
+max_connections = 10
+
+[auth]
+issuer = "https://dex.example.com/dex"
+client_id = "tianqu-prod"
+client_secret_file = "/etc/tianqu/secrets/dex-client-secret"
+public_origin = "https://gateway.example.com"
+# Nginx 与网关同机时通常为 127.0.0.1；不同主机/容器时填写网关实际看到的代理 IP。
+trusted_proxies = ["127.0.0.1"]
+# 首次初始化时填入真实 subject；完成后建议移除此项。
+bootstrap_subject = "REPLACE_WITH_INITIAL_ADMIN_SUBJECT"
+session_idle_minutes = 30
+session_absolute_hours = 8
+cookie_secure = true
+```
+
+配置要点：
+
+- `public_origin` 只能包含 scheme、host 和可选端口，不能带路径、查询参数或用户信息。
+- `trusted_proxies` 是精确 IP 列表，不是 CIDR 或 DNS 名称。未列出的直接连接不会信任 `X-Forwarded-For`。
+- 代理必须覆盖客户端传入的 `X-Forwarded-For`，不能在未知前缀后继续追加并把它当作真实客户端。
+- `database.max_connections × 网关节点数` 必须小于 PostgreSQL 为该产品分配的连接预算。当前建议先单实例运行，多实例上线前另行验收。
+- 非回环部署必须提供 `database.url_file` 和 `auth.client_secret_file`，内联 secret 会阻止启动。
+- 缺少 `database`、`auth`、数据库连接失败、迁移失败或 Dex Discovery 失败都会阻止监听，不会退回匿名模式。
+- 配置不支持热更新，修改后必须重启。
+
+## 6. 配置 Nginx 同源入口
+
+以下示例同时托管 SPA 和代理网关，并用 `$uri` 而非 `$request_uri` 或 `$request` 记录访问日志，避免把 OIDC `code`、`state` 和其他查询参数写入日志。
+
+```nginx
+log_format tianqu_access '$remote_addr - [$time_local] '
+                         '"$request_method $uri $server_protocol" '
+                         '$status $body_bytes_sent $request_time';
+
+server {
+    listen 443 ssl;
+    server_name gateway.example.com;
+
+    ssl_certificate     /etc/nginx/tls/gateway.example.com.crt;
+    ssl_certificate_key /etc/nginx/tls/gateway.example.com.key;
+
+    root /opt/tianqu/web;
+    index index.html;
+    access_log /var/log/nginx/tianqu-access.log tianqu_access;
+
+    # 代理必须覆盖 X-Forwarded-For；Origin 保持浏览器原值。
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+
+    location = /healthz { proxy_pass http://127.0.0.1:8080; }
+    location = /readyz  { proxy_pass http://127.0.0.1:8080; }
+
+    location ^~ /auth/      { proxy_pass http://127.0.0.1:8080; }
+    location ^~ /api/       { proxy_pass http://127.0.0.1:8080; }
+    location ^~ /api-docs/  { proxy_pass http://127.0.0.1:8080; }
+    location = /docs        { proxy_pass http://127.0.0.1:8080; }
+    location ^~ /docs/      { proxy_pass http://127.0.0.1:8080; }
+
+    # 即使未来 SPA fallback 配置变化，数据面前缀也不能被返回 index.html。
+    location ^~ /v1/        { proxy_pass http://127.0.0.1:8080; }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+检查并重载：
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+生产还应配置：
+
+- HTTPS HSTS、合适的 TLS 协议/套件和安全响应头。
+- 按真实客户端 IP 的登录、回调和写操作限流；进程内限流不能代替多实例共享的边缘限制。
+- 请求体上限、连接超时和上游连接数限制。
+- 日志轮转与保留策略。Dex 和 Nginx 也不要使用会记录完整回调 URL 的默认 debug/access 格式。
+- `/docs` 在 `docs.enabled=false` 时保持 404；若开启，仍要求管理会话。
+
+## 7. 配置 systemd
+
+创建 `/etc/systemd/system/tianqu-gateway.service`：
+
+```ini
+[Unit]
+Description=Tianqu AI Gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tianqu
+Group=tianqu
+WorkingDirectory=/etc/tianqu
+ExecStart=/opt/tianqu/bin/tianqu-gateway
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/tianqu /opt/tianqu
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+启动并检查：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tianqu-gateway
+sudo systemctl status tianqu-gateway
+sudo journalctl -u tianqu-gateway --since "10 minutes ago"
+```
+
+如果 Dex 或 PostgreSQL 也在本机，可按实际单元名增加 `After=`，但不能仅依赖启动顺序代替连接失败处理。
+
+## 8. 上线验收
+
+### 8.1 服务与契约
+
+```bash
+curl https://gateway.example.com/healthz
+curl https://gateway.example.com/readyz
+curl -i https://gateway.example.com/api/admin/v1/overview
+curl -i https://gateway.example.com/v1/chat/completions
+curl https://dex.example.com/dex/.well-known/openid-configuration
+```
+
+预期：
+
+- 两个探针可匿名访问；`readyz` 只反映进程是否进入停机阶段，**不代表数据库或 Dex 健康**。
+- 匿名 overview 返回 JSON 401，不包含业务数据。
+- `/v1/chat/completions` 当前返回 404，不是 SPA 的 `index.html`。
+- Discovery 的 issuer 与 `auth.issuer` 完全一致，并声明 RS256。
+
+### 8.2 初始化管理员与日常使用
+
+1. 通过 `https://gateway.example.com/admin/overview` 完成企业 SSO。
+2. 无角色时访问同源 `/auth/session`，取得真实 `user.subject`。
+3. 将其设置为 `bootstrap_subject`，重启网关并重新登录。
+4. 确认 `/auth/session` 包含 `platform_admin`，然后进入用户管理页：
+   - 为另一名已登录用户分配 `viewer` 或 `platform_admin`。
+   - 验证无管理角色用户返回 403。
+   - 验证禁用用户后，其旧会话立即失效。
+   - 验证最后一个平台管理员不能被禁用或降级。
+5. 在审计页确认登录、首管理员、角色/状态变更和失败变更具有操作者、对象、结果及 `request_id`。
+6. 初始化完成后移除 `bootstrap_subject` 并重启。
+7. 验证登出后旧 Cookie 重放返回 401；注意 Dex/上游 IdP 的 SSO 会话仍可能有效，这是当前明确行为。
+
+## 9. 升级、备份与故障处理
+
+### 升级
+
+1. 备份 `tianqu` 和 `dex_db` 数据库，并验证恢复流程。
+2. 在构建环境执行 `make verify-all` 和 release 构建。
+3. 审查新迁移与旧/新二进制兼容性，再替换二进制和 `web/dist`。
+4. 重启网关，由启动流程自动执行迁移。
+5. 完成匿名 401、SSO 登录、用户管理和登出回归。
+
+当前没有自动数据库回滚流程。不要在未审查迁移兼容性的情况下直接降级二进制。
+
+### 故障
+
+| 现象 | 当前行为与处理 |
+|---|---|
+| PostgreSQL 不可用 | 启动失败；运行中身份/管理请求失败关闭。探针仍只表示进程状态。检查连接、ACL、迁移权限和连接池预算。 |
+| Dex Discovery/Token 不可用 | 启动或登录失败，不建立会话。检查 issuer、网络、TLS、Dex 回调和客户端配置。 |
+| 登录反复返回 401 | 检查预登录 Cookie、`state`、PKCE、RS256、系统时间、issuer/audience/azp、回调是否被跨浏览器或跨域打开。 |
+| 所有用户共享限流桶 | 检查网关是否位于代理后，以及 `trusted_proxies` 是否准确；代理必须覆盖 `X-Forwarded-For`。 |
+| 写操作返回 `csrf_rejected` | 检查浏览器 Origin 是否与 `auth.public_origin` 完全一致，代理不得改写 Origin。 |
+| Dex 轮换签名密钥后登录失败 | 当前网关只在启动时刷新 Discovery/JWKS，重启网关后重试。 |
+| 登出失败 | 存储失败返回 503 并保留 Cookie，可重试；成功后旧会话立即失效。 |
+| 审计表持续增长 | 当前需由运维配置分区、归档和保留策略；过期登录事务只在后续登录操作时清理。 |
+
+不要将 `RUST_LOG=debug`、Dex debug 日志或完整 URL 访问日志用于排查生产认证问题。网关自身只记录路由模板，不记录请求体、Cookie、Token、授权码或 URL 查询参数。
+
+## 10. 上线前安全清单
+
+- [ ] Dex 和网关均使用有效 HTTPS 证书，非回环不开放明文监听端口。
+- [ ] Dex 使用 PostgreSQL 而非 SQLite，Dex/天衢数据库账户隔离且已备份。
+- [ ] Dex `staticClients.redirectURIs` 与网关回调精确匹配。
+- [ ] `auth.issuer` 与 Discovery 完全相等，客户端只接受 RS256 和 S256。
+- [ ] `database.url_file`、`auth.client_secret_file` 权限正确，未写入仓库或 shell 历史。
+- [ ] `cookie_secure=true`，未启用任何匿名认证绕过。
+- [ ] `trusted_proxies` 精确到实际代理 IP，代理覆盖 `X-Forwarded-For` 且不修改 Origin。
+- [ ] Nginx/日志系统不记录完整 OIDC 回调 URL、Cookie 或 Token。
+- [ ] 第一个平台管理员已验证，并按 break-glass 决策移除 `bootstrap_subject`。
+- [ ] 最后一个平台管理员保护、禁用撤会话、角色变更撤会话和审计查询已验收。
+- [ ] `docs.enabled=false`，或已确认文档也需要暴露并受管理会话保护。
+- [ ] 已配置边缘限流、日志轮转、审计归档和数据库恢复演练。
+- [ ] 已明确当前登出不注销 Dex/上游 IdP，且 Casbin、MCP 和数据面能力尚未开放。
+
+## 参考
+
+- [Dex 配置](https://dexidp.io/docs/configuration/)
+- [Dex OIDC 连接器](https://dexidp.io/docs/connectors/oidc/)
+- [Dex 存储配置](https://dexidp.io/docs/configuration/storage/)
+- [Dex 2.46.1 Release](https://github.com/dexidp/dex/releases/tag/v2.46.1)
+- [天衢当前配置示例](../config.example.toml)
+- [天衢架构与约束](architecture.md)

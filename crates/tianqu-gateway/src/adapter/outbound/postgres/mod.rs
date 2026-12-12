@@ -172,11 +172,10 @@ where
         .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
     sqlx::query(
         "INSERT INTO audit_events (
-            id, event_type, actor_user_id, subject_user_id, result,
+            event_type, actor_user_id, subject_user_id, result,
             request_id, occurred_at, details
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)",
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
     )
-    .bind(Uuid::new_v4())
     .bind(event.event_type)
     .bind(event.actor_user_id)
     .bind(event.subject_user_id)
@@ -519,24 +518,22 @@ impl LoginTransaction for PostgresLoginTransaction {
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
             user_id
         } else {
-            let user_id = Uuid::new_v4();
-            sqlx::query(
+            sqlx::query_scalar::<_, Uuid>(
                 "INSERT INTO users (
-                    id, tenant_id, issuer, subject, email, display_name, source,
+                    tenant_id, issuer, subject, email, display_name, source,
                     status, created_at, updated_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, 'oidc', 'active', $7, $7)",
+                 ) VALUES ($1, $2, $3, $4, $5, 'oidc', 'active', $6, $6)
+                 RETURNING id",
             )
-            .bind(user_id)
             .bind(tenant_id)
             .bind(&identity.issuer)
             .bind(&identity.subject)
             .bind(&identity.email)
             .bind(&identity.display_name)
             .bind(now)
-            .execute(&mut *self.transaction)
+            .fetch_one(&mut *self.transaction)
             .await
-            .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
-            user_id
+            .map_err(|_| IdentityApplicationError::StoreUnavailable)?
         };
 
         sqlx::query("DELETE FROM user_group_memberships WHERE user_id = $1")
@@ -546,12 +543,11 @@ impl LoginTransaction for PostgresLoginTransaction {
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         for group_name in &identity.groups {
             let group_id = sqlx::query_scalar::<_, Uuid>(
-                "INSERT INTO \"groups\" (id, tenant_id, name, created_at)
-                 VALUES ($1, $2, $3, $4)
+                "INSERT INTO \"groups\" (tenant_id, name, created_at)
+                 VALUES ($1, $2, $3)
                  ON CONFLICT (tenant_id, name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
             )
-            .bind(Uuid::new_v4())
             .bind(tenant_id)
             .bind(group_name)
             .bind(now)
@@ -628,11 +624,10 @@ impl LoginTransaction for PostgresLoginTransaction {
         }
         sqlx::query(
             "INSERT INTO sessions (
-                id, user_id, token_hash, created_at, last_seen_at,
+                user_id, token_hash, created_at, last_seen_at,
                 idle_expires_at, absolute_expires_at
-             ) VALUES ($1, $2, $3, $4, $4, $5, $6)",
+             ) VALUES ($1, $2, $3, $3, $4, $5)",
         )
-        .bind(Uuid::new_v4())
         .bind(user_id)
         .bind(session.token_hash.as_slice())
         .bind(session.created_at)
