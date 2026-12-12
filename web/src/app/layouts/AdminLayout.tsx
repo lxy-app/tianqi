@@ -2,18 +2,42 @@ import {
   AuditOutlined,
   DashboardOutlined,
   LogoutOutlined,
+  MenuOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Button, Layout, Menu, Typography } from 'antd';
+import { App as AntdApp, Button, Drawer, Grid, Layout, Menu, Typography } from 'antd';
 import type { MenuProps } from 'antd';
+import { useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
 import { getErrorMessage } from '../../shared/api/errors';
 import { redirectToLogin } from '../../shared/api/navigation';
 
-const navigationItems: MenuProps['items'] = [
+const sidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
+
+const siderHandleIcon = (
+  <svg
+    className="admin-sider-handle__icon"
+    width="12"
+    height="12"
+    viewBox="0 0 12 12"
+    fill="none"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <path
+      d="M8 2 4.1 6 8 10"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const navigationItems = [
   {
     key: '/admin/overview',
     icon: <DashboardOutlined />,
@@ -29,7 +53,58 @@ const navigationItems: MenuProps['items'] = [
     icon: <AuditOutlined />,
     label: '审计查询',
   },
-];
+] satisfies NonNullable<MenuProps['items']>;
+
+function readDesktopCollapsed() {
+  try {
+    return window.localStorage.getItem(sidebarStorageKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveDesktopCollapsed(collapsed: boolean) {
+  try {
+    window.localStorage.setItem(sidebarStorageKey, String(collapsed));
+  } catch {
+    // Storage is optional; the in-memory preference still works.
+  }
+}
+
+function AdminBrand() {
+  return (
+    <div className="admin-brand" aria-label="天衢 AI 网关">
+      <span className="admin-brand__mark">天</span>
+      <span className="admin-brand__text">
+        <strong>天衢 AI 网关</strong>
+        <small>管理控制面</small>
+      </span>
+    </div>
+  );
+}
+
+interface AdminNavigationProps {
+  selectedKey: string;
+  onNavigate: (key: string) => void;
+}
+
+function AdminNavigation({ selectedKey, onNavigate }: AdminNavigationProps) {
+  const items = navigationItems.map((item) => ({
+    ...item,
+    'aria-label': item.label,
+    'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
+  }));
+
+  return (
+    <Menu
+      aria-label="管理导航"
+      mode="inline"
+      items={items}
+      selectedKeys={selectedKey ? [selectedKey] : []}
+      onClick={({ key }) => onNavigate(key)}
+    />
+  );
+}
 
 export function AdminLayout() {
   const location = useLocation();
@@ -37,6 +112,28 @@ export function AdminLayout() {
   const queryClient = useQueryClient();
   const { message } = AntdApp.useApp();
   const { user } = useSession();
+  const screens = Grid.useBreakpoint();
+  const isDesktop = screens.lg === true;
+  const mobileNavRef = useRef<HTMLDivElement>(null);
+  const [desktopCollapsed, setDesktopCollapsed] = useState(
+    readDesktopCollapsed,
+  );
+  const [mobileNavState, setMobileNavState] = useState({
+    open: false,
+    pathname: location.pathname,
+    isDesktop,
+  });
+  if (
+    mobileNavState.pathname !== location.pathname ||
+    mobileNavState.isDesktop !== isDesktop
+  ) {
+    // Route and breakpoint changes invalidate only temporary mobile navigation.
+    setMobileNavState({ open: false, pathname: location.pathname, isDesktop });
+  }
+  const mobileNavOpen = mobileNavState.open && !isDesktop;
+  const updateMobileNavOpen = (open: boolean) => {
+    setMobileNavState({ open, pathname: location.pathname, isDesktop });
+  };
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: () => {
@@ -63,37 +160,63 @@ export function AdminLayout() {
           ? '运行概览'
           : '页面未找到';
 
+  const toggleDesktopNavigation = () => {
+    const collapsed = !desktopCollapsed;
+    setDesktopCollapsed(collapsed);
+    saveDesktopCollapsed(collapsed);
+  };
+
   return (
     <Layout className="admin-shell">
-      <Layout.Sider
-        breakpoint="lg"
-        collapsedWidth="0"
-        width={224}
-        theme="light"
-        className="admin-sider"
-      >
-        <div className="admin-brand" aria-label="天衢 AI 网关">
-          <span className="admin-brand__mark">天</span>
-          <span className="admin-brand__text">
-            <strong>天衢 AI 网关</strong>
-            <small>管理控制面</small>
-          </span>
+      {isDesktop && (
+        <div className="admin-sider-rail">
+          <Layout.Sider
+            id="admin-desktop-navigation"
+            aria-label="桌面导航"
+            collapsible
+            collapsed={desktopCollapsed}
+            collapsedWidth={80}
+            trigger={null}
+            width={224}
+            theme="light"
+            className="admin-sider"
+          >
+            <AdminBrand />
+            <AdminNavigation selectedKey={selectedKey} onNavigate={navigate} />
+          </Layout.Sider>
+          <button
+            type="button"
+            className="admin-sider-handle"
+            aria-label={desktopCollapsed ? '展开侧边栏' : '收起侧边栏'}
+            aria-expanded={!desktopCollapsed}
+            aria-controls="admin-desktop-navigation"
+            onClick={toggleDesktopNavigation}
+          >
+            {siderHandleIcon}
+          </button>
         </div>
-        <Menu
-          mode="inline"
-          items={navigationItems}
-          selectedKeys={selectedKey ? [selectedKey] : []}
-          onClick={({ key }) => navigate(key)}
-        />
-      </Layout.Sider>
+      )}
 
-      <Layout>
+      <Layout className="admin-main">
         <Layout.Header className="admin-header">
-          <div>
-            <Typography.Text className="admin-header__eyebrow">
-              TIANQU AI GATEWAY
-            </Typography.Text>
-            <Typography.Title level={4}>{pageTitle}</Typography.Title>
+          <div className="admin-header__leading">
+            {!isDesktop && (
+              <Button
+                type="text"
+                className="admin-nav-toggle"
+                icon={<MenuOutlined />}
+                aria-label={mobileNavOpen ? '关闭导航菜单' : '打开导航菜单'}
+                aria-expanded={mobileNavOpen}
+                aria-controls="admin-mobile-navigation"
+                onClick={() => updateMobileNavOpen(!mobileNavOpen)}
+              />
+            )}
+            <div className="admin-header__title">
+              <Typography.Text className="admin-header__eyebrow">
+                TIANQU AI GATEWAY
+              </Typography.Text>
+              <Typography.Title level={4}>{pageTitle}</Typography.Title>
+            </div>
           </div>
           <div className="admin-header__account">
             <div className="admin-header__user">
@@ -116,6 +239,43 @@ export function AdminLayout() {
           <Outlet />
         </Layout.Content>
       </Layout>
+
+      {!isDesktop && (
+        <Drawer
+          id="admin-mobile-navigation"
+          rootClassName="admin-mobile-navigation-root"
+          className="admin-mobile-drawer"
+          title="导航菜单"
+          placement="left"
+          size={224}
+          open={mobileNavOpen}
+          onClose={() => updateMobileNavOpen(false)}
+          closable={{ 'aria-label': '关闭导航菜单' }}
+          keyboard
+          autoFocus={false}
+          focusable={{ focusTriggerAfterClose: true }}
+          panelRef={mobileNavRef}
+          afterOpenChange={(open) => {
+            if (open) {
+              mobileNavRef.current
+                ?.querySelector<HTMLElement>(
+                  '.ant-menu-item-selected, .ant-menu-item',
+                )
+                ?.focus({ preventScroll: true });
+            }
+          }}
+          destroyOnHidden
+        >
+          <AdminBrand />
+          <AdminNavigation
+            selectedKey={selectedKey}
+            onNavigate={(key) => {
+              updateMobileNavOpen(false);
+              navigate(key);
+            }}
+          />
+        </Drawer>
+      )}
     </Layout>
   );
 }
