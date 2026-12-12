@@ -37,10 +37,12 @@
 - 网关使用 `tracing` 输出结构化日志；`logging.format` 支持 `pretty` 与 `json`，缺省为 `pretty`。每个 HTTP 请求产生一条完成事件，包含请求 ID、方法、匹配路由模板、状态码和耗时，默认不采集原始 URL 查询参数或请求/响应内容。
 - 网关使用 `utoipa` 生成服务自身的 OpenAPI 文档；`docs.enabled=true` 时挂载 `/docs` 与 `/api-docs/openapi.json`，关闭时这些路径返回 404。`web/openapi.json` 和 `web/src/shared/api/generated.ts` 是受校验的生成契约。
 - `healthz` 始终只表示进程存活；`readyz` 当前只读取初始为 ready、停机时翻转的原子标志，不检查数据库、策略、快照或上游依赖。
-- 管理 API 目前只有 `GET /api/admin/v1/overview`，尚未接入认证/授权；未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
+- 管理 API 包含 overview、用户列表/详情、用户状态/角色更新和审计查询；`/api/admin/v1/**` 统一要求 PostgreSQL 服务端会话，任一固定管理角色才可进入管理面，用户管理要求 `platform_admin`，审计查询允许 `platform_admin` 或 `auditor`。匿名返回 JSON 401，已认证未授权返回 403，未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
+- Dex OIDC Authorization Code + S256 PKCE 已接入；ID Token 固定 RS256，并校验签名、`iss`、`aud`、`exp` 与 nonce。登录事务短时且一次性，并以独立预登录 Cookie 绑定浏览器；回调同时匹配 state 与该 Cookie 的哈希。会话 Cookie 为 HttpOnly/SameSite=Lax，生产必须 Secure；数据库只保存会话 Token 的 SHA-256 哈希。用户禁用、角色变化、最后管理员保护、会话撤销和审计在 PostgreSQL 事务中完成。非回环部署必须通过受控 secret 文件提供数据库 URL 与 Dex client secret。
+- 启用后的 `/docs` 与 `/api-docs/openapi.json` 也要求管理会话；探针保持匿名。当前明确采用仅本地登出，不把原始 ID Token 以 `id_token_hint` 放入 URL；Dex/上游 IdP 会话由其自身管理。
 - `tianqu-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；充值 `amount` 仍是 `String`，单位、精度和范围等待正式 API 契约。
-- 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQU_*` 环境变量。
-- Provider 转发、MCP、OIDC、Casbin、PostgreSQL、Redis、KMS/Vault 和 OpenTelemetry 导出均尚未实现。
+- 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQU_*` 环境变量。实际启动需要 `database` 与 `auth` 配置，缺失会在监听前失败，不存在匿名管理面回退。
+- Provider 转发、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出均尚未实现；多租户管理、SCIM、数据面 Token 校验与可配置角色集也不在本期现状内。
 
 新增代码不得擅自改变这些行为。需求确实要求改变时，应同步修改调用方、测试、README、示例配置和本文相关事实。
 
@@ -78,14 +80,22 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 | `adapter/inbound/http/openapi.rs` | inbound HTTP 契约聚合 | 只聚合服务自身 API；不同于后续作为资产导入的第三方 OpenAPI |
 | `adapter/inbound/http/control/` | 管理面入站适配器 | DTO、错误、Handler 和子路由；Serde/utoipa 不进入 Application |
 | `application/control/overview.rs` | application query | 接收服务元数据和 ready，返回 `OverviewView`，不依赖 HTTP 或 `AppState` |
-| `state.rs` | 进程运行态与部署侧元数据 | 不是领域层，也不能成为无边界全局容器 |
+| `domain/identity.rs` | domain | 用户、Principal、固定管理角色与最后平台管理员 invariant，不依赖 Web/DB/Tokio |
+| `application/identity/` | application use case + port | OIDC 登录、会话认证、用户/角色/审计用例；Port 由消费方定义 |
+| `adapter/inbound/http/auth/` | inbound HTTP adapter | 登录/回调/登出、Cookie、认证中间件和写请求同源校验 |
+| `adapter/outbound/oidc.rs` | outbound OIDC adapter | Dex Discovery、PKCE、Token 协议防腐与 RS256 验证 |
+| `adapter/outbound/postgres/` + `migrations/` | outbound PostgreSQL adapter | SQL、Row、事务、会话撤销和审计持久化 |
+| `state.rs` | 进程运行态与部署侧元数据 | 只显式保存认证/用户应用服务与必要配置，不是无边界全局容器 |
 | `tianqu-cli/src/commands/` | CLI adapter 占位分发 | 不得在占位命令中伪造额度或充值结果 |
 
 当前真实调用链只有以下几条；不得从中脑补 Repository、认证或 Provider：
 
 ```text
 启动：main → AppConfig::load → telemetry::init → app::run → build_router_with_docs → axum::serve
-概览：HTTP Handler → application::control::get_overview(ServiceMetadata, ready) → OverviewView → OverviewResponse
+概览：认证/管理角色中间件 → HTTP Handler → application::control::get_overview(ServiceMetadata, ready) → OverviewView → OverviewResponse
+登录：GET /auth/login → AuthService → OidcProvider + AuthStore → 一次性登录事务 → Dex 302
+回调：GET /auth/callback → 原子消费 state → Dex code+PKCE 交换 → ID Token 验证 → PostgreSQL JIT/bootstrap + 会话 + 审计事务 → Set-Cookie + 站内 303
+用户更新：认证/同源中间件 → DirectoryService → Domain invariant → UserUpdateTransaction → 状态/角色 + 会话撤销 + 审计同事务提交
 停机：Ctrl-C/SIGTERM → AppState::begin_shutdown → ready=false → 等待在途请求
 CLI：Cli::parse → commands::execute → 对应占位分支 → stderr + ExitCode::FAILURE
 ```

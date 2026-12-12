@@ -1,4 +1,5 @@
 import { ApiError } from './errors';
+import { redirectToLogin } from './navigation';
 
 const ADMIN_API_BASE = '/api/admin/v1';
 
@@ -9,7 +10,7 @@ interface ErrorEnvelope {
   };
 }
 
-export async function apiFetch<T>(
+export async function sameOriginFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
@@ -18,7 +19,7 @@ export async function apiFetch<T>(
     headers.set('Accept', 'application/json');
   }
 
-  const response = await fetch(`${ADMIN_API_BASE}${path}`, {
+  const response = await fetch(path, {
     ...init,
     headers,
     credentials: 'same-origin',
@@ -26,6 +27,11 @@ export async function apiFetch<T>(
 
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as ErrorEnvelope | null;
+
+    if (response.status === 401) {
+      redirectToLogin();
+    }
+
     throw new ApiError(
       body?.error?.message ?? `请求失败（HTTP ${response.status}）`,
       response.status,
@@ -33,5 +39,13 @@ export async function apiFetch<T>(
     );
   }
 
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
   return (await response.json()) as T;
+}
+
+export function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  return sameOriginFetch(`${ADMIN_API_BASE}${path}`, init);
 }

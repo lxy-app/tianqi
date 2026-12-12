@@ -1,9 +1,16 @@
 use utoipa::OpenApi;
 
-use super::control::{
-    dto::OverviewResponse,
-    error::{ErrorBody, ErrorResponse},
-    handler,
+use super::{
+    auth::{dto::SessionResponse, handler as auth_handler},
+    control::{
+        dto::{
+            AuditEventResponse, AuditListResponse, ManagementRoleDto, OverviewResponse,
+            UpdateRolesRequest, UpdateStatusRequest, UserDetailResponse, UserListResponse,
+            UserMutationResponse, UserResponse, UserStatusDto,
+        },
+        error::{ErrorBody, ErrorResponse},
+        handler,
+    },
 };
 
 /// OpenAPI contract for the APIs exposed by the gateway itself.
@@ -15,9 +22,40 @@ use super::control::{
         title = "Tianqu AI Gateway API",
         description = "HTTP APIs exposed by the Tianqu AI Gateway control plane."
     ),
-    paths(handler::get_overview),
-    components(schemas(OverviewResponse, ErrorResponse, ErrorBody)),
-    tags((name = "Admin", description = "Administrative control-plane APIs"))
+    paths(
+        auth_handler::login,
+        auth_handler::callback,
+        auth_handler::current_session,
+        auth_handler::logout,
+        handler::get_overview,
+        handler::list_users,
+        handler::get_user,
+        handler::update_user_status,
+        handler::update_user_roles,
+        handler::list_audit_events
+    ),
+    components(schemas(
+        OverviewResponse,
+        SessionResponse,
+        UserResponse,
+        UserListResponse,
+        UserDetailResponse,
+        UserMutationResponse,
+        UserStatusDto,
+        ManagementRoleDto,
+        UpdateStatusRequest,
+        UpdateRolesRequest,
+        AuditEventResponse,
+        AuditListResponse,
+        ErrorResponse,
+        ErrorBody
+    )),
+    tags(
+        (name = "Authentication", description = "OIDC session APIs"),
+        (name = "Admin", description = "Administrative control-plane APIs"),
+        (name = "Users", description = "User and management-role administration"),
+        (name = "Audit", description = "Identity audit queries")
+    )
 )]
 struct ApiDoc;
 

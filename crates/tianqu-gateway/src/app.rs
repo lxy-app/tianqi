@@ -1,22 +1,77 @@
+use std::{error::Error, io, sync::Arc, time::Duration};
+
+use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 
 use crate::{
-    adapter::inbound::http::router::build_router_with_docs, config::AppConfig, state::AppState,
+    adapter::{
+        inbound::http::router::build_router_with_docs,
+        outbound::{
+            oidc::{DexOidcClient, DexOidcConfig},
+            postgres::PostgresStore,
+        },
+    },
+    application::identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
+    config::AppConfig,
+    state::{AppState, HttpAuthSettings},
 };
 
 /// Binds the HTTP listener and serves requests until Ctrl-C or SIGTERM.
-pub async fn run(config: &AppConfig) -> std::io::Result<()> {
-    let state = AppState::new();
+pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let identity = config.identity_config()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(identity.database_max_connections)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&identity.database_url)
+        .await
+        .map_err(|_| io::Error::other("failed to connect to the identity database"))?;
+    let store = Arc::new(PostgresStore::new(pool));
+    store
+        .migrate()
+        .await
+        .map_err(|_| io::Error::other("failed to migrate the identity database"))?;
+    let oidc = Arc::new(
+        DexOidcClient::discover(DexOidcConfig {
+            issuer: identity.issuer.clone(),
+            client_id: identity.client_id,
+            client_secret: identity.client_secret,
+            redirect_url: identity.redirect_url,
+        })
+        .await
+        .map_err(|_| io::Error::other("failed to initialize Dex OIDC discovery"))?,
+    );
+    let auth_store: Arc<dyn AuthStore> = store.clone();
+    let directory_store: Arc<dyn DirectoryStore> = store;
+    let provider: Arc<dyn OidcProvider> = oidc;
+    let state = AppState::with_identity_services(
+        provider,
+        auth_store,
+        directory_store,
+        AuthSettings {
+            issuer: identity.issuer,
+            bootstrap_subject: identity.bootstrap_subject,
+            idle_timeout: identity.idle_timeout,
+            absolute_timeout: identity.absolute_timeout,
+        },
+        HttpAuthSettings {
+            public_origin: identity.public_origin,
+            cookie_secure: identity.cookie_secure,
+            trusted_proxies: identity.trusted_proxies,
+        },
+    );
+
     let listener = TcpListener::bind(config.listen_addr()).await?;
     let local_addr = listener.local_addr()?;
     tracing::info!(%local_addr, "Tianqu AI Gateway is listening");
 
     axum::serve(
         listener,
-        build_router_with_docs(state.clone(), config.docs_enabled()),
+        build_router_with_docs(state.clone(), config.docs_enabled())
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal(state))
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn shutdown_signal(state: AppState) {

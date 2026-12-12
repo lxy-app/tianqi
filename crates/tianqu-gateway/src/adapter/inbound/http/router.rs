@@ -5,6 +5,7 @@ use axum::{
     body::Body,
     extract::MatchedPath,
     http::{HeaderName, Request},
+    middleware,
     response::Response,
     routing::get,
 };
@@ -15,7 +16,7 @@ use tower_http::{
 };
 use utoipa_swagger_ui::SwaggerUi;
 
-use super::{control, openapi::document, system};
+use super::{auth, control, openapi::document, system};
 use crate::state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -32,10 +33,17 @@ pub fn build_router_with_docs(state: AppState, docs_enabled: bool) -> Router {
         .route("/", get(system::service_info))
         .route("/healthz", get(system::healthz))
         .route("/readyz", get(system::readyz))
-        .nest("/api/admin/v1", control::router::router());
+        .nest("/auth", auth::router::router(state.clone()))
+        .nest("/api/admin/v1", control::router::router(state.clone()));
 
     let router = if docs_enabled {
-        router.merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", document()))
+        let docs = Router::from(SwaggerUi::new("/docs").url("/api-docs/openapi.json", document()))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth::middleware::authenticate_admin,
+            ))
+            .layer(middleware::from_fn(auth::middleware::no_store));
+        router.merge(docs)
     } else {
         router
     };

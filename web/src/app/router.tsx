@@ -3,7 +3,10 @@ import {
   RouterProvider,
   createBrowserRouter,
 } from 'react-router-dom';
+import { auditRoutes } from '../features/audit/routes';
+import { RequireAuth } from '../features/auth/RequireAuth';
 import { overviewRoutes } from '../features/overview/routes';
+import { usersRoutes } from '../features/users/routes';
 import { NotFoundPage } from '../shared/components/NotFoundPage';
 import { AdminLayout } from './layouts/AdminLayout';
 
@@ -14,16 +17,23 @@ const router = createBrowserRouter([
   },
   {
     path: '/admin',
-    element: <AdminLayout />,
+    element: <RequireAuth />,
     children: [
       {
-        index: true,
-        element: <Navigate to="overview" replace />,
-      },
-      overviewRoutes,
-      {
-        path: '*',
-        element: <NotFoundPage />,
+        element: <AdminLayout />,
+        children: [
+          {
+            index: true,
+            element: <Navigate to="overview" replace />,
+          },
+          overviewRoutes,
+          usersRoutes,
+          auditRoutes,
+          {
+            path: '*',
+            element: <NotFoundPage />,
+          },
+        ],
       },
     ],
   },

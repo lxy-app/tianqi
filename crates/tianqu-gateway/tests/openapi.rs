@@ -8,13 +8,21 @@ use tianqu_gateway::{
     openapi::document,
     router::{build_router, build_router_with_docs},
     state::AppState,
+    test_support::authenticated_state,
 };
 use tower::ServiceExt;
 
 async fn get(app: Router, uri: &str) -> Response {
+    get_with_cookie(app, uri, None).await
+}
+
+async fn get_with_cookie(app: Router, uri: &str, cookie: Option<&str>) -> Response {
+    let mut request = Request::builder().uri(uri);
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, format!("tianqu_session={cookie}"));
+    }
     app.oneshot(
-        Request::builder()
-            .uri(uri)
+        request
             .body(Body::empty())
             .expect("request should be valid"),
     )
@@ -30,8 +38,9 @@ async fn body(response: Response) -> Bytes {
 
 #[tokio::test]
 async fn enabled_docs_serve_the_generated_openapi_document() {
-    let app = build_router_with_docs(AppState::new(), true);
-    let response = get(app, "/api-docs/openapi.json").await;
+    let (state, token) = authenticated_state(&["viewer"]);
+    let app = build_router_with_docs(state, true);
+    let response = get_with_cookie(app, "/api-docs/openapi.json", Some(&token)).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
@@ -43,13 +52,14 @@ async fn enabled_docs_serve_the_generated_openapi_document() {
 
 #[tokio::test]
 async fn enabled_docs_serve_swagger_ui() {
-    let app = build_router_with_docs(AppState::new(), true);
+    let (state, token) = authenticated_state(&["viewer"]);
+    let app = build_router_with_docs(state, true);
 
-    let response = get(app.clone(), "/docs").await;
+    let response = get_with_cookie(app.clone(), "/docs", Some(&token)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/docs/");
 
-    let response = get(app, "/docs/").await;
+    let response = get_with_cookie(app, "/docs/", Some(&token)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response.headers()[header::CONTENT_TYPE]
         .to_str()
@@ -57,6 +67,14 @@ async fn enabled_docs_serve_swagger_ui() {
     assert!(content_type.starts_with("text/html"));
     let body = body(response).await;
     assert!(String::from_utf8_lossy(&body).contains("Swagger UI"));
+}
+
+#[tokio::test]
+async fn enabled_docs_reject_anonymous_access() {
+    let app = build_router_with_docs(AppState::new(), true);
+
+    let response = get(app, "/api-docs/openapi.json").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

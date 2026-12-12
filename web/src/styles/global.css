@@ -127,6 +127,111 @@ body,
   place-items: center;
 }
 
+.session-loading {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+}
+
+.session-loading .ant-card-body,
+.session-error {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.session-error {
+  padding-top: 15vh;
+}
+
+.admin-header__account {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.admin-header__user {
+  display: flex;
+  max-width: 260px;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.4;
+}
+
+.admin-header__user .ant-typography {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-total {
+  color: #8a94a6;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.list-filters {
+  margin-bottom: 18px;
+}
+
+.user-search {
+  width: 320px;
+}
+
+.status-filter {
+  width: 140px;
+}
+
+.user-identity {
+  display: flex;
+  min-width: 150px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.user-identity > span {
+  color: #8a94a6;
+  font-size: 12px;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.user-actions {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid #edf0f5;
+}
+
+.role-editor {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.role-select {
+  min-width: 320px;
+}
+
+.audit-filters {
+  gap: 12px 0;
+  margin-bottom: 20px;
+}
+
+.audit-details {
+  overflow: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f5f7fb;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @media (max-width: 768px) {
   .admin-header {
     padding: 0 18px;
@@ -134,5 +239,20 @@ body,
 
   .admin-content {
     padding: 18px;
+  }
+
+  .admin-header__user {
+    display: none;
+  }
+
+  .user-search,
+  .role-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .role-editor {
+    align-items: stretch;
+    flex-direction: column;
   }
 }

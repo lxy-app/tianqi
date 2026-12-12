@@ -11,7 +11,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { getErrorMessage } from '../../shared/api/errors';
+import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { useOverviewQuery } from './queries';
 
 export function OverviewPage() {
@@ -30,16 +30,10 @@ export function OverviewPage() {
 
   if (isError) {
     return (
-      <Alert
-        type="error"
-        showIcon
+      <ApiErrorState
         title="无法加载运行概览"
-        description={getErrorMessage(error)}
-        action={
-          <Button size="small" onClick={() => void refetch()}>
-            重试
-          </Button>
-        }
+        error={error}
+        onRetry={() => void refetch()}
       />
     );
   }
@@ -64,9 +58,9 @@ export function OverviewPage() {
         <Col xs={24} md={12}>
           <Card variant="borderless" className="overview-metric">
             <Typography.Text type="secondary">当前阶段</Typography.Text>
-            <div className="overview-metric__value">工程基线</div>
+            <div className="overview-metric__value">身份管理基线</div>
             <Typography.Text type="secondary">
-              尚未接入生产数据面与持久化存储
+              已接入 PostgreSQL；生产数据面尚未开放
             </Typography.Text>
           </Card>
         </Col>
@@ -115,8 +109,8 @@ export function OverviewPage() {
       <Alert
         type="info"
         showIcon
-        title="当前为只读管理基线"
-        description="资产、授权和审计能力将在对应后端接口与安全边界就绪后逐步接入。"
+        title="当前为身份与用户管理基线"
+        description="Dex OIDC、用户角色/状态和审计已接入；资产与 Casbin 业务授权将在后续安全边界就绪后接入。"
       />
     </div>
   );

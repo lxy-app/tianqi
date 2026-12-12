@@ -1,4 +1,4 @@
-# Local development configuration. Do not put credentials in this file.
+# Local development configuration. Do not put production credentials in this file.
 
 [server]
 listen_addr = "127.0.0.1:8080"
@@ -8,7 +8,29 @@ filter = "tianqu_gateway=info,tower_http=info"
 # Human-readable locally; use "json" for machine parsing in deployment.
 format = "pretty"
 
-# Local-only interactive API documentation. Keep disabled on untrusted networks
-# until the admin authentication boundary is available.
+# Interactive API documentation is protected by the same admin session boundary.
 [docs]
 enabled = true
+
+[database]
+# Local PostgreSQL only; use deployment-specific secret injection for real credentials.
+url = "postgres://tianqu:tianqu@127.0.0.1:5432/tianqu"
+# Non-loopback deployments must instead use: url_file = "/run/secrets/tianqu-database-url"
+max_connections = 10
+
+[auth]
+# Dex issuer and the local confidential client registered in Dex.
+issuer = "http://127.0.0.1:5556/dex"
+client_id = "tianqu-local"
+client_secret = "local-dex-client-secret"
+# Non-loopback deployments must instead use: client_secret_file = "/run/secrets/dex-client-secret"
+# Vite proxies /api and /auth to the gateway in local development.
+public_origin = "http://127.0.0.1:5173"
+# Only listed proxies may supply X-Forwarded-For; proxies must overwrite client-provided headers.
+trusted_proxies = []
+# The first matching Dex subject becomes platform_admin only while no admin exists.
+bootstrap_subject = "local-admin-sub"
+session_idle_minutes = 30
+session_absolute_hours = 8
+# Never disable Secure cookies for a non-loopback deployment.
+cookie_secure = false

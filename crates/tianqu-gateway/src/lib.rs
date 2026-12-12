@@ -6,11 +6,14 @@
 
 mod adapter;
 mod application;
+mod domain;
 
 pub mod app;
 pub mod config;
 pub mod state;
 pub mod telemetry;
+#[doc(hidden)]
+pub mod test_support;
 
 /// Public facade for the management control-plane router.
 pub mod control {
