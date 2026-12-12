@@ -2,7 +2,7 @@
 
 天衢 AI 网关是统一模型 Provider 与企业 REST 能力接入的中间件项目。本仓库依据[总体设计](rust-ai-gateway-design.md)建设，当前已具备 Dex OIDC 管理面认证与用户管理基线，但不代表模型代理、REST 转 MCP、Casbin 业务授权或完整生产安全能力已经完成。
 
-架构分层、依赖方向、代码落位和变更检查清单见[架构与 AI 编码规范](docs/architecture.md)；AI Agent 从仓库根目录的 [AGENTS.md](AGENTS.md) 进入并遵循对应约束。
+架构分层、依赖方向、代码落位和变更检查清单见[架构与 AI 编码规范](docs/architecture.md)；AI Agent 从仓库根目录的 [AGENTS.md](AGENTS.md) 进入并遵循对应约束。Dex 配置、PostgreSQL、首管理员初始化、生产构建、Nginx/systemd 部署和上线验收见[部署与 Dex 配置指南](docs/deployment.md)。
 
 ## 当前范围
 
@@ -12,7 +12,7 @@
 - 服务信息、存活探针和就绪探针。
 - 请求 ID、基础 HTTP Trace、panic 隔离和优雅停机。
 - React 19 + antd 6 + Vite 管理后台，提供服务概览、登录恢复、用户管理和审计查询页面。
-- Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 服务端会话和管理面默认拒绝。
+- Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
@@ -21,7 +21,7 @@
 
 ## 环境要求
 
-仓库通过 `rust-toolchain.toml` 使用 Rust 1.95.0，并需要 `rustfmt` 与 `clippy` 组件。管理前端需要 Node.js 22.12+ 与 pnpm 10+。
+仓库通过 `rust-toolchain.toml` 使用 Rust 1.95.0，并需要 `rustfmt` 与 `clippy` 组件。管理前端需要 Node.js 22.12+ 与 pnpm 10+。权威业务存储使用 PostgreSQL 18 及以上（依赖内置 `uuidv7()` 生成主键 ID）。
 
 ## 启动
 
@@ -32,16 +32,16 @@ cargo run
 
 workspace 默认成员为 `tianqu-gateway`，因此根目录的 `cargo run` 仍启动网关，也可显式执行 `cargo run -p tianqu-gateway`。
 
-示例配置监听 `127.0.0.1:8080`，并假设本地 PostgreSQL 与 Dex 分别监听 `127.0.0.1:5432`、`127.0.0.1:5556`。启动前必须创建示例数据库、注册 Dex 机密客户端，并把 `auth.bootstrap_subject` 替换为首个管理员的真实 Dex `sub`；示例 secret 仅用于本机开发。服务启动时自动执行 `crates/tianqu-gateway/migrations/`，数据库连接、迁移或 Dex Discovery 失败会阻止启动，不会退回匿名模式。
+示例配置监听 `127.0.0.1:9090`，并假设本地 PostgreSQL 与 Dex 分别监听 `127.0.0.1:5432`、`127.0.0.1:5556`。启动前必须创建示例数据库、注册 Dex 机密客户端，并把 `auth.bootstrap_subject` 替换为首个管理员的真实 Dex `sub`；示例 secret 仅用于本机开发。服务启动时自动执行 `crates/tianqu-gateway/migrations/`，数据库连接、迁移或 Dex Discovery 失败会阻止启动，不会退回匿名模式。
 
 Dex 客户端的精确回调地址为 `<auth.public_origin>/auth/callback`，本地示例即 `http://127.0.0.1:5173/auth/callback`，需要 scopes `openid profile email groups`。建议 Dex 2.46+ 强制 PKCE 且只允许 S256；网关固定只接受 RS256 ID Token。
 
 探针验证：
 
 ```bash
-curl http://127.0.0.1:8080/
-curl http://127.0.0.1:8080/healthz
-curl http://127.0.0.1:8080/readyz
+curl http://127.0.0.1:9090/
+curl http://127.0.0.1:9090/healthz
+curl http://127.0.0.1:9090/readyz
 ```
 
 | 路径 | 用途 |
@@ -63,7 +63,7 @@ curl http://127.0.0.1:8080/readyz
 | `GET /docs/` | `docs.enabled=true` 且有管理会话时提供 Swagger UI |
 | `GET /api-docs/openapi.json` | `docs.enabled=true` 且有管理会话时返回服务自身的 OpenAPI 3.1 文档 |
 
-示例配置会开启文档，可访问 `http://127.0.0.1:8080/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证与管理 API，不包含探针和服务信息路径。
+示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证与管理 API，不包含探针和服务信息路径。
 
 未注册路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/healthz`、`/readyz` 保持匿名。
 
@@ -99,7 +99,7 @@ pnpm --dir web install
 pnpm --dir web dev
 ```
 
-访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:8080`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。
+访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。
 
 生产构建：
 
@@ -115,7 +115,7 @@ pnpm --dir web build
 
 | TOML 配置项 | 示例值 | 说明 |
 |---|---|---|
-| `server.listen_addr` | `"127.0.0.1:8080"` | HTTP 监听地址；生产暴露需另行配置安全边界 |
+| `server.listen_addr` | `"127.0.0.1:9090"` | HTTP 监听地址；生产暴露需另行配置安全边界 |
 | `logging.filter` | `"tianqu_gateway=info,tower_http=info"` | `tracing` EnvFilter 表达式 |
 | `logging.format` | `"pretty"` | 日志输出格式：`pretty` 或 `json`；缺省为 `pretty` |
 | `docs.enabled` | `true` | 是否挂载受管理会话保护的 Swagger UI 与 OpenAPI JSON；缺省为 `false` |

@@ -31,7 +31,7 @@
 截至本文日期，以下事实优先于任何目标结构示意：
 
 - workspace 只有 `tianqu-gateway` 与 `tianqu-cli` 两个显式成员，默认成员是 `tianqu-gateway`；两个 crate 当前彼此独立，CLI 不调用 gateway。
-- 技术基线为 Rust 2024、Rust 1.95.0、Tokio、Axum；workspace 禁止 `unsafe_code`。
+- 技术基线为 Rust 2024、Rust 1.95.0、Tokio、Axum；PostgreSQL 18 及以上作为权威业务存储；workspace 禁止 `unsafe_code`。
 - package 名为 `tianqu-gateway`，Rust crate 路径为 `tianqu_gateway`，网关二进制使用 package 默认名；CLI package 为 `tianqu-cli`，二进制名为 `tq`。
 - 网关已有服务信息、`healthz`、`readyz`、请求 ID、基础 Trace、panic 隔离和优雅停机。
 - 网关使用 `tracing` 输出结构化日志；`logging.format` 支持 `pretty` 与 `json`，缺省为 `pretty`。每个 HTTP 请求产生一条完成事件，包含请求 ID、方法、匹配路由模板、状态码和耗时，默认不采集原始 URL 查询参数或请求/响应内容。
@@ -453,6 +453,7 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 ### 6.3 快照、存储与写操作
 
 - PostgreSQL 是权威业务数据；Redis 只存可重建或短时数据，不作为唯一权限、审计、幂等或账本副本。
+- PostgreSQL 最低版本为 18，以利用内置 `uuidv7()` 函数生成时间有序的主键 ID。所有 `uuid PRIMARY KEY` 列统一使用 `DEFAULT uuidv7()`，应用侧 INSERT 省略 `id` 列；复合主键（如 `login_attempts.state_hash`）不受此约束。
 - 热路径优先使用完整、不可变、带版本的本地快照；不得每请求重载全部资产和 Casbin 策略。
 - 快照必须完整校验后原子替换；通知丢失仍能通过版本检查和周期全量校准恢复。
 - 高风险写操作必须明确授权、审批、幂等、执行记录、审计、超时对账和紧急撤权策略。

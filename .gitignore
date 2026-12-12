@@ -10,3 +10,4 @@ target/
 .DS_Store
 coverage/
 .pnpm-store/
+dev

@@ -157,7 +157,7 @@ flowchart TB
 | 授权 | Casbin-RS | 支持 RBAC、ABAC、Domain、条件策略 | 不是认证系统；多实例同步由应用负责 |
 | HTTP 客户端 | reqwest | Tokio 异步、连接池、流式 Body | 必须配置超时、连接和重定向等安全策略 |
 | 数据库访问 | SQLx | 支持 Tokio、PostgreSQL、事务、迁移和编译期查询检查 | 不是完整 ORM；SQL、索引和事务仍需设计 |
-| 权威存储 | PostgreSQL | 事务、一致性、关联查询和版本管理 | 连接数、审计增长和索引需要治理 |
+| 权威存储 | PostgreSQL 18 | 事务、一致性、关联查询、版本管理；内置 `uuidv7()` 提供时间有序主键 | 连接数、审计增长和索引需要治理；主键 ID 由 DB 侧 `DEFAULT uuidv7()` 生成 |
 | 缓存与协调 | Redis + redis-rs | 异步访问、分布式计数、短时缓存和通知 | 不作为唯一权威数据或通用关系查询数据库 |
 | 可观测 | tracing + OpenTelemetry + Collector | 统一 Metrics、Traces、Logs 和上下文 | 领域指标仍需自行埋点，OTel 不替代业务流水 |
 | 凭证 | 企业 KMS/Vault | 限制明文凭证暴露面 | 需要设计引用、轮换和最小权限 |
@@ -399,6 +399,7 @@ sequenceDiagram
 ### 10.2 PostgreSQL 设计原则
 
 - 每个进程共享一个 `PgPool`，不按请求创建连接池。
+- 最低要求 PostgreSQL 18，主键 ID 统一使用数据库侧 `DEFAULT uuidv7()` 生成；应用侧 INSERT 省略 `id` 列（复合主键除外）。
 - 工具 ID、租户、版本、状态、执行时间等常用过滤字段独立成列并建立索引。
 - OpenAPI 原文、工具 Schema 可保存 JSONB，但不用 JSONB 替代所有关系字段。
 - 资产版本、策略版本和变更事件尽量在同一事务提交。
