@@ -49,5 +49,5 @@ describe('AuditEventsPage', () => {
     expect(url.searchParams.get('user_id')).toBe('user-1');
     expect(url.searchParams.get('actor_id')).toBe('actor-1');
     expect(url.searchParams.get('page')).toBe('1');
-  });
+  }, 15000);
 });

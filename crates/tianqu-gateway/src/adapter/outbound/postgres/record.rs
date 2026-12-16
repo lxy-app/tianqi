@@ -77,7 +77,7 @@ impl TryFrom<AuditRow> for AuditEvent {
     type Error = IdentityApplicationError;
 
     fn try_from(row: AuditRow) -> Result<Self, Self::Error> {
-        let details = serde_json::from_str::<BTreeMap<String, String>>(&row.details)
+        let details = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&row.details)
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
 
         Ok(Self {

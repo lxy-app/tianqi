@@ -1,0 +1,456 @@
+use std::{
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+
+use time::OffsetDateTime;
+use tokio::sync::watch;
+
+use super::{
+    AssetChangeNotifier, AssetSnapshotStore, NotificationError, ProviderTargetError,
+    ProviderTargetValidator,
+};
+use crate::domain::{
+    asset::{AssetDefinition, AssetKind},
+    snapshot::{AssetSnapshot, SnapshotResolveError},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SnapshotHealth {
+    Ready,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SnapshotFailure {
+    Load,
+    Validation,
+    Target,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SnapshotStatusView {
+    pub(crate) health: SnapshotHealth,
+    pub(crate) version: Option<u64>,
+    pub(crate) refreshed_at: Option<OffsetDateTime>,
+    pub(crate) max_staleness_seconds: u64,
+    pub(crate) last_failure: Option<SnapshotFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum SnapshotUseError {
+    #[error("no complete asset snapshot is available")]
+    Unavailable,
+    #[error("the asset snapshot exceeds its maximum staleness")]
+    Stale,
+    #[error("the requested model has no usable published route")]
+    NoRoute,
+}
+
+impl From<SnapshotResolveError> for SnapshotUseError {
+    fn from(_: SnapshotResolveError) -> Self {
+        Self::NoRoute
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum SnapshotRefreshError {
+    #[error("asset snapshot loading failed")]
+    Load,
+    #[error("asset snapshot validation failed")]
+    Validation,
+    #[error("provider target validation failed")]
+    Target,
+}
+
+struct SnapshotState {
+    snapshot: Option<Arc<AssetSnapshot>>,
+    refreshed_at: Option<OffsetDateTime>,
+    last_failure: Option<SnapshotFailure>,
+}
+
+/// Owns only the last fully validated snapshot. Failed refreshes never expose
+/// partially loaded rows and never clear the last-known-good snapshot.
+pub(crate) struct AssetSnapshotService {
+    store: Arc<dyn AssetSnapshotStore>,
+    target_validator: Arc<dyn ProviderTargetValidator>,
+    max_staleness: Duration,
+    state: RwLock<SnapshotState>,
+}
+
+impl AssetSnapshotService {
+    pub(crate) fn new(
+        store: Arc<dyn AssetSnapshotStore>,
+        target_validator: Arc<dyn ProviderTargetValidator>,
+        max_staleness: Duration,
+    ) -> Self {
+        Self {
+            store,
+            target_validator,
+            max_staleness,
+            state: RwLock::new(SnapshotState {
+                snapshot: None,
+                refreshed_at: None,
+                last_failure: None,
+            }),
+        }
+    }
+
+    pub(crate) async fn refresh(&self) -> Result<SnapshotStatusView, SnapshotRefreshError> {
+        self.refresh_at(OffsetDateTime::now_utc()).await
+    }
+
+    pub(crate) async fn refresh_at(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<SnapshotStatusView, SnapshotRefreshError> {
+        let result = self.load_complete().await;
+        match result {
+            Ok(snapshot) => {
+                let version = snapshot.release_version();
+                let mut state = self.write_state()?;
+                state.snapshot = Some(Arc::new(snapshot));
+                state.refreshed_at = Some(now);
+                state.last_failure = None;
+                drop(state);
+                tracing::info!(release_version = version, "asset snapshot activated");
+                Ok(self.status_at(now))
+            }
+            Err(error) => {
+                let failure = match error {
+                    SnapshotRefreshError::Load => SnapshotFailure::Load,
+                    SnapshotRefreshError::Validation => SnapshotFailure::Validation,
+                    SnapshotRefreshError::Target => SnapshotFailure::Target,
+                };
+                self.write_state()?.last_failure = Some(failure);
+                Err(error)
+            }
+        }
+    }
+
+    async fn load_complete(&self) -> Result<AssetSnapshot, SnapshotRefreshError> {
+        let data = self
+            .store
+            .load_snapshot()
+            .await
+            .map_err(|_| SnapshotRefreshError::Load)?;
+        for asset in &data.assets {
+            if asset.kind == AssetKind::Provider && !asset.disabled {
+                let AssetDefinition::Provider(provider) = &asset.definition else {
+                    return Err(SnapshotRefreshError::Validation);
+                };
+                self.target_validator
+                    .validate(&provider.base_url)
+                    .await
+                    .map_err(|error| match error {
+                        ProviderTargetError::Rejected | ProviderTargetError::Unavailable => {
+                            SnapshotRefreshError::Target
+                        }
+                    })?;
+            }
+        }
+        AssetSnapshot::build(data).map_err(|_| SnapshotRefreshError::Validation)
+    }
+
+    pub(crate) fn current(&self) -> Result<Arc<AssetSnapshot>, SnapshotUseError> {
+        self.current_at(OffsetDateTime::now_utc())
+    }
+
+    pub(crate) fn current_at(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<Arc<AssetSnapshot>, SnapshotUseError> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| SnapshotUseError::Unavailable)?;
+        let refreshed_at = state.refreshed_at.ok_or(SnapshotUseError::Unavailable)?;
+        if is_stale(now, refreshed_at, self.max_staleness) {
+            return Err(SnapshotUseError::Stale);
+        }
+        state.snapshot.clone().ok_or(SnapshotUseError::Unavailable)
+    }
+
+    pub(crate) fn status(&self) -> SnapshotStatusView {
+        self.status_at(OffsetDateTime::now_utc())
+    }
+
+    pub(crate) fn status_at(&self, now: OffsetDateTime) -> SnapshotStatusView {
+        let Ok(state) = self.state.read() else {
+            return SnapshotStatusView {
+                health: SnapshotHealth::Unavailable,
+                version: None,
+                refreshed_at: None,
+                max_staleness_seconds: self.max_staleness.as_secs(),
+                last_failure: Some(SnapshotFailure::Validation),
+            };
+        };
+        let health = match (state.snapshot.as_ref(), state.refreshed_at) {
+            (None, _) => SnapshotHealth::Unavailable,
+            (Some(_), Some(refreshed_at)) if is_stale(now, refreshed_at, self.max_staleness) => {
+                SnapshotHealth::Stale
+            }
+            (Some(_), Some(_)) => SnapshotHealth::Ready,
+            (Some(_), None) => SnapshotHealth::Unavailable,
+        };
+        SnapshotStatusView {
+            health,
+            version: state
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.release_version()),
+            refreshed_at: state.refreshed_at,
+            max_staleness_seconds: self.max_staleness.as_secs(),
+            last_failure: state.last_failure,
+        }
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.current().is_ok()
+    }
+
+    fn write_state(
+        &self,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, SnapshotState>, SnapshotRefreshError> {
+        self.state
+            .write()
+            .map_err(|_| SnapshotRefreshError::Validation)
+    }
+}
+
+fn is_stale(now: OffsetDateTime, refreshed_at: OffsetDateTime, maximum: Duration) -> bool {
+    let maximum = time::Duration::seconds(i64::try_from(maximum.as_secs()).unwrap_or(i64::MAX));
+    now < refreshed_at || now - refreshed_at > maximum
+}
+
+pub(crate) struct LocalAssetChangeNotifier {
+    sender: watch::Sender<u64>,
+}
+
+impl LocalAssetChangeNotifier {
+    pub(crate) fn new() -> (Self, watch::Receiver<u64>) {
+        let (sender, receiver) = watch::channel(0);
+        (Self { sender }, receiver)
+    }
+}
+
+impl AssetChangeNotifier for LocalAssetChangeNotifier {
+    fn notify(&self, release_version: u64) -> Result<(), NotificationError> {
+        self.sender
+            .send(release_version)
+            .map(|_| ())
+            .map_err(|_| NotificationError)
+    }
+}
+
+pub(crate) async fn run_snapshot_worker(
+    service: Arc<AssetSnapshotService>,
+    mut notifications: watch::Receiver<u64>,
+    mut shutdown: watch::Receiver<bool>,
+    refresh_interval: Duration,
+) {
+    let mut interval = tokio::time::interval(refresh_interval);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                if let Err(error) = service.refresh().await {
+                    tracing::warn!(?error, "periodic asset snapshot reconciliation failed");
+                }
+            }
+            changed = notifications.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                if let Err(error) = service.refresh().await {
+                    tracing::warn!(?error, "notified asset snapshot refresh failed");
+                }
+            }
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use async_trait::async_trait;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        application::asset::AssetApplicationError,
+        domain::{
+            asset::{ModelCapability, ModelDefinition},
+            snapshot::{SnapshotAsset, SnapshotData},
+        },
+    };
+
+    struct FakeSnapshotStore {
+        data: Mutex<SnapshotData>,
+        fail: AtomicBool,
+    }
+
+    impl FakeSnapshotStore {
+        fn replace(&self, data: SnapshotData) {
+            *self.data.lock().expect("snapshot data") = data;
+        }
+    }
+
+    #[async_trait]
+    impl AssetSnapshotStore for FakeSnapshotStore {
+        async fn load_snapshot(&self) -> Result<SnapshotData, AssetApplicationError> {
+            if self.fail.load(Ordering::Acquire) {
+                return Err(AssetApplicationError::StoreUnavailable);
+            }
+            Ok(self.data.lock().expect("snapshot data").clone())
+        }
+    }
+
+    struct AllowTargets;
+
+    #[async_trait]
+    impl ProviderTargetValidator for AllowTargets {
+        async fn validate(
+            &self,
+            _: &crate::domain::asset::ProviderBaseUrl,
+        ) -> Result<(), ProviderTargetError> {
+            Ok(())
+        }
+    }
+
+    fn service(data: SnapshotData) -> (AssetSnapshotService, Arc<FakeSnapshotStore>) {
+        let store = Arc::new(FakeSnapshotStore {
+            data: Mutex::new(data),
+            fail: AtomicBool::new(false),
+        });
+        (
+            AssetSnapshotService::new(
+                store.clone(),
+                Arc::new(AllowTargets),
+                Duration::from_secs(60),
+            ),
+            store,
+        )
+    }
+
+    fn invalid_data(version: u64) -> SnapshotData {
+        SnapshotData {
+            release_version: version,
+            assets: vec![SnapshotAsset {
+                id: Uuid::new_v4(),
+                tenant: "default".to_owned(),
+                kind: AssetKind::Model,
+                name: "broken".to_owned(),
+                version: 0,
+                disabled: false,
+                definition: AssetDefinition::Model(ModelDefinition {
+                    capabilities: std::collections::BTreeSet::from([ModelCapability::TextChat]),
+                    max_context_tokens: 1000,
+                    max_request_bytes: 1024,
+                }),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_or_lost_refreshes_preserve_the_last_good_snapshot_until_stale() {
+        let started = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("timestamp");
+        let (service, store) = service(SnapshotData {
+            release_version: 1,
+            assets: Vec::new(),
+        });
+        service.refresh_at(started).await.expect("initial refresh");
+        assert_eq!(
+            service
+                .current_at(started)
+                .expect("snapshot")
+                .release_version(),
+            1
+        );
+
+        store.replace(invalid_data(2));
+        assert_eq!(
+            service
+                .refresh_at(started + time::Duration::seconds(10))
+                .await
+                .err(),
+            Some(SnapshotRefreshError::Validation)
+        );
+        assert_eq!(
+            service
+                .current_at(started)
+                .expect("retained")
+                .release_version(),
+            1
+        );
+        assert_eq!(
+            service.status_at(started).last_failure,
+            Some(SnapshotFailure::Validation)
+        );
+
+        store.replace(SnapshotData {
+            release_version: 2,
+            assets: Vec::new(),
+        });
+        service
+            .refresh_at(started + time::Duration::seconds(20))
+            .await
+            .expect("periodic reconciliation recovers without a notification");
+        assert_eq!(
+            service
+                .current_at(started + time::Duration::seconds(20))
+                .expect("new")
+                .release_version(),
+            2
+        );
+
+        store.fail.store(true, Ordering::Release);
+        assert_eq!(
+            service
+                .refresh_at(started + time::Duration::seconds(30))
+                .await
+                .err(),
+            Some(SnapshotRefreshError::Load)
+        );
+        assert_eq!(
+            service
+                .current_at(started + time::Duration::seconds(30))
+                .expect("warm")
+                .release_version(),
+            2
+        );
+        assert_eq!(
+            service
+                .current_at(started + time::Duration::seconds(81))
+                .err(),
+            Some(SnapshotUseError::Stale)
+        );
+        assert_eq!(
+            service
+                .status_at(started + time::Duration::seconds(81))
+                .health,
+            SnapshotHealth::Stale
+        );
+    }
+
+    #[tokio::test]
+    async fn no_successful_load_means_no_available_snapshot() {
+        let (service, _) = service(SnapshotData {
+            release_version: 0,
+            assets: Vec::new(),
+        });
+        assert_eq!(service.current().err(), Some(SnapshotUseError::Unavailable));
+        assert_eq!(service.status().health, SnapshotHealth::Unavailable);
+    }
+}

@@ -12,6 +12,20 @@ format = "pretty"
 [docs]
 enabled = true
 
+# The worker always reloads a complete release; notifications only reduce this delay.
+# A last-known-good snapshot is rejected after max_staleness_seconds.
+[assets]
+refresh_interval_seconds = 30
+max_staleness_seconds = 120
+
+# Optional Provider API keys for server-side model discovery. The Provider form stores
+# only the reference (for example "providers/deepseek"), never the API key itself.
+# Files are re-read on each discovery so an operator can rotate the key in place.
+# [provider_credentials."providers/deepseek"]
+# api_key_file = "/run/secrets/deepseek-api-key"
+# provider = "deepseek" # 与不可变 Provider 资产名称完全一致
+# allowed_origin = "https://api.deepseek.com" # Key 只允许发往此 Origin
+
 [database]
 # Local PostgreSQL only; use deployment-specific secret injection for real credentials.
 url = "postgres://tianqu:tianqu@127.0.0.1:5432/tianqu"

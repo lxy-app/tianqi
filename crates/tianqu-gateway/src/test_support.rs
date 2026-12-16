@@ -2,6 +2,11 @@
 //!
 //! This is not wired into the production composition root.
 
+mod assets;
+
+#[doc(hidden)]
+pub use assets::{authenticated_asset_state, refresh_asset_snapshot, snapshot_provider};
+
 use std::{
     collections::HashMap,
     sync::{

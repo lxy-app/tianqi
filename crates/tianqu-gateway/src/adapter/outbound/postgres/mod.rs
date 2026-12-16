@@ -1,3 +1,5 @@
+mod asset;
+mod discovery;
 mod record;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -76,11 +78,8 @@ impl PostgresStore {
         Self { pool }
     }
 
-    pub(crate) async fn migrate(&self) -> StoreResult<()> {
-        sqlx::migrate!("./migrations")
-            .run(&self.pool)
-            .await
-            .map_err(|_| IdentityApplicationError::StoreUnavailable)
+    pub(crate) async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
+        sqlx::migrate!("./migrations").run(&self.pool).await
     }
 }
 
@@ -100,7 +99,7 @@ struct NewAuditEvent {
     result: &'static str,
     request_id: String,
     occurred_at: OffsetDateTime,
-    details: BTreeMap<String, String>,
+    details: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(FromRow)]
@@ -246,17 +245,16 @@ fn escape_like_pattern(value: &str) -> String {
     escaped
 }
 
-fn user_audit_state(user: &User) -> StoreResult<String> {
+fn user_audit_state(user: &User) -> serde_json::Value {
     let roles = user
         .roles
         .iter()
         .map(|role| role.as_str())
         .collect::<Vec<_>>();
-    serde_json::to_string(&serde_json::json!({
+    serde_json::json!({
         "status": user.status.as_str(),
         "roles": roles,
-    }))
-    .map_err(|_| IdentityApplicationError::StoreUnavailable)
+    })
 }
 
 #[async_trait]
@@ -469,7 +467,7 @@ impl AuthStore for PostgresStore {
                 result: "failure",
                 request_id,
                 occurred_at: OffsetDateTime::now_utc(),
-                details: BTreeMap::from([("reason".to_owned(), reason.to_owned())]),
+                details: BTreeMap::from([("reason".to_owned(), reason.into())]),
             },
         )
         .await
@@ -591,7 +589,7 @@ impl LoginTransaction for PostgresLoginTransaction {
                         occurred_at: now,
                         details: BTreeMap::from([(
                             "after".to_owned(),
-                            r#"{"roles":["platform_admin"]}"#.to_owned(),
+                            serde_json::json!({"roles":["platform_admin"]}),
                         )]),
                     },
                 )
@@ -761,8 +759,6 @@ impl DirectoryStore for PostgresStore {
                 "roles": roles.iter().map(|role| role.as_str()).collect::<Vec<_>>()
             }),
         };
-        let after = serde_json::to_string(&after)
-            .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         let subject_user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id = $1")
             .bind(target_user_id)
             .fetch_optional(&self.pool)
@@ -778,8 +774,11 @@ impl DirectoryStore for PostgresStore {
                 request_id,
                 occurred_at: OffsetDateTime::now_utc(),
                 details: BTreeMap::from([
-                    ("reason".to_owned(), reason.to_owned()),
-                    ("target_user_id".to_owned(), target_user_id.to_string()),
+                    ("reason".to_owned(), reason.into()),
+                    (
+                        "target_user_id".to_owned(),
+                        target_user_id.to_string().into(),
+                    ),
                     ("after".to_owned(), after),
                 ]),
             },
@@ -913,8 +912,8 @@ impl UserUpdateTransaction for PostgresUserUpdateTransaction {
             .await?
             .ok_or(IdentityApplicationError::StoreUnavailable)?;
         let details = BTreeMap::from([
-            ("before".to_owned(), user_audit_state(&before)?),
-            ("after".to_owned(), user_audit_state(&after)?),
+            ("before".to_owned(), user_audit_state(&before)),
+            ("after".to_owned(), user_audit_state(&after)),
         ]);
         insert_audit_event(
             &mut *self.transaction,

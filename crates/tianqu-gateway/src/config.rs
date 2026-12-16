@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt, fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -24,6 +25,25 @@ pub struct AppConfig {
     database: Option<DatabaseConfig>,
     #[serde(default)]
     auth: Option<AuthConfig>,
+    #[serde(default)]
+    assets: AssetsConfig,
+    #[serde(default)]
+    provider_credentials: BTreeMap<String, ProviderCredentialFileConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ProviderCredentialFileConfig {
+    api_key_file: PathBuf,
+    provider: String,
+    allowed_origin: Url,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ProviderCredentialSettings {
+    pub(crate) api_key_file: PathBuf,
+    pub(crate) provider: String,
+    pub(crate) allowed_origin: Url,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -47,6 +67,38 @@ struct DatabaseConfig {
 
 const fn default_database_connections() -> u32 {
     10
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct AssetsConfig {
+    #[serde(default = "default_snapshot_refresh_seconds")]
+    refresh_interval_seconds: u64,
+    #[serde(default = "default_snapshot_staleness_seconds")]
+    max_staleness_seconds: u64,
+}
+
+impl Default for AssetsConfig {
+    fn default() -> Self {
+        Self {
+            refresh_interval_seconds: default_snapshot_refresh_seconds(),
+            max_staleness_seconds: default_snapshot_staleness_seconds(),
+        }
+    }
+}
+
+const fn default_snapshot_refresh_seconds() -> u64 {
+    30
+}
+
+const fn default_snapshot_staleness_seconds() -> u64 {
+    120
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AssetSettings {
+    pub(crate) refresh_interval: Duration,
+    pub(crate) max_staleness: Duration,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -158,7 +210,81 @@ impl AppConfig {
         EnvFilter::try_new(&self.logging.filter)
             .map_err(|error| ConfigError::Message(format!("invalid logging.filter: {error}")))?;
         self.validate_identity()?;
+        self.validate_assets()?;
+        self.validate_provider_credentials()?;
         Ok(self)
+    }
+
+    fn validate_provider_credentials(&self) -> Result<(), ConfigError> {
+        for (reference, credential) in &self.provider_credentials {
+            if reference.is_empty()
+                || reference.len() > 200
+                || reference.trim() != reference
+                || !reference.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+            {
+                return Err(ConfigError::Message(
+                    "provider_credentials keys must be non-empty visible ASCII references"
+                        .to_owned(),
+                ));
+            }
+            if credential.api_key_file.as_os_str().is_empty() {
+                return Err(ConfigError::Message(
+                    "provider_credentials.api_key_file must not be empty".to_owned(),
+                ));
+            }
+            if credential.provider.is_empty()
+                || credential.provider.len() > 100
+                || !credential
+                    .provider
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic())
+            {
+                return Err(ConfigError::Message(
+                    "provider_credentials.provider must be a stable provider name".to_owned(),
+                ));
+            }
+            let origin = &credential.allowed_origin;
+            if !matches!(origin.scheme(), "http" | "https")
+                || !origin.username().is_empty()
+                || origin.password().is_some()
+                || origin.query().is_some()
+                || origin.fragment().is_some()
+                || !matches!(origin.path(), "" | "/")
+            {
+                return Err(ConfigError::Message(
+                    "provider_credentials.allowed_origin must contain only a scheme, host, and optional port"
+                        .to_owned(),
+                ));
+            }
+            if !is_loopback_url(origin)
+                && (origin.scheme() != "https" || origin.port_or_known_default() != Some(443))
+            {
+                return Err(ConfigError::Message(
+                    "non-loopback provider credential origins must use HTTPS port 443".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_assets(&self) -> Result<(), ConfigError> {
+        if self.assets.refresh_interval_seconds == 0 || self.assets.max_staleness_seconds == 0 {
+            return Err(ConfigError::Message(
+                "asset snapshot intervals must be greater than zero".to_owned(),
+            ));
+        }
+        if self.assets.refresh_interval_seconds > self.assets.max_staleness_seconds {
+            return Err(ConfigError::Message(
+                "assets.refresh_interval_seconds must not exceed assets.max_staleness_seconds"
+                    .to_owned(),
+            ));
+        }
+        if self.assets.max_staleness_seconds > 24 * 60 * 60 {
+            return Err(ConfigError::Message(
+                "assets.max_staleness_seconds must not exceed 24 hours".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn validate_identity(&self) -> Result<(), ConfigError> {
@@ -326,6 +452,33 @@ impl AppConfig {
     pub const fn docs_enabled(&self) -> bool {
         self.docs.enabled
     }
+
+    #[must_use]
+    pub(crate) fn provider_credential_settings(
+        &self,
+    ) -> BTreeMap<String, ProviderCredentialSettings> {
+        self.provider_credentials
+            .iter()
+            .map(|(reference, config)| {
+                (
+                    reference.clone(),
+                    ProviderCredentialSettings {
+                        api_key_file: config.api_key_file.clone(),
+                        provider: config.provider.clone(),
+                        allowed_origin: config.allowed_origin.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub(crate) const fn asset_settings(&self) -> AssetSettings {
+        AssetSettings {
+            refresh_interval: Duration::from_secs(self.assets.refresh_interval_seconds),
+            max_staleness: Duration::from_secs(self.assets.max_staleness_seconds),
+        }
+    }
 }
 
 fn validate_secret_source(
@@ -435,6 +588,79 @@ mod tests {
         .expect("json log format should load");
 
         assert_eq!(config.log_format(), LogFormat::Json);
+    }
+
+    #[test]
+    fn provider_credential_files_are_mapped_without_exposing_key_material() {
+        let config = AppConfig::from_toml(
+            r#"
+            [server]
+            listen_addr = "127.0.0.1:8080"
+
+            [logging]
+            filter = "info"
+
+            [provider_credentials."providers/deepseek"]
+            api_key_file = "/run/secrets/deepseek-api-key"
+            provider = "deepseek"
+            allowed_origin = "https://api.deepseek.com"
+            "#,
+        )
+        .expect("provider credential mapping should load");
+
+        let settings = config.provider_credential_settings();
+        let credential = settings.get("providers/deepseek").expect("credential");
+        assert_eq!(
+            credential.api_key_file,
+            PathBuf::from("/run/secrets/deepseek-api-key")
+        );
+        assert_eq!(credential.provider, "deepseek");
+        assert_eq!(
+            credential.allowed_origin.as_str(),
+            "https://api.deepseek.com/"
+        );
+    }
+
+    #[test]
+    fn invalid_provider_credential_reference_is_rejected() {
+        let error = AppConfig::from_toml(
+            r#"
+            [server]
+            listen_addr = "127.0.0.1:8080"
+
+            [logging]
+            filter = "info"
+
+            [provider_credentials."providers/with space"]
+            api_key_file = "/run/secrets/provider-key"
+            provider = "deepseek"
+            allowed_origin = "https://api.deepseek.com"
+            "#,
+        )
+        .expect_err("invalid credential reference should be rejected");
+
+        assert!(error.to_string().contains("provider_credentials"));
+    }
+
+    #[test]
+    fn provider_credential_origin_must_be_explicitly_safe() {
+        let error = AppConfig::from_toml(
+            r#"
+            [server]
+            listen_addr = "127.0.0.1:8080"
+
+            [logging]
+            filter = "info"
+
+            [provider_credentials."providers/deepseek"]
+            api_key_file = "/run/secrets/deepseek-api-key"
+            provider = "deepseek"
+            allowed_origin = "http://api.deepseek.com"
+            "#,
+        )
+        .expect_err("insecure credential origin should be rejected");
+
+        assert!(error.to_string().contains("HTTPS port 443"));
     }
 
     #[test]
@@ -611,6 +837,24 @@ mod tests {
 
         assert_eq!(identity.database_url, "postgres://secret-db/tianqu");
         assert_eq!(identity.client_secret, "file-client-secret");
+    }
+
+    #[test]
+    fn snapshot_reconciliation_must_be_more_frequent_than_the_stale_limit() {
+        let result = AppConfig::from_toml(
+            r#"
+            [server]
+            listen_addr = "127.0.0.1:8080"
+            [logging]
+            filter = "info"
+            [assets]
+            refresh_interval_seconds = 120
+            max_staleness_seconds = 30
+            "#,
+        )
+        .expect_err("an always-stale refresh policy should be rejected");
+
+        assert!(result.to_string().contains("refresh_interval_seconds"));
     }
 
     #[test]

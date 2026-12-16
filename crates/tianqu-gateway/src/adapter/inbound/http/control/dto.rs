@@ -193,7 +193,7 @@ pub(crate) struct AuditEventResponse {
     result: String,
     request_id: String,
     occurred_at: String,
-    details: BTreeMap<String, String>,
+    details: BTreeMap<String, serde_json::Value>,
 }
 
 impl From<AuditEvent> for AuditEventResponse {

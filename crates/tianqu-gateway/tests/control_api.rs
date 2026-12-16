@@ -4,7 +4,11 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
-use tianqu_gateway::{router::build_router, state::AppState, test_support::authenticated_state};
+use tianqu_gateway::{
+    router::build_router,
+    state::AppState,
+    test_support::{authenticated_asset_state, authenticated_state},
+};
 use tower::ServiceExt;
 
 async fn request(app: Router, method: &str, uri: &str, cookie: Option<&str>) -> Response {
@@ -87,7 +91,7 @@ async fn overview_requires_an_authenticated_management_role() {
 
 #[tokio::test]
 async fn overview_returns_real_service_information_and_readiness() {
-    let (state, token) = authenticated_state(&["viewer"]);
+    let (state, token) = authenticated_asset_state(&["viewer"]).await;
     let response = get(
         build_router(state.clone()),
         "/api/admin/v1/overview",

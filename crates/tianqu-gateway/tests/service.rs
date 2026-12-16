@@ -1,5 +1,7 @@
 use axum::{Router, body::Body, http::Request, response::Response};
-use tianqu_gateway::{router::build_router, state::AppState};
+use tianqu_gateway::{
+    router::build_router, state::AppState, test_support::authenticated_asset_state,
+};
 use tower::ServiceExt;
 
 async fn get(app: Router, uri: &str) -> Response {
@@ -39,11 +41,14 @@ async fn liveness_returns_ok() {
 }
 
 #[tokio::test]
-async fn readiness_tracks_shutdown_state() {
-    let state = AppState::new();
+async fn readiness_requires_a_snapshot_and_tracks_shutdown() {
+    let response = get(build_router(AppState::new()), "/readyz").await;
+    assert_eq!(response.status(), 503, "no snapshot must fail closed");
+
+    let (state, _) = authenticated_asset_state(&["viewer"]).await;
     let app = build_router(state.clone());
     let response = get(app, "/readyz").await;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status(), 200, "an empty complete release is valid");
 
     state.begin_shutdown();
     let response = get(build_router(state), "/readyz").await;

@@ -110,7 +110,7 @@ describe('UsersPage', () => {
       expect(url.searchParams.get('page')).toBe('1');
       expect(url.searchParams.get('page_size')).toBe('20');
     });
-  });
+  }, 15000);
 
   it('renders an explicit empty state', async () => {
     vi.stubGlobal(

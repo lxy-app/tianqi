@@ -1,8 +1,8 @@
 //! Tianqu AI Gateway service library.
 //!
-//! This crate currently provides the executable service baseline. Model
-//! routing, MCP adaptation, authorization, and persistent storage are added
-//! only after their dedicated compatibility and security spikes.
+//! This crate provides the management control plane, versioned model assets,
+//! and local asset snapshots. Provider forwarding, MCP adaptation, data-plane
+//! authorization, and credential resolution remain separate capabilities.
 
 mod adapter;
 mod application;

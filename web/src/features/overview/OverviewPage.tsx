@@ -58,9 +58,9 @@ export function OverviewPage() {
         <Col xs={24} md={12}>
           <Card variant="borderless" className="overview-metric">
             <Typography.Text type="secondary">当前阶段</Typography.Text>
-            <div className="overview-metric__value">身份管理基线</div>
+            <div className="overview-metric__value">资产控制面</div>
             <Typography.Text type="secondary">
-              已接入 PostgreSQL；生产数据面尚未开放
+              版本化模型、Provider 与路由资产及本地快照已接入
             </Typography.Text>
           </Card>
         </Col>
@@ -109,8 +109,8 @@ export function OverviewPage() {
       <Alert
         type="info"
         showIcon
-        title="当前为身份与用户管理基线"
-        description="Dex OIDC、用户角色/状态和审计已接入；资产与 Casbin 业务授权将在后续安全边界就绪后接入。"
+        title="资产控制面已接入"
+        description="模型、Provider 和路由资产支持草稿、审核、发布、禁用及快照校准；真实 Provider 转发、数据面授权与凭证管理仍在后续安全边界实现。"
       />
     </div>
   );

@@ -6,8 +6,11 @@ use axum::{
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::application::identity::IdentityApplicationError;
-use crate::domain::identity::IdentityError;
+use crate::application::{
+    asset::{AssetApplicationError, DiscoveryError},
+    identity::IdentityApplicationError,
+};
+use crate::domain::{asset::AssetError, identity::IdentityError};
 
 pub struct ApiError {
     status: StatusCode,
@@ -122,6 +125,131 @@ impl From<IdentityApplicationError> for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_provider_unavailable",
                 "The identity provider is temporarily unavailable.",
+            ),
+        }
+    }
+}
+
+impl From<AssetApplicationError> for ApiError {
+    fn from(error: AssetApplicationError) -> Self {
+        match error {
+            AssetApplicationError::Forbidden => Self::forbidden(),
+            AssetApplicationError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "asset_not_found",
+                "The requested asset does not exist.",
+            ),
+            AssetApplicationError::InvalidQuery => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_query",
+                "The supplied query parameters are invalid.",
+            ),
+            AssetApplicationError::NameConflict => Self::new(
+                StatusCode::CONFLICT,
+                "asset_name_conflict",
+                "The asset name is already registered.",
+            ),
+            AssetApplicationError::VersionConflict => Self::new(
+                StatusCode::CONFLICT,
+                "asset_version_conflict",
+                "The asset version conflicts with this operation.",
+            ),
+            AssetApplicationError::TargetRejected => Self::new(
+                StatusCode::CONFLICT,
+                "unsafe_provider_target",
+                "The provider target was rejected by the network policy.",
+            ),
+            AssetApplicationError::TargetValidationUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "target_validation_unavailable",
+                "Provider target validation is temporarily unavailable.",
+            ),
+            AssetApplicationError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "assets_unavailable",
+                "Asset storage is temporarily unavailable.",
+            ),
+            AssetApplicationError::InvalidDefinition(AssetError::ProviderModelInUse { .. }) => {
+                Self::new(
+                    StatusCode::CONFLICT,
+                    "provider_model_in_use",
+                    "The provider model is still referenced by an enabled route.",
+                )
+            }
+            error @ AssetApplicationError::InvalidDefinition(_) if error.is_conflict() => {
+                Self::new(
+                    StatusCode::CONFLICT,
+                    "asset_conflict",
+                    "The asset source version, publication state, or references conflict with this operation.",
+                )
+            }
+            AssetApplicationError::InvalidDefinition(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_asset",
+                "The supplied asset definition or version is invalid.",
+            ),
+        }
+    }
+}
+
+impl From<DiscoveryError> for ApiError {
+    fn from(error: DiscoveryError) -> Self {
+        match error {
+            DiscoveryError::Forbidden => Self::forbidden(),
+            DiscoveryError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "provider_not_found",
+                "The requested provider does not exist.",
+            ),
+            DiscoveryError::ConnectionNotPublished => Self::new(
+                StatusCode::CONFLICT,
+                "provider_connection_not_published",
+                "Save and publish an enabled provider connection before discovering models.",
+            ),
+            DiscoveryError::ConnectionChanged => Self::new(
+                StatusCode::CONFLICT,
+                "provider_connection_changed",
+                "The provider connection changed. Reload it before discovering models.",
+            ),
+            DiscoveryError::CredentialUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "credential_unavailable",
+                "The provider credential is not configured or cannot be read.",
+            ),
+            DiscoveryError::Unsupported => Self::new(
+                StatusCode::CONFLICT,
+                "model_discovery_unsupported",
+                "This provider or protocol does not support model discovery.",
+            ),
+            DiscoveryError::UpstreamUnauthorized => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unauthorized",
+                "The upstream rejected the configured provider credential.",
+            ),
+            DiscoveryError::RateLimited => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "model_discovery_rate_limited",
+                "Too many model discovery requests. Please try again later.",
+            ),
+            DiscoveryError::Timeout => Self::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_timeout",
+                "The upstream model discovery request timed out.",
+            ),
+            DiscoveryError::UpstreamUnavailable => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unavailable",
+                "The upstream model discovery endpoint is unavailable.",
+            ),
+            DiscoveryError::InvalidResponse => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "invalid_discovery_response",
+                "The upstream returned an invalid or oversized model list.",
+            ),
+            DiscoveryError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "discovery_store_unavailable",
+                "Provider discovery storage or auditing is temporarily unavailable.",
             ),
         }
     }

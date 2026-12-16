@@ -164,7 +164,15 @@ body,
 }
 
 .admin-sider.ant-layout-sider-collapsed .admin-brand {
-  padding: 0 22px;
+  padding: 0 16px;
+}
+
+.admin-sider.ant-layout-sider-collapsed .admin-brand__mark {
+  flex-basis: 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 16px;
 }
 
 .admin-sider.ant-layout-sider-collapsed .admin-brand__text {
@@ -234,7 +242,9 @@ body,
   border-bottom: 1px solid #edf0f5;
 }
 
-.overview-page {
+.overview-page,
+.assets-page,
+.asset-detail-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -335,6 +345,121 @@ body,
 
 .full-width {
   width: 100%;
+}
+
+.provider-model-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.asset-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.asset-name-cell > span {
+  color: #8a94a6;
+  font-size: 12px;
+}
+
+.provider-model-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 1px solid #edf0f5;
+}
+
+.provider-catalog-toolbar {
+  min-height: 32px;
+}
+
+.provider-catalog-count {
+  margin-inline-start: 10px;
+  font-size: 12px;
+}
+
+.provider-model-row {
+  overflow: hidden;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.provider-model-row--error {
+  border-color: #ffb4ad;
+}
+
+.provider-model-row__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 10px 10px 8px;
+  background: #fafbfc;
+}
+
+.provider-model-row__title {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 2px;
+}
+
+.provider-model-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px;
+  border-top: 1px solid #edf0f5;
+}
+
+.provider-model-field {
+  min-width: 220px;
+  flex: 1 1 260px;
+  margin-bottom: 12px;
+}
+
+.provider-reasoning {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.provider-reasoning-row {
+  width: 100%;
+}
+
+.provider-reasoning-level {
+  min-width: 150px;
+  flex: 0 0 170px;
+}
+
+@media (max-width: 768px) {
+  .provider-model-row__header {
+    flex-wrap: wrap;
+  }
+
+  .provider-model-field,
+  .provider-reasoning-level {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+
+  .provider-reasoning-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
 }
 
 .user-actions {

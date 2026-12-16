@@ -41,6 +41,11 @@ function renderLayout(initialPath = '/admin/overview') {
               path="/admin/overview"
               element={<div>概览内容</div>}
             />
+            <Route path="/admin/assets" element={<div>资产列表内容</div>} />
+            <Route
+              path="/admin/assets/:kind/:id"
+              element={<div>资产详情内容</div>}
+            />
             <Route path="/admin/users" element={<div>用户列表内容</div>} />
             <Route
               path="/admin/users/:id"
@@ -90,7 +95,7 @@ describe('AdminLayout', () => {
     const expandButton = screen.getByRole('button', { name: '展开侧边栏' });
     expect(expandButton).toHaveAttribute('aria-expanded', 'false');
     expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
-      'width: 80px',
+      'width: 64px',
     );
     expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
 
@@ -142,7 +147,7 @@ describe('AdminLayout', () => {
       screen.getByRole('button', { name: '展开侧边栏' }),
     ).toHaveAttribute('aria-expanded', 'false');
     expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
-      'width: 80px',
+      'width: 64px',
     );
   });
 
@@ -180,6 +185,37 @@ describe('AdminLayout', () => {
       'aria-current',
       'page',
     );
+  });
+
+  it('keeps asset list and detail routes selected under model assets', () => {
+    const listRender = renderLayout('/admin/assets');
+    expect(screen.getByRole('heading', { name: '模型' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '模型' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    listRender.unmount();
+
+    renderLayout('/admin/assets/provider/provider-1');
+    expect(screen.getByRole('heading', { name: '资产详情' })).toBeVisible();
+    expect(screen.getByText('资产详情内容')).toBeInTheDocument();
+  });
+
+  it('groups navigation by module and deep-links the provider tab', async () => {
+    const user = userEvent.setup();
+    renderLayout();
+    expect(screen.getByTitle('运行观测')).toBeInTheDocument();
+    expect(screen.getByTitle('模型接入')).toBeInTheDocument();
+    expect(screen.getByTitle('系统管理')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('menuitem', { name: '模型供应商' }));
+    expect(
+      await screen.findByRole('heading', { name: '模型供应商' }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('menuitem', { name: '模型供应商' }),
+    ).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('资产列表内容')).toBeInTheDocument();
   });
 
   it('keeps user detail routes selected under user management', () => {

@@ -87,7 +87,7 @@ pub(crate) struct AuditEvent {
     pub(crate) result: String,
     pub(crate) request_id: String,
     pub(crate) occurred_at: OffsetDateTime,
-    pub(crate) details: BTreeMap<String, String>,
+    pub(crate) details: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]

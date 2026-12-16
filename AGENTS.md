@@ -9,9 +9,9 @@
 - `tianqu-gateway`：库 + 默认服务二进制，Rust 路径为 `tianqu_gateway`。
 - `tianqu-cli`：独立的 `tq` 二进制，当前不调用 gateway。
 
-当前已具备工程基线、探针、请求 ID、基础 Trace、优雅停机、只读 overview API，以及由 `utoipa` 生成、经 `docs.enabled` 控制展示的 OpenAPI/Swagger UI。`web/openapi.json` 与 `web/src/shared/api/generated.ts` 是生成契约。当前还具备 Dex OIDC、PostgreSQL 服务端会话、管理面认证、用户/固定管理角色/状态管理和审计查询；Provider 转发、MCP、Casbin、Redis、KMS/Vault、OTel 导出仍未实现，不得把设计文档中的候选能力写成现状。
+当前已具备工程基线、探针、请求 ID、基础 Trace、优雅停机、只读 overview API，以及由 `utoipa` 生成、经 `docs.enabled` 控制展示的 OpenAPI/Swagger UI。`web/openapi.json` 与 `web/src/shared/api/generated.ts` 是生成契约。当前还具备 Dex OIDC、PostgreSQL 服务端会话、管理面认证、用户/固定管理角色/状态管理和审计查询；模型、Provider、路由资产已具备不可变版本、创建/编辑直接发布、遗留草稿直接发布、禁用、结构化差异审计、全局 release 和本地完整快照，不再提供人工审核状态或 API。管理后台 `/admin/assets` 已提供对应列表、详情、编辑、差异和当前实例快照状态。Provider 保存 `credential_ref` 与版本化上游模型目录，路由候选绑定具体上游模型；模型发现使用服务端密钥文件映射和受控 OpenAI/Anthropic 上游调用。真实 Provider 聊天转发、KMS/Vault 密文凭证管理、MCP、Casbin、Redis、OTel 导出仍未实现，不得把设计文档中的候选能力写成现状。
 
-`/v1/chat/completions` 等未注册路径返回 404 是刻意行为，不是遗漏。`readyz` 当前只反映停机状态；管理 API 与启用后的文档默认要求管理会话，探针保持匿名；登出仅撤销网关本地会话，不把 ID Token 放入 URL。CLI 的 quota/recharge 是必须失败退出的占位命令，金额单位与校验尚未定义。
+`/v1/chat/completions` 等未注册路径返回 404 是刻意行为，不是遗漏。`readyz` 同时反映停机状态和资产快照是否存在且未陈旧，不检查 Provider 上游；管理 API 与启用后的文档默认要求管理会话，探针保持匿名；登出仅撤销网关本地会话，不把 ID Token 放入 URL。CLI 的 quota/recharge 是必须失败退出的占位命令，金额单位与校验尚未定义。
 
 ## 2. 强制架构边界
 

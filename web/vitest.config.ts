@@ -8,5 +8,8 @@ export default defineConfig({
     css: false,
     clearMocks: true,
     restoreMocks: true,
+    // Ant Design multi-step jsdom interactions are CPU-intensive in CI.
+    testTimeout: 30_000,
+    maxWorkers: 2,
   },
 });

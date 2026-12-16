@@ -8,6 +8,10 @@ use std::{
 };
 
 use crate::application::{
+    asset::{
+        AssetApplicationError, AssetService, AssetSnapshotService, DiscoverProviderModels,
+        DiscoveryError,
+    },
     control::ServiceMetadata,
     identity::{
         AuthService, AuthSettings, AuthStore, DirectoryService, DirectoryStore,
@@ -31,6 +35,9 @@ pub struct AppState {
     service_metadata: ServiceMetadata,
     auth: Option<AuthService>,
     directory: Option<DirectoryService>,
+    assets: Option<AssetService>,
+    model_discovery: Option<DiscoverProviderModels>,
+    asset_snapshot: Option<Arc<AssetSnapshotService>>,
     http_auth: HttpAuthSettings,
 }
 
@@ -57,6 +64,23 @@ impl AppState {
     }
 
     #[must_use]
+    pub(crate) fn with_asset_services(
+        mut self,
+        assets: AssetService,
+        asset_snapshot: Arc<AssetSnapshotService>,
+    ) -> Self {
+        self.assets = Some(assets);
+        self.asset_snapshot = Some(asset_snapshot);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_model_discovery(mut self, discovery: DiscoverProviderModels) -> Self {
+        self.model_discovery = Some(discovery);
+        self
+    }
+
+    #[must_use]
     pub(crate) const fn service_metadata(&self) -> ServiceMetadata {
         self.service_metadata
     }
@@ -73,6 +97,26 @@ impl AppState {
             .ok_or(IdentityApplicationError::StoreUnavailable)
     }
 
+    pub(crate) fn assets(&self) -> Result<&AssetService, AssetApplicationError> {
+        self.assets
+            .as_ref()
+            .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
+    pub(crate) fn model_discovery(&self) -> Result<&DiscoverProviderModels, DiscoveryError> {
+        self.model_discovery
+            .as_ref()
+            .ok_or(DiscoveryError::StoreUnavailable)
+    }
+
+    pub(crate) fn asset_snapshot(
+        &self,
+    ) -> Result<&Arc<AssetSnapshotService>, AssetApplicationError> {
+        self.asset_snapshot
+            .as_ref()
+            .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
     #[must_use]
     pub(crate) const fn http_auth(&self) -> &HttpAuthSettings {
         &self.http_auth
@@ -81,6 +125,10 @@ impl AppState {
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
+            && self
+                .asset_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.is_ready())
     }
 
     pub fn begin_shutdown(&self) {
@@ -98,6 +146,9 @@ impl Default for AppState {
             ),
             auth: None,
             directory: None,
+            assets: None,
+            model_discovery: None,
+            asset_snapshot: None,
             http_auth: HttpAuthSettings {
                 public_origin: "http://127.0.0.1:8080".to_owned(),
                 cookie_secure: false,

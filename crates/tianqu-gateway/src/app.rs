@@ -7,11 +7,21 @@ use crate::{
     adapter::{
         inbound::http::router::build_router_with_docs,
         outbound::{
+            credential::FileCredentialResolver,
             oidc::{DexOidcClient, DexOidcConfig},
             postgres::PostgresStore,
+            provider::HttpProviderModelDiscovery,
+            provider_target::DnsProviderTargetValidator,
         },
     },
-    application::identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
+    application::{
+        asset::{
+            AssetChangeNotifier, AssetService, AssetSnapshotService, AssetSnapshotStore,
+            AssetStore, DiscoverProviderModels, DiscoveryAuditStore, LocalAssetChangeNotifier,
+            run_snapshot_worker,
+        },
+        identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
+    },
     config::AppConfig,
     state::{AppState, HttpAuthSettings},
 };
@@ -26,10 +36,7 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
         .await
         .map_err(|_| io::Error::other("failed to connect to the identity database"))?;
     let store = Arc::new(PostgresStore::new(pool));
-    store
-        .migrate()
-        .await
-        .map_err(|_| io::Error::other("failed to migrate the identity database"))?;
+    store.migrate().await.map_err(identity_migration_error)?;
     let oidc = Arc::new(
         DexOidcClient::discover(DexOidcConfig {
             issuer: identity.issuer.clone(),
@@ -41,8 +48,38 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
         .map_err(|_| io::Error::other("failed to initialize Dex OIDC discovery"))?,
     );
     let auth_store: Arc<dyn AuthStore> = store.clone();
-    let directory_store: Arc<dyn DirectoryStore> = store;
+    let directory_store: Arc<dyn DirectoryStore> = store.clone();
     let provider: Arc<dyn OidcProvider> = oidc;
+    let asset_settings = config.asset_settings();
+    let target_validator = Arc::new(DnsProviderTargetValidator);
+    let snapshot_store: Arc<dyn AssetSnapshotStore> = store.clone();
+    let asset_snapshot = Arc::new(AssetSnapshotService::new(
+        snapshot_store,
+        target_validator.clone(),
+        asset_settings.max_staleness,
+    ));
+    asset_snapshot
+        .refresh()
+        .await
+        .map_err(|_| io::Error::other("failed to load the initial asset snapshot"))?;
+    let (notifier, notifications) = LocalAssetChangeNotifier::new();
+    let notifier: Arc<dyn AssetChangeNotifier> = Arc::new(notifier);
+    let asset_store: Arc<dyn AssetStore> = store.clone();
+    let discovery_backend = Arc::new(
+        HttpProviderModelDiscovery::new()
+            .map_err(|_| io::Error::other("failed to initialize provider model discovery"))?,
+    );
+    let discovery_audit: Arc<dyn DiscoveryAuditStore> = store;
+    let model_discovery = DiscoverProviderModels::new(
+        asset_store.clone(),
+        Arc::new(FileCredentialResolver::new(
+            config.provider_credential_settings(),
+        )),
+        discovery_backend,
+        target_validator.clone(),
+        discovery_audit,
+    );
+    let assets = AssetService::new(asset_store, notifier, target_validator);
     let state = AppState::with_identity_services(
         provider,
         auth_store,
@@ -58,20 +95,42 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
             cookie_secure: identity.cookie_secure,
             trusted_proxies: identity.trusted_proxies,
         },
-    );
+    )
+    .with_asset_services(assets, asset_snapshot.clone())
+    .with_model_discovery(model_discovery);
 
     let listener = TcpListener::bind(config.listen_addr()).await?;
     let local_addr = listener.local_addr()?;
+    let (shutdown_sender, shutdown_receiver) = tokio::sync::watch::channel(false);
+    let mut snapshot_worker = tokio::spawn(run_snapshot_worker(
+        asset_snapshot,
+        notifications,
+        shutdown_receiver,
+        asset_settings.refresh_interval,
+    ));
+
     tracing::info!(%local_addr, "Tianqu AI Gateway is listening");
 
-    axum::serve(
+    let serve_result = axum::serve(
         listener,
         build_router_with_docs(state.clone(), config.docs_enabled())
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal(state))
-    .await?;
+    .await;
+    let _ = shutdown_sender.send(true);
+    if tokio::time::timeout(Duration::from_secs(5), &mut snapshot_worker)
+        .await
+        .is_err()
+    {
+        snapshot_worker.abort();
+    }
+    serve_result?;
     Ok(())
+}
+
+fn identity_migration_error(error: sqlx::migrate::MigrateError) -> io::Error {
+    io::Error::other(format!("failed to migrate the identity database: {error}"))
 }
 
 async fn shutdown_signal(state: AppState) {
@@ -113,5 +172,22 @@ async fn wait_for_sigterm(signal: &mut tokio::signal::unix::Signal) {
 async fn wait_for_shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         tracing::warn!(%error, "failed to listen for Ctrl-C");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::migrate::MigrateError;
+
+    use super::identity_migration_error;
+
+    #[test]
+    fn migration_startup_error_identifies_modified_migration() {
+        let error = identity_migration_error(MigrateError::VersionMismatch(20261212000000));
+
+        assert_eq!(
+            error.to_string(),
+            "failed to migrate the identity database: migration 20261212000000 was previously applied but has been modified"
+        );
     }
 }

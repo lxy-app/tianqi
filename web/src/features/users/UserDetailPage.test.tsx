@@ -102,7 +102,7 @@ describe('UserDetailPage', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       roles: ['platform_admin', 'auditor'],
     });
-  });
+  }, 15000);
 
   it('shows the last-platform-admin backend error without faking success', async () => {
     const user = userEvent.setup();

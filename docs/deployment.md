@@ -362,6 +362,11 @@ enabled = false
 url_file = "/etc/tianqu/secrets/database-url"
 max_connections = 10
 
+[assets]
+refresh_interval_seconds = 30
+# A last-known-good asset snapshot fails closed after this limit.
+max_staleness_seconds = 120
+
 [auth]
 issuer = "https://dex.example.com/dex"
 client_id = "tianqu-prod"
@@ -374,6 +379,12 @@ bootstrap_subject = "REPLACE_WITH_INITIAL_ADMIN_SUBJECT"
 session_idle_minutes = 30
 session_absolute_hours = 8
 cookie_secure = true
+
+# 可选：允许已发布 Provider 使用此引用执行模型发现。
+# [provider_credentials."providers/deepseek"]
+# api_key_file = "/etc/tianqu/secrets/deepseek-api-key"
+# provider = "deepseek"
+# allowed_origin = "https://api.deepseek.com"
 ```
 
 配置要点：
@@ -382,7 +393,9 @@ cookie_secure = true
 - `trusted_proxies` 是精确 IP 列表，不是 CIDR 或 DNS 名称。未列出的直接连接不会信任 `X-Forwarded-For`。
 - 代理必须覆盖客户端传入的 `X-Forwarded-For`，不能在未知前缀后继续追加并把它当作真实客户端。
 - `database.max_connections × 网关节点数` 必须小于 PostgreSQL 为该产品分配的连接预算。当前建议先单实例运行，多实例上线前另行验收。
+- `assets.refresh_interval_seconds` 必须小于或等于 `assets.max_staleness_seconds`。初始完整快照加载失败会阻止启动；运行期数据库故障只保留仍在陈旧阈值内的上一良好快照，超限后就绪和数据面解析失败关闭。通知不承担跨实例可靠投递。
 - 非回环部署必须提供 `database.url_file` 和 `auth.client_secret_file`，内联 secret 会阻止启动。
+- 需要模型发现时，另建仅服务账户可读的 Provider API Key 文件，并在 `provider_credentials` 中配置与资产完全一致的引用、不可变 Provider 名称及唯一允许的 Origin。Origin 变化必须同步修改运维配置，否则发现失败关闭。文件内容轮换后下一次发现即生效；新增或删除引用映射仍需重启。密钥不能写入 `config.toml`、Provider 表单或仓库。
 - 缺少 `database`、`auth`、数据库连接失败、迁移失败或 Dex Discovery 失败都会阻止监听，不会退回匿名模式。
 - 配置不支持热更新，修改后必须重启。
 

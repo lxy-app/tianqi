@@ -1,5 +1,8 @@
 import {
+  ApiOutlined,
+  AppstoreOutlined,
   AuditOutlined,
+  BranchesOutlined,
   DashboardOutlined,
   LogoutOutlined,
   MenuOutlined,
@@ -7,8 +10,8 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Drawer, Grid, Layout, Menu, Typography } from 'antd';
-import type { MenuProps } from 'antd';
 import { useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
@@ -37,11 +40,57 @@ const siderHandleIcon = (
   </svg>
 );
 
-const navigationItems = [
+const assetTabLabels = {
+  model: '模型',
+  provider: '模型供应商',
+  route: '路由策略',
+} as const;
+
+type AssetTab = keyof typeof assetTabLabels;
+
+const assetTabs = Object.keys(assetTabLabels) as AssetTab[];
+
+function isAssetTab(value: string | null): value is AssetTab {
+  return value !== null && assetTabs.includes(value as AssetTab);
+}
+
+function assetTabKey(tab: AssetTab) {
+  return `/admin/assets?tab=${tab}`;
+}
+
+function selectedAssetTab(pathname: string, search: string): AssetTab {
+  const detailKind = /^\/admin\/assets\/(model|provider|route)\//.exec(pathname)?.[1];
+  if (isAssetTab(detailKind ?? null)) return detailKind as AssetTab;
+  const tab = new URLSearchParams(search).get('tab');
+  return isAssetTab(tab) ? tab : 'model';
+}
+
+interface NavigationItem {
+  key: string;
+  icon: ReactNode;
+  label: string;
+}
+
+const navigationItems: NavigationItem[] = [
   {
     key: '/admin/overview',
     icon: <DashboardOutlined />,
     label: '运行概览',
+  },
+  {
+    key: assetTabKey('model'),
+    icon: <AppstoreOutlined />,
+    label: assetTabLabels.model,
+  },
+  {
+    key: assetTabKey('provider'),
+    icon: <ApiOutlined />,
+    label: assetTabLabels.provider,
+  },
+  {
+    key: assetTabKey('route'),
+    icon: <BranchesOutlined />,
+    label: assetTabLabels.route,
   },
   {
     key: '/admin/users',
@@ -53,7 +102,25 @@ const navigationItems = [
     icon: <AuditOutlined />,
     label: '审计查询',
   },
-] satisfies NonNullable<MenuProps['items']>;
+];
+
+const navigationGroups = [
+  {
+    key: 'group-run',
+    label: '运行观测',
+    items: navigationItems.slice(0, 1),
+  },
+  {
+    key: 'group-models',
+    label: '模型接入',
+    items: navigationItems.slice(1, 4),
+  },
+  {
+    key: 'group-system',
+    label: '系统管理',
+    items: navigationItems.slice(4),
+  },
+];
 
 function readDesktopCollapsed() {
   try {
@@ -89,10 +156,15 @@ interface AdminNavigationProps {
 }
 
 function AdminNavigation({ selectedKey, onNavigate }: AdminNavigationProps) {
-  const items = navigationItems.map((item) => ({
-    ...item,
-    'aria-label': item.label,
-    'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
+  const items = navigationGroups.map((group) => ({
+    type: 'group' as const,
+    key: group.key,
+    label: group.label,
+    children: group.items.map((item) => ({
+      ...item,
+      'aria-label': item.label,
+      'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
+    })),
   }));
 
   return (
@@ -145,12 +217,21 @@ export function AdminLayout() {
     },
   });
 
-  const selectedKey =
-    ['/admin/overview', '/admin/users', '/admin/audit-events'].find((path) =>
-      location.pathname.startsWith(path),
-    ) ?? '';
-  const pageTitle =
-    selectedKey === '/admin/users'
+  const isAssetPath = location.pathname.startsWith('/admin/assets');
+  const activeAssetTab = selectedAssetTab(
+    location.pathname,
+    location.search,
+  );
+  const selectedKey = isAssetPath
+    ? assetTabKey(activeAssetTab)
+    : (['/admin/overview', '/admin/users', '/admin/audit-events'].find((path) =>
+        location.pathname.startsWith(path),
+      ) ?? '');
+  const pageTitle = isAssetPath
+    ? location.pathname === '/admin/assets'
+      ? assetTabLabels[activeAssetTab]
+      : '资产详情'
+    : selectedKey === '/admin/users'
       ? location.pathname === '/admin/users'
         ? '用户管理'
         : '用户详情'
@@ -175,7 +256,7 @@ export function AdminLayout() {
             aria-label="桌面导航"
             collapsible
             collapsed={desktopCollapsed}
-            collapsedWidth={80}
+            collapsedWidth={64}
             trigger={null}
             width={224}
             theme="light"

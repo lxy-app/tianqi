@@ -1,0 +1,331 @@
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { jsonResponse } from '../../test/http';
+import { renderWithProviders } from '../../test/render';
+import { SessionContext } from '../auth/session-context';
+import type { Role } from '../auth/types';
+import { AssetsPage } from './AssetsPage';
+import type {
+  AssetKind,
+  AssetListResponse,
+  AssetMutationResponse,
+  AssetSnapshot,
+  AssetSummary,
+} from './types';
+
+interface MockAssetFormModalProps {
+  kind: AssetKind;
+  open: true;
+  mode: 'create';
+  onClose: () => void;
+  onSuccess: (response: AssetMutationResponse) => void | Promise<void>;
+}
+
+const formModalMock = vi.hoisted(() => ({
+  props: null as MockAssetFormModalProps | null,
+}));
+
+vi.mock('./AssetFormModal', () => ({
+  AssetFormModal: (props: MockAssetFormModalProps) => {
+    formModalMock.props = props;
+    return (
+      <div role="dialog" aria-label="模拟资产表单">
+        {props.mode}:{props.kind}:{String(props.open)}
+      </div>
+    );
+  },
+}));
+
+const model: AssetSummary = {
+  id: '11111111-1111-4111-8111-111111111111',
+  kind: 'model',
+  name: 'support-chat',
+  disabled_at: null,
+  current_version: 2,
+  open_version: 3,
+  open_state: 'draft',
+  status: 'draft',
+  created_at: '2026-12-12T01:00:00Z',
+  updated_at: '2026-12-12T02:00:00Z',
+};
+
+const readySnapshot: AssetSnapshot = {
+  health: 'ready',
+  version: 8,
+  refreshed_at: '2026-12-12T02:00:00Z',
+  max_staleness_seconds: 120,
+  last_failure: null,
+};
+
+function listResponse(
+  items: AssetSummary[] = [model],
+  overrides: Partial<AssetListResponse> = {},
+): AssetListResponse {
+  return {
+    items,
+    page: 1,
+    page_size: 20,
+    total: items.length,
+    ...overrides,
+  };
+}
+
+interface AssetApiHandlers {
+  models?: (url: URL) => Response;
+  snapshot?: () => Response;
+}
+
+function stubAssetApi(handlers: AssetApiHandlers = {}) {
+  const {
+    models = (url) =>
+      jsonResponse(
+        listResponse([model], {
+          page: Number(url.searchParams.get('page') ?? 1),
+          total: 45,
+        }),
+      ),
+    snapshot = () => jsonResponse(readySnapshot),
+  } = handlers;
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname === '/api/admin/v1/asset-snapshot') {
+      return Promise.resolve(snapshot());
+    }
+    if (url.pathname === '/api/admin/v1/models') {
+      return Promise.resolve(models(url));
+    }
+    if (
+      url.pathname === '/api/admin/v1/providers' ||
+      url.pathname === '/api/admin/v1/routes'
+    ) {
+      return Promise.resolve(jsonResponse(listResponse([])));
+    }
+    return Promise.resolve(
+      jsonResponse(
+        { error: { code: 'not_found', message: 'Unexpected test request.' } },
+        404,
+      ),
+    );
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function renderPage(roles: Role[] = ['viewer']) {
+  return renderWithProviders(
+    <SessionContext.Provider
+      value={{
+        user: {
+          id: 'user-1',
+          subject: 'subject-1',
+          email: 'user@example.com',
+          display_name: 'Test User',
+          status: 'active',
+          roles,
+          last_login_at: '2026-12-12T01:00:00Z',
+        },
+        expires_at: '2026-12-13T01:00:00Z',
+      }}
+    >
+      <MemoryRouter initialEntries={['/admin/assets']}>
+        <AssetsPage />
+      </MemoryRouter>
+    </SessionContext.Provider>,
+  );
+}
+
+function lastModelRequest(fetchMock: ReturnType<typeof vi.fn>) {
+  const requests = fetchMock.mock.calls
+    .map((call) => new URL(String(call[0]), 'http://localhost'))
+    .filter((url) => url.pathname === '/api/admin/v1/models');
+  return requests.at(-1);
+}
+
+const createdMutation: AssetMutationResponse = {
+  changed: true,
+  release_version: 41,
+  asset: {
+    id: '22222222-2222-4222-8222-222222222222',
+    tenant: 'default',
+    kind: 'model',
+    name: 'new-support-chat',
+    disabled_at: null,
+    current_version: 1,
+    created_at: '2026-12-12T03:00:00Z',
+    updated_at: '2026-12-12T03:00:00Z',
+    versions: [
+      {
+        version: 1,
+        state: 'published',
+        definition: {
+          capabilities: ['text_chat'],
+          max_context_tokens: 8192,
+          max_request_bytes: 1024,
+        },
+        published_at: '2026-12-12T03:00:00Z',
+        published_by: 'publisher-1',
+        reviewed_at: null,
+        reviewed_by: null,
+        submitted_at: null,
+        submitted_by: null,
+      },
+    ],
+  },
+};
+
+describe('AssetsPage', () => {
+  beforeEach(() => {
+    formModalMock.props = null;
+  });
+
+  it('renders loading cards while the list and snapshot are pending', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockReturnValue(new Promise<Response>(() => {})),
+    );
+
+    renderPage();
+
+    expect(document.querySelectorAll('.ant-card-loading')).toHaveLength(2);
+    expect(screen.getByText('当前实例资产快照')).toBeInTheDocument();
+    expect(screen.getByText('模型资产')).toBeInTheDocument();
+  });
+
+  it('loads assets, links to details, and keeps search and status in the query', async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubAssetApi();
+    renderPage(['auditor']);
+
+    const name = await screen.findByRole('link', { name: 'support-chat' });
+    expect(name).toHaveAttribute('href', `/admin/assets/model/${model.id}`);
+    expect(screen.getByText('v2')).toBeInTheDocument();
+    expect(screen.getByText('v3')).toBeInTheDocument();
+    expect(screen.getByText('就绪（ready）')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Page 2' }));
+    await vi.waitFor(() => {
+      expect(lastModelRequest(fetchMock)?.searchParams.get('page')).toBe('2');
+    });
+
+    await user.type(screen.getByLabelText('搜索模型'), ' support {Enter}');
+    await vi.waitFor(() => {
+      const url = lastModelRequest(fetchMock);
+      expect(url?.searchParams.get('query')).toBe('support');
+      expect(url?.searchParams.get('page')).toBe('1');
+    });
+
+    await user.click(screen.getByLabelText('按模型状态筛选'));
+    await user.click(await screen.findByText('已禁用'));
+
+    await vi.waitFor(() => {
+      const url = lastModelRequest(fetchMock);
+      expect(url?.searchParams.get('query')).toBe('support');
+      expect(url?.searchParams.get('status')).toBe('disabled');
+      expect(url?.searchParams.get('page')).toBe('1');
+      expect(url?.searchParams.get('page_size')).toBe('20');
+    });
+  }, 15000);
+
+  it('renders an explicit empty state', async () => {
+    stubAssetApi({ models: () => jsonResponse(listResponse([])) });
+
+    renderPage();
+
+    expect(await screen.findByText('暂无模型资产')).toBeInTheDocument();
+  });
+
+  it('shows stale snapshot details with an explicit current-instance warning', async () => {
+    stubAssetApi({
+      models: () => jsonResponse(listResponse([])),
+      snapshot: () =>
+        jsonResponse({
+          health: 'stale',
+          version: 41,
+          refreshed_at: '2026-12-12T01:00:00Z',
+          max_staleness_seconds: 120,
+          last_failure: 'load',
+        } satisfies AssetSnapshot),
+    });
+
+    renderPage();
+
+    expect(
+      await screen.findByText('警告：当前实例快照已陈旧'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('.ant-alert-warning')).toBeInTheDocument();
+    expect(screen.getByText('41')).toBeInTheDocument();
+    expect(screen.getByText('120 秒')).toBeInTheDocument();
+    expect(screen.getByText('load（快照加载失败）')).toBeInTheDocument();
+    expect(
+      screen.getByText(/不代表其他节点或多节点聚合状态/),
+    ).toBeInTheDocument();
+  });
+
+  it('does not show the create action to a non-admin session', async () => {
+    stubAssetApi({ models: () => jsonResponse(listResponse([])) });
+
+    renderPage(['viewer']);
+    await screen.findByText('暂无模型资产');
+
+    expect(
+      screen.queryByRole('button', { name: '登记模型' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('当前为只读视图')).toBeInTheDocument();
+    expect(
+      screen.getByText(/只有 platform_admin 可以创建资产/),
+    ).toBeInTheDocument();
+  });
+
+  it('opens the create modal for an admin and handles its directly published response', async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubAssetApi();
+    renderPage(['viewer', 'platform_admin']);
+    await screen.findByRole('link', { name: 'support-chat' });
+
+    await user.click(screen.getByRole('button', { name: '登记模型' }));
+
+    expect(
+      screen.getByRole('dialog', { name: '模拟资产表单' }),
+    ).toBeInTheDocument();
+    expect(formModalMock.props).toMatchObject({
+      kind: 'model',
+      open: true,
+      mode: 'create',
+    });
+    expect(formModalMock.props?.onClose).toBeTypeOf('function');
+    const onSuccess = formModalMock.props?.onSuccess;
+    expect(onSuccess).toBeTypeOf('function');
+    const initialModelRequestCount = fetchMock.mock.calls.filter((call) =>
+      String(call[0]).includes('/api/admin/v1/models?'),
+    ).length;
+
+    await act(async () => {
+      await onSuccess?.(createdMutation);
+    });
+
+    const successTitle = await screen.findByText('已保存并生效');
+    expect(successTitle).toHaveClass('ant-alert-title');
+    const successAlert = successTitle.closest('.ant-alert');
+    expect(successAlert).toHaveClass('ant-alert-success');
+    expect(successAlert).toHaveTextContent(
+      '后端已确认发布模型「new-support-chat」当前版本 v1',
+    );
+    expect(
+      screen.queryByRole('dialog', { name: '模拟资产表单' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '模型' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await vi.waitFor(() => {
+      const currentModelRequestCount = fetchMock.mock.calls.filter((call) =>
+        String(call[0]).includes('/api/admin/v1/models?'),
+      ).length;
+      expect(currentModelRequestCount).toBeGreaterThan(
+        initialModelRequestCount,
+      );
+    });
+  }, 15000);
+});

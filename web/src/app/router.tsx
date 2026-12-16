@@ -3,6 +3,7 @@ import {
   RouterProvider,
   createBrowserRouter,
 } from 'react-router-dom';
+import { assetsRoutes } from '../features/assets/routes';
 import { auditRoutes } from '../features/audit/routes';
 import { RequireAuth } from '../features/auth/RequireAuth';
 import { overviewRoutes } from '../features/overview/routes';
@@ -27,6 +28,7 @@ const router = createBrowserRouter([
             element: <Navigate to="overview" replace />,
           },
           overviewRoutes,
+          assetsRoutes,
           usersRoutes,
           auditRoutes,
           {
