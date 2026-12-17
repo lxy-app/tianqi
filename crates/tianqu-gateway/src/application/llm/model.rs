@@ -1,0 +1,220 @@
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::domain::{identity::User, quota::TokenUsage};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DataPlaneAuthMethod {
+    Oidc,
+    ApiKey,
+}
+
+impl DataPlaneAuthMethod {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Oidc => "oidc",
+            Self::ApiKey => "api_key",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DataPlanePrincipal {
+    pub(crate) user: User,
+    pub(crate) method: DataPlaneAuthMethod,
+    pub(crate) api_key_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct VerifiedAccessToken {
+    pub(crate) issuer: String,
+    pub(crate) subject: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ApiKeyView {
+    pub(crate) id: Uuid,
+    pub(crate) label: String,
+    pub(crate) prefix: String,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) expires_at: Option<OffsetDateTime>,
+    pub(crate) last_used_at: Option<OffsetDateTime>,
+    pub(crate) revoked_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CreatedApiKey {
+    pub(crate) metadata: ApiKeyView,
+    pub(crate) secret: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GroupView {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) model_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct QuotaView {
+    pub(crate) balance: i64,
+    pub(crate) reserved: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UsageView {
+    pub(crate) id: Uuid,
+    pub(crate) request_id: String,
+    pub(crate) auth_method: DataPlaneAuthMethod,
+    pub(crate) logical_model: String,
+    pub(crate) status: String,
+    pub(crate) error_code: Option<String>,
+    pub(crate) reserved_tokens: i64,
+    pub(crate) usage: TokenUsage,
+    pub(crate) usage_source: String,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) first_byte_at: Option<OffsetDateTime>,
+    pub(crate) ended_at: Option<OffsetDateTime>,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) duration_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UsagePage {
+    pub(crate) items: Vec<UsageView>,
+    pub(crate) page: u64,
+    pub(crate) page_size: u64,
+    pub(crate) total: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TextMessage {
+    pub(crate) role: MessageRole,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MessageCommand {
+    pub(crate) logical_model: String,
+    pub(crate) messages: Vec<TextMessage>,
+    pub(crate) system: Option<String>,
+    pub(crate) max_tokens: u32,
+    pub(crate) stream: bool,
+    pub(crate) request_bytes: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MessageResult {
+    pub(crate) id: String,
+    pub(crate) logical_model: String,
+    pub(crate) text: String,
+    pub(crate) stop_reason: Option<String>,
+    pub(crate) stop_sequence: Option<String>,
+    pub(crate) usage: TokenUsage,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum MessageEvent {
+    MessageStart {
+        id: String,
+        usage: TokenUsage,
+    },
+    ContentBlockStart {
+        index: u32,
+    },
+    ContentBlockDelta {
+        index: u32,
+        text: String,
+    },
+    ContentBlockStop {
+        index: u32,
+    },
+    MessageDelta {
+        stop_reason: Option<String>,
+        stop_sequence: Option<String>,
+        usage: TokenUsage,
+    },
+    MessageStop,
+    Ping,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BeginMessage {
+    pub(crate) request_id: String,
+    pub(crate) user_id: Uuid,
+    pub(crate) auth_method: DataPlaneAuthMethod,
+    pub(crate) api_key_id: Option<Uuid>,
+    pub(crate) model_id: Uuid,
+    pub(crate) logical_model: String,
+    pub(crate) reserved_tokens: i64,
+    pub(crate) created_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MessageTarget {
+    pub(crate) call_id: Uuid,
+    pub(crate) route_id: Uuid,
+    pub(crate) snapshot_revision: u64,
+    pub(crate) channel_id: Uuid,
+    pub(crate) channel_model_id: Uuid,
+    pub(crate) credential_id: Uuid,
+    pub(crate) upstream_started_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MessageTerminalStatus {
+    Succeeded,
+    Failed,
+    Incomplete,
+    Unknown,
+}
+
+impl MessageTerminalStatus {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Incomplete => "incomplete",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FinishMessage {
+    pub(crate) call_id: Uuid,
+    pub(crate) status: MessageTerminalStatus,
+    pub(crate) error_code: Option<&'static str>,
+    pub(crate) usage: TokenUsage,
+    pub(crate) first_byte_at: Option<OffsetDateTime>,
+    pub(crate) ended_at: OffsetDateTime,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) duration_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NewApiKey {
+    pub(crate) user_id: Uuid,
+    pub(crate) label: String,
+    pub(crate) prefix: String,
+    pub(crate) token_hash: [u8; 32],
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) expires_at: Option<OffsetDateTime>,
+    pub(crate) request_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QuotaAdjustment {
+    pub(crate) actor_user_id: Uuid,
+    pub(crate) target_user_id: Uuid,
+    pub(crate) operation_id: Uuid,
+    pub(crate) delta: i64,
+    pub(crate) request_id: String,
+    pub(crate) created_at: OffsetDateTime,
+}

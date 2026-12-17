@@ -9,6 +9,7 @@ use utoipa::ToSchema;
 use crate::application::{
     asset::{AssetApplicationError, DiscoveryError},
     identity::IdentityApplicationError,
+    llm::LlmError,
 };
 use crate::domain::{asset::AssetError, identity::IdentityError};
 
@@ -166,8 +167,13 @@ impl From<AssetApplicationError> for ApiError {
             ),
             AssetApplicationError::CredentialRequiredForOriginChange => Self::new(
                 StatusCode::BAD_REQUEST,
-                "provider_credential_required",
-                "Changing the provider origin requires a new API key.",
+                "channel_credential_required",
+                "Changing the provider origin requires affected channel credentials to be disabled first.",
+            ),
+            AssetApplicationError::CredentialLabelConflict => Self::new(
+                StatusCode::CONFLICT,
+                "credential_label_conflict",
+                "A credential with this label already exists in the channel.",
             ),
             AssetApplicationError::CredentialKeyUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -183,7 +189,14 @@ impl From<AssetApplicationError> for ApiError {
                 Self::new(
                     StatusCode::CONFLICT,
                     "provider_model_in_use",
-                    "The provider model is still referenced by an enabled route.",
+                    "The provider model is still referenced by a channel model.",
+                )
+            }
+            AssetApplicationError::InvalidDefinition(AssetError::ChannelModelInUse { .. }) => {
+                Self::new(
+                    StatusCode::CONFLICT,
+                    "channel_model_in_use",
+                    "The channel model is still referenced by an enabled route.",
                 )
             }
             error @ AssetApplicationError::InvalidDefinition(_) if error.is_conflict() => {
@@ -208,33 +221,33 @@ impl From<DiscoveryError> for ApiError {
             DiscoveryError::Forbidden => Self::forbidden(),
             DiscoveryError::NotFound => Self::new(
                 StatusCode::NOT_FOUND,
-                "provider_not_found",
-                "The requested provider does not exist.",
+                "channel_not_found",
+                "The requested channel does not exist.",
             ),
             DiscoveryError::ConnectionUnavailable => Self::new(
                 StatusCode::CONFLICT,
-                "provider_connection_unavailable",
-                "Save and enable the provider connection before discovering models.",
+                "channel_connection_unavailable",
+                "Save and enable the channel connection before discovering models.",
             ),
             DiscoveryError::ConnectionChanged => Self::new(
                 StatusCode::CONFLICT,
-                "provider_connection_changed",
-                "The provider connection changed. Reload it before discovering models.",
+                "channel_connection_changed",
+                "The channel connection changed. Reload it before discovering models.",
             ),
             DiscoveryError::CredentialUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "credential_unavailable",
-                "The provider credential is not configured or cannot be read.",
+                "The channel credential is not configured or cannot be read.",
             ),
             DiscoveryError::Unsupported => Self::new(
                 StatusCode::CONFLICT,
                 "model_discovery_unsupported",
-                "This provider or protocol does not support model discovery.",
+                "This channel or protocol does not support model discovery.",
             ),
             DiscoveryError::UpstreamUnauthorized => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "upstream_unauthorized",
-                "The upstream rejected the configured provider credential.",
+                "The upstream rejected the configured channel credential.",
             ),
             DiscoveryError::RateLimited => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -259,7 +272,7 @@ impl From<DiscoveryError> for ApiError {
             DiscoveryError::StoreUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "discovery_store_unavailable",
-                "Provider discovery storage or auditing is temporarily unavailable.",
+                "Channel discovery storage or auditing is temporarily unavailable.",
             ),
         }
     }
@@ -277,6 +290,61 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response()
+    }
+}
+
+impl ApiError {
+    pub(crate) const fn invalid_query() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "The supplied query parameters are invalid.",
+        )
+    }
+}
+
+impl From<LlmError> for ApiError {
+    fn from(error: LlmError) -> Self {
+        match error {
+            LlmError::Unauthenticated => Self::unauthenticated(),
+            LlmError::Forbidden | LlmError::ApiKeyCreationDisabled => Self::forbidden(),
+            LlmError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "resource_not_found",
+                "The requested resource does not exist.",
+            ),
+            LlmError::InvalidRequest => Self::invalid_body(),
+            LlmError::QuotaExceeded => Self::new(
+                StatusCode::CONFLICT,
+                "quota_exceeded",
+                "The cumulative token balance is insufficient.",
+            ),
+            LlmError::RateLimited => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many requests. Please try again later.",
+            ),
+            LlmError::Conflict => Self::new(
+                StatusCode::CONFLICT,
+                "resource_conflict",
+                "The resource state conflicts with this operation.",
+            ),
+            LlmError::SnapshotUnavailable
+            | LlmError::RouteUnavailable
+            | LlmError::UnsupportedProtocol
+            | LlmError::CredentialUnavailable
+            | LlmError::UpstreamUnauthorized
+            | LlmError::UpstreamRateLimited
+            | LlmError::UpstreamRejected
+            | LlmError::UpstreamTimeout
+            | LlmError::UpstreamUnavailable
+            | LlmError::InvalidUpstreamResponse
+            | LlmError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "llm_unavailable",
+                "The model gateway is temporarily unavailable.",
+            ),
+        }
     }
 }
 

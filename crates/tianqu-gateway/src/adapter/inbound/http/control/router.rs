@@ -3,7 +3,7 @@ use axum::{
     routing::{get, post, put},
 };
 
-use super::{assets, error::ApiError, handler};
+use super::{assets, error::ApiError, governance, handler};
 use crate::{adapter::inbound::http::auth::middleware::authenticate_admin, state::AppState};
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -13,6 +13,25 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/users/{id}", get(handler::get_user))
         .route("/users/{id}/status", put(handler::update_user_status))
         .route("/users/{id}/roles", put(handler::update_user_roles))
+        .route(
+            "/tenant/api-key-policy",
+            get(governance::get_tenant_api_key_policy).put(governance::set_tenant_api_key_policy),
+        )
+        .route(
+            "/users/{id}/api-key-policy",
+            put(governance::set_user_api_key_policy),
+        )
+        .route("/groups", get(governance::list_groups))
+        .route(
+            "/groups/{id}/model-grants",
+            put(governance::replace_group_models),
+        )
+        .route("/users/{id}/quota", get(governance::get_user_quota))
+        .route(
+            "/users/{id}/quota-adjustments",
+            post(governance::adjust_user_quota),
+        )
+        .route("/users/{id}/usage", get(governance::list_user_usage))
         .route("/audit-events", get(handler::list_audit_events))
         .route(
             "/models",
@@ -32,12 +51,37 @@ pub fn router(state: AppState) -> Router<AppState> {
             get(assets::handler::get_provider).put(assets::handler::update_provider),
         )
         .route(
-            "/providers/{id}/model-discovery",
-            post(assets::handler::discover_provider_models),
-        )
-        .route(
             "/providers/{id}/disable",
             post(assets::handler::disable_provider),
+        )
+        .route(
+            "/channels",
+            get(assets::handler::list_channels).post(assets::handler::create_channel),
+        )
+        .route(
+            "/channels/{id}",
+            get(assets::handler::get_channel).put(assets::handler::update_channel),
+        )
+        .route(
+            "/channels/{id}/disable",
+            post(assets::handler::disable_channel),
+        )
+        .route(
+            "/channels/{id}/model-discovery",
+            post(assets::handler::discover_channel_models),
+        )
+        .route(
+            "/channels/{id}/credentials",
+            get(assets::handler::list_channel_credentials)
+                .post(assets::handler::create_channel_credential),
+        )
+        .route(
+            "/channels/{id}/credentials/{credential_id}/rotate",
+            post(assets::handler::rotate_channel_credential),
+        )
+        .route(
+            "/channels/{id}/credentials/{credential_id}/disable",
+            post(assets::handler::disable_channel_credential),
         )
         .route(
             "/routes",

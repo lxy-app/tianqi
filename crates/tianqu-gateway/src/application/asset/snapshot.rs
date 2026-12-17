@@ -7,8 +7,8 @@ use time::OffsetDateTime;
 use tokio::sync::watch;
 
 use super::{
-    AssetChangeNotifier, AssetSnapshotStore, NotificationError, ProviderTargetError,
-    ProviderTargetValidator,
+    AssetChangeNotifier, AssetSnapshotStore, ChannelTargetError, ChannelTargetValidator,
+    NotificationError,
 };
 use crate::domain::{
     asset::{AssetDefinition, AssetKind},
@@ -74,7 +74,7 @@ struct SnapshotState {
 /// partially loaded rows and never clear the last-known-good snapshot.
 pub(crate) struct AssetSnapshotService {
     store: Arc<dyn AssetSnapshotStore>,
-    target_validator: Arc<dyn ProviderTargetValidator>,
+    target_validator: Arc<dyn ChannelTargetValidator>,
     max_staleness: Duration,
     state: RwLock<SnapshotState>,
 }
@@ -82,7 +82,7 @@ pub(crate) struct AssetSnapshotService {
 impl AssetSnapshotService {
     pub(crate) fn new(
         store: Arc<dyn AssetSnapshotStore>,
-        target_validator: Arc<dyn ProviderTargetValidator>,
+        target_validator: Arc<dyn ChannelTargetValidator>,
         max_staleness: Duration,
     ) -> Self {
         Self {
@@ -144,7 +144,7 @@ impl AssetSnapshotService {
                     .validate(&provider.base_url)
                     .await
                     .map_err(|error| match error {
-                        ProviderTargetError::Rejected | ProviderTargetError::Unavailable => {
+                        ChannelTargetError::Rejected | ChannelTargetError::Unavailable => {
                             SnapshotRefreshError::Target
                         }
                     })?;
@@ -314,11 +314,11 @@ mod tests {
     struct AllowTargets;
 
     #[async_trait]
-    impl ProviderTargetValidator for AllowTargets {
+    impl ChannelTargetValidator for AllowTargets {
         async fn validate(
             &self,
             _: &crate::domain::asset::ProviderBaseUrl,
-        ) -> Result<(), ProviderTargetError> {
+        ) -> Result<(), ChannelTargetError> {
             Ok(())
         }
     }

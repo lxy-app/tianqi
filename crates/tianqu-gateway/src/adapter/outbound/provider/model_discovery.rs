@@ -11,8 +11,8 @@ use url::Url;
 use super::super::provider_target::validate_ip;
 use crate::{
     application::asset::{
-        DiscoveredModel, DiscoveredModels, DiscoveredReasoningLevel, DiscoveryError,
-        ProviderApiKey, ProviderConnection, ProviderModelDiscovery,
+        ChannelApiKey, ChannelConnection, ChannelModelDiscovery, DiscoveredModel, DiscoveredModels,
+        DiscoveredReasoningLevel, DiscoveryError,
     },
     domain::asset::{InputModality, ProviderBaseUrl, ProviderProtocol, ReasoningLevelKey},
 };
@@ -31,11 +31,11 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// A single client is built by the composition root and shared by discoveries.
 /// Redirects and proxies are disabled so every connection uses the validated
 /// resolver below rather than delegating target selection to another actor.
-pub(crate) struct HttpProviderModelDiscovery {
+pub(crate) struct HttpChannelModelDiscovery {
     client: reqwest::Client,
 }
 
-impl HttpProviderModelDiscovery {
+impl HttpChannelModelDiscovery {
     pub(crate) fn new() -> Result<Self, DiscoveryError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -50,8 +50,8 @@ impl HttpProviderModelDiscovery {
 
     async fn discover_inner(
         &self,
-        connection: &ProviderConnection,
-        credential: &ProviderApiKey,
+        connection: &ChannelConnection,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         match connection.protocol {
             ProviderProtocol::OpenAiCompatible => {
@@ -65,7 +65,7 @@ impl HttpProviderModelDiscovery {
                         // operation but expose the OpenAI-compatible model list at the
                         // same origin. Keep the credential bound to that already
                         // validated origin and use the fixed /models operation there.
-                        let origin = provider_origin_url(&connection.base_url)?;
+                        let origin = channel_origin_url(&connection.base_url)?;
                         self.discover_openai_at(&origin, credential).await
                     }
                     result => result,
@@ -76,8 +76,8 @@ impl HttpProviderModelDiscovery {
 
     async fn discover_openai(
         &self,
-        connection: &ProviderConnection,
-        credential: &ProviderApiKey,
+        connection: &ChannelConnection,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         self.discover_openai_at(connection.base_url.url(), credential)
             .await
@@ -86,7 +86,7 @@ impl HttpProviderModelDiscovery {
     async fn discover_openai_at(
         &self,
         base: &Url,
-        credential: &ProviderApiKey,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         let response = self
             .client
@@ -104,8 +104,8 @@ impl HttpProviderModelDiscovery {
 
     async fn discover_anthropic(
         &self,
-        connection: &ProviderConnection,
-        credential: &ProviderApiKey,
+        connection: &ChannelConnection,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         let mut collector = ModelCollector::default();
         let mut after_id = None;
@@ -149,11 +149,11 @@ impl HttpProviderModelDiscovery {
 }
 
 #[async_trait]
-impl ProviderModelDiscovery for HttpProviderModelDiscovery {
+impl ChannelModelDiscovery for HttpChannelModelDiscovery {
     async fn discover(
         &self,
-        connection: &ProviderConnection,
-        credential: &ProviderApiKey,
+        connection: &ChannelConnection,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
         tokio::time::timeout(
             DISCOVERY_TIMEOUT,
@@ -164,7 +164,7 @@ impl ProviderModelDiscovery for HttpProviderModelDiscovery {
     }
 }
 
-struct ValidatedDnsResolver;
+pub(super) struct ValidatedDnsResolver;
 
 impl Resolve for ValidatedDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
@@ -242,7 +242,7 @@ fn openai_models_url_at(base: &Url) -> Result<Url, DiscoveryError> {
     append_url_segments(base, &["models"])
 }
 
-fn provider_origin_url(base: &ProviderBaseUrl) -> Result<Url, DiscoveryError> {
+fn channel_origin_url(base: &ProviderBaseUrl) -> Result<Url, DiscoveryError> {
     Url::parse(&base.url().origin().ascii_serialization()).map_err(|_| DiscoveryError::Unsupported)
 }
 
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn shared_client_construction_does_not_access_an_upstream() {
-        HttpProviderModelDiscovery::new().expect("construct bounded HTTP client");
+        HttpChannelModelDiscovery::new().expect("construct bounded HTTP client");
     }
 
     #[test]
@@ -646,16 +646,16 @@ mod tests {
     }
 
     #[test]
-    fn provider_origin_url_drops_the_configured_base_path() {
+    fn channel_origin_url_drops_the_configured_base_path() {
         assert_eq!(
-            provider_origin_url(&base("https://api.deepseek.com/anthropic"))
+            channel_origin_url(&base("https://api.deepseek.com/anthropic"))
                 .expect("origin")
                 .as_str(),
             "https://api.deepseek.com/"
         );
         assert_eq!(
             openai_models_url_at(
-                &provider_origin_url(&base("https://api.deepseek.com/anthropic/v1"))
+                &channel_origin_url(&base("https://api.deepseek.com/anthropic/v1"))
                     .expect("origin")
             )
             .expect("models URL")
@@ -706,16 +706,16 @@ mod tests {
                 .await
                 .expect("serve mock provider");
         });
-        let connection = ProviderConnection {
-            provider_id: uuid::Uuid::new_v4(),
-            provider_name: "deepseek".to_owned(),
+        let connection = ChannelConnection {
+            channel_id: uuid::Uuid::new_v4(),
+            channel_name: "deepseek".to_owned(),
             protocol: ProviderProtocol::AnthropicMessages,
             base_url: base(&format!("http://{address}/anthropic")),
         };
-        let discovery = HttpProviderModelDiscovery::new().expect("construct bounded HTTP client");
+        let discovery = HttpChannelModelDiscovery::new().expect("construct bounded HTTP client");
 
         let result = discovery
-            .discover(&connection, &ProviderApiKey::new("sk-test".to_owned()))
+            .discover(&connection, &ChannelApiKey::new("sk-test".to_owned()))
             .await
             .expect("Anthropic discovery should fall back to same-origin /models");
 

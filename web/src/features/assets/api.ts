@@ -7,8 +7,12 @@ import type {
   AssetListResponse,
   AssetMutationResponse,
   AssetSnapshot,
+  ChannelCredentialList,
+  ChannelCredentialMutation,
   CreateAssetRequest,
+  CreateChannelCredentialRequest,
   ModelDiscoveryResponse,
+  RotateChannelCredentialRequest,
   UpdateAssetRequest,
 } from './types';
 
@@ -77,9 +81,58 @@ export function disableAsset(kind: AssetKind, id: string) {
   );
 }
 
-export function discoverProviderModels(id: string) {
+export function discoverChannelModels(id: string) {
   return apiFetch<ModelDiscoveryResponse>(
-    `/providers/${encodeURIComponent(id)}/model-discovery`,
+    `/${resource('channel')}/${encodeURIComponent(id)}/model-discovery`,
+    { method: 'POST' },
+  );
+}
+
+export function listChannelCredentials(
+  channelId: string,
+  signal?: AbortSignal,
+) {
+  return apiFetch<ChannelCredentialList>(
+    `/${resource('channel')}/${encodeURIComponent(channelId)}/credentials`,
+    { signal },
+  );
+}
+
+export function createChannelCredential(
+  channelId: string,
+  body: CreateChannelCredentialRequest,
+) {
+  return apiFetch<ChannelCredentialMutation>(
+    `/${resource('channel')}/${encodeURIComponent(channelId)}/credentials`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function rotateChannelCredential(
+  channelId: string,
+  credentialId: string,
+  body: RotateChannelCredentialRequest,
+) {
+  return apiFetch<ChannelCredentialMutation>(
+    `/${resource('channel')}/${encodeURIComponent(channelId)}/credentials/${encodeURIComponent(credentialId)}/rotate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function disableChannelCredential(
+  channelId: string,
+  credentialId: string,
+) {
+  return apiFetch<ChannelCredentialMutation>(
+    `/${resource('channel')}/${encodeURIComponent(channelId)}/credentials/${encodeURIComponent(credentialId)}/disable`,
     { method: 'POST' },
   );
 }

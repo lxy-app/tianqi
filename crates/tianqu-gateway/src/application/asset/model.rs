@@ -3,6 +3,8 @@ use uuid::Uuid;
 
 use crate::domain::asset::{Asset, AssetKind};
 
+use super::ChannelCredentialStatus;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AssetStatusFilter {
     Enabled,
@@ -46,4 +48,10 @@ pub(crate) struct AssetMutation {
 pub(crate) struct AuditContext {
     pub(crate) actor_user_id: Uuid,
     pub(crate) request_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ChannelCredentialMutation {
+    pub(crate) credential: ChannelCredentialStatus,
+    pub(crate) changed: bool,
 }

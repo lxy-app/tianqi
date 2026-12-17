@@ -5,16 +5,19 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::application::asset::{
-    AssetStore, CredentialCipherError, CredentialResolver, DiscoveryError,
-    EncryptedProviderCredential, ProviderApiKey, ProviderConnection, ProviderCredentialCipher,
+    AssetStore, ChannelApiKey, ChannelConnection, ChannelCredentialCipher, CredentialCipherError,
+    CredentialResolver, DiscoveryError, EncryptedChannelCredential, StoredChannelCredential,
 };
+use crate::application::llm::{LlmError, MessageCredentialResolver, ResolvedMessageCredential};
+use crate::domain::snapshot::RouteSelection;
 
 const MASTER_KEY_BYTES: usize = 32;
-const AAD_PREFIX: &[u8] = b"tianqu:provider-credential:v1\0";
+const LEGACY_AAD_PREFIX: &[u8] = b"tianqu:provider-credential:v1\0";
+const CHANNEL_AAD_PREFIX: &[u8] = b"tianqu:channel-credential:v2\0";
 
-/// Server-side master key for Provider API keys stored in PostgreSQL. The key
-/// itself never enters the database; only AEAD ciphertext does. The Provider
-/// immutable name and current origin are authenticated as associated data.
+/// Server-side master key for channel API keys stored in PostgreSQL. The key
+/// itself never enters the database; only AEAD ciphertext does. New
+/// credentials authenticate the Channel name, credential label, and origin.
 pub(crate) struct MasterKeyCipher {
     key: Option<LessSafeKey>,
 }
@@ -38,21 +41,30 @@ impl MasterKeyCipher {
     }
 }
 
-fn associated_data(provider_name: &str, origin: &str) -> Vec<u8> {
-    let mut aad = AAD_PREFIX.to_vec();
-    aad.extend_from_slice(provider_name.as_bytes());
+fn associated_data(channel_name: &str, credential_label: Option<&str>, origin: &str) -> Vec<u8> {
+    let (prefix, label) = match credential_label {
+        Some(label) => (CHANNEL_AAD_PREFIX, Some(label)),
+        None => (LEGACY_AAD_PREFIX, None),
+    };
+    let mut aad = prefix.to_vec();
+    aad.extend_from_slice(channel_name.as_bytes());
     aad.push(0);
+    if let Some(label) = label {
+        aad.extend_from_slice(label.as_bytes());
+        aad.push(0);
+    }
     aad.extend_from_slice(origin.as_bytes());
     aad
 }
 
-impl ProviderCredentialCipher for MasterKeyCipher {
+impl ChannelCredentialCipher for MasterKeyCipher {
     fn seal(
         &self,
-        provider_name: &str,
+        channel_name: &str,
+        credential_label: &str,
         origin: &str,
         api_key: &str,
-    ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
+    ) -> Result<EncryptedChannelCredential, CredentialCipherError> {
         let mut nonce_bytes = [0u8; NONCE_LEN];
         SystemRandom::new()
             .fill(&mut nonce_bytes)
@@ -62,11 +74,15 @@ impl ProviderCredentialCipher for MasterKeyCipher {
         self.key()?
             .seal_in_place_append_tag(
                 nonce,
-                Aad::from(associated_data(provider_name, origin)),
+                Aad::from(associated_data(
+                    channel_name,
+                    Some(credential_label),
+                    origin,
+                )),
                 &mut ciphertext,
             )
             .map_err(|_| CredentialCipherError::SealFailed)?;
-        Ok(EncryptedProviderCredential::new(
+        Ok(EncryptedChannelCredential::new(
             ciphertext,
             nonce_bytes.to_vec(),
             origin.to_owned(),
@@ -75,9 +91,10 @@ impl ProviderCredentialCipher for MasterKeyCipher {
 
     fn open(
         &self,
-        provider_name: &str,
+        channel_name: &str,
+        credential_label: Option<&str>,
         origin: &str,
-        credential: &EncryptedProviderCredential,
+        credential: &EncryptedChannelCredential,
     ) -> Result<String, CredentialCipherError> {
         let nonce: [u8; NONCE_LEN] = credential
             .nonce()
@@ -88,7 +105,7 @@ impl ProviderCredentialCipher for MasterKeyCipher {
             .key()?
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(associated_data(provider_name, origin)),
+                Aad::from(associated_data(channel_name, credential_label, origin)),
                 &mut plaintext,
             )
             .map_err(|_| CredentialCipherError::OpenFailed)?;
@@ -96,33 +113,33 @@ impl ProviderCredentialCipher for MasterKeyCipher {
     }
 }
 
-/// Resolves the Provider's own encrypted credential from PostgreSQL and opens
-/// it only for the currently published Provider name and origin.
+/// Resolves a channel's encrypted credentials from PostgreSQL, preferring an
+/// enabled one, and opens it only for the currently published channel name and
+/// origin. Migrated credentials retain their legacy provider-name binding.
 pub(crate) struct DatabaseCredentialResolver {
     store: Arc<dyn AssetStore>,
-    cipher: Arc<dyn ProviderCredentialCipher>,
+    cipher: Arc<dyn ChannelCredentialCipher>,
 }
 
 impl DatabaseCredentialResolver {
     pub(crate) fn new(
         store: Arc<dyn AssetStore>,
-        cipher: Arc<dyn ProviderCredentialCipher>,
+        cipher: Arc<dyn ChannelCredentialCipher>,
     ) -> Self {
         Self { store, cipher }
     }
-}
 
-#[async_trait]
-impl CredentialResolver for DatabaseCredentialResolver {
-    async fn resolve(
+    async fn resolve_one(
         &self,
-        connection: &ProviderConnection,
-    ) -> Result<ProviderApiKey, DiscoveryError> {
+        connection: &ChannelConnection,
+    ) -> Result<(StoredChannelCredential, ChannelApiKey), DiscoveryError> {
         let stored = self
             .store
-            .provider_credential(connection.provider_id)
+            .channel_credentials(connection.channel_id)
             .await
             .map_err(|_| DiscoveryError::StoreUnavailable)?
+            .into_iter()
+            .find(StoredChannelCredential::enabled)
             .ok_or(DiscoveryError::CredentialUnavailable)?;
         let origin = connection.base_url.url().origin().ascii_serialization();
         if stored.credential.origin() != origin {
@@ -130,12 +147,53 @@ impl CredentialResolver for DatabaseCredentialResolver {
         }
         let api_key = self
             .cipher
-            .open(&connection.provider_name, &origin, &stored.credential)
+            .open(
+                &connection.channel_name,
+                stored.binding_label(),
+                &origin,
+                &stored.credential,
+            )
             .map_err(|_| DiscoveryError::CredentialUnavailable)?;
         if api_key.is_empty() || !api_key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
             return Err(DiscoveryError::CredentialUnavailable);
         }
-        Ok(ProviderApiKey::new(api_key))
+        Ok((stored, ChannelApiKey::new(api_key)))
+    }
+}
+
+#[async_trait]
+impl CredentialResolver for DatabaseCredentialResolver {
+    async fn resolve(
+        &self,
+        connection: &ChannelConnection,
+    ) -> Result<ChannelApiKey, DiscoveryError> {
+        self.resolve_one(connection).await.map(|(_, key)| key)
+    }
+}
+
+#[async_trait]
+impl MessageCredentialResolver for DatabaseCredentialResolver {
+    async fn resolve_message(
+        &self,
+        target: &RouteSelection,
+    ) -> Result<ResolvedMessageCredential, LlmError> {
+        let connection = ChannelConnection {
+            channel_id: target.channel_id,
+            channel_name: target.channel_name.clone(),
+            protocol: target.protocol,
+            base_url: target.base_url.clone(),
+        };
+        let (stored, api_key) =
+            self.resolve_one(&connection)
+                .await
+                .map_err(|error| match error {
+                    DiscoveryError::StoreUnavailable => LlmError::StoreUnavailable,
+                    _ => LlmError::CredentialUnavailable,
+                })?;
+        Ok(ResolvedMessageCredential {
+            credential_id: stored.id,
+            api_key,
+        })
     }
 }
 
@@ -147,7 +205,8 @@ mod tests {
     use super::*;
     use crate::{
         application::asset::{
-            AssetApplicationError, AssetListQuery, AssetPage, AssetStore, StoredProviderCredential,
+            AssetApplicationError, AssetListQuery, AssetPage, AssetStore,
+            CHANNEL_LABEL_AAD_VERSION, StoredChannelCredential,
         },
         domain::asset::{AssetKind, ProviderBaseUrl, ProviderProtocol},
     };
@@ -156,38 +215,86 @@ mod tests {
         MasterKeyCipher::new(Some([7u8; MASTER_KEY_BYTES])).expect("master key")
     }
 
+    fn legacy_credential(
+        cipher: &MasterKeyCipher,
+        channel_name: &str,
+        origin: &str,
+        api_key: &str,
+    ) -> EncryptedChannelCredential {
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        SystemRandom::new().fill(&mut nonce_bytes).expect("nonce");
+        let mut ciphertext = api_key.as_bytes().to_vec();
+        cipher
+            .key()
+            .expect("key")
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce_bytes),
+                Aad::from(associated_data(channel_name, None, origin)),
+                &mut ciphertext,
+            )
+            .expect("seal legacy");
+        EncryptedChannelCredential::new(ciphertext, nonce_bytes.to_vec(), origin.to_owned())
+    }
+
     #[test]
-    fn provider_api_key_round_trips_with_provider_and_origin_binding() {
+    fn channel_api_key_round_trips_with_channel_label_and_origin_binding() {
         let cipher = cipher();
         let sealed = cipher
-            .seal("deepseek", "https://api.deepseek.com", "sk-test-123")
+            .seal(
+                "deepseek",
+                "seat-01",
+                "https://api.deepseek.com",
+                "sk-test-123",
+            )
             .expect("seal");
         assert_ne!(sealed.ciphertext(), b"sk-test-123");
         assert_eq!(
             cipher
-                .open("deepseek", "https://api.deepseek.com", &sealed)
+                .open(
+                    "deepseek",
+                    Some("seat-01"),
+                    "https://api.deepseek.com",
+                    &sealed
+                )
                 .expect("open"),
             "sk-test-123"
         );
     }
 
     #[test]
-    fn provider_api_key_cannot_be_opened_under_another_provider_or_origin() {
+    fn channel_api_key_cannot_be_opened_under_another_channel_label_or_origin() {
         let cipher = cipher();
         let sealed = cipher
-            .seal("deepseek", "https://api.deepseek.com", "sk-test-123")
+            .seal(
+                "deepseek",
+                "seat-01",
+                "https://api.deepseek.com",
+                "sk-test-123",
+            )
             .expect("seal");
+        for (channel, label, origin) in [
+            ("other", Some("seat-01"), "https://api.deepseek.com"),
+            ("deepseek", Some("seat-02"), "https://api.deepseek.com"),
+            ("deepseek", None, "https://api.deepseek.com"),
+            ("deepseek", Some("seat-01"), "https://other.example.com"),
+        ] {
+            assert_eq!(
+                cipher.open(channel, label, origin, &sealed).err(),
+                Some(CredentialCipherError::OpenFailed)
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_provider_bound_ciphertext_opens_through_the_migrated_channel() {
+        let cipher = cipher();
+        let sealed =
+            legacy_credential(&cipher, "deepseek", "https://api.deepseek.com", "sk-legacy");
         assert_eq!(
             cipher
-                .open("other", "https://api.deepseek.com", &sealed)
-                .err(),
-            Some(CredentialCipherError::OpenFailed)
-        );
-        assert_eq!(
-            cipher
-                .open("deepseek", "https://api.deepseek.com/", &sealed)
-                .err(),
-            Some(CredentialCipherError::OpenFailed)
+                .open("deepseek", None, "https://api.deepseek.com", &sealed)
+                .expect("legacy open"),
+            "sk-legacy"
         );
     }
 
@@ -195,18 +302,28 @@ mod tests {
     fn provider_api_key_ciphertext_tampering_is_rejected() {
         let cipher = cipher();
         let sealed = cipher
-            .seal("deepseek", "https://api.deepseek.com", "sk-test-123")
+            .seal(
+                "deepseek",
+                "seat-01",
+                "https://api.deepseek.com",
+                "sk-test-123",
+            )
             .expect("seal");
         let mut ciphertext = sealed.ciphertext().to_vec();
         ciphertext[0] ^= 0x01;
-        let tampered = EncryptedProviderCredential::new(
+        let tampered = EncryptedChannelCredential::new(
             ciphertext,
             sealed.nonce().to_vec(),
             sealed.origin().to_owned(),
         );
         assert_eq!(
             cipher
-                .open("deepseek", "https://api.deepseek.com", &tampered)
+                .open(
+                    "deepseek",
+                    Some("seat-01"),
+                    "https://api.deepseek.com",
+                    &tampered
+                )
                 .err(),
             Some(CredentialCipherError::OpenFailed)
         );
@@ -217,13 +334,18 @@ mod tests {
         let cipher = MasterKeyCipher::new(None).expect("cipher");
         assert_eq!(
             cipher
-                .seal("deepseek", "https://api.deepseek.com", "sk-test-123")
+                .seal(
+                    "deepseek",
+                    "seat-01",
+                    "https://api.deepseek.com",
+                    "sk-test-123"
+                )
                 .err(),
             Some(CredentialCipherError::Unavailable)
         );
     }
 
-    struct FakeStore(Option<StoredProviderCredential>);
+    struct FakeStore(Vec<StoredChannelCredential>);
 
     #[async_trait]
     impl AssetStore for FakeStore {
@@ -260,39 +382,73 @@ mod tests {
             Err(AssetApplicationError::StoreUnavailable)
         }
 
-        async fn provider_credential(
+        async fn channel_credentials(
             &self,
             _: Uuid,
-        ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+        ) -> Result<Vec<StoredChannelCredential>, AssetApplicationError> {
             Ok(self.0.clone())
         }
-    }
 
-    fn connection(name: &str, base_url: &str) -> ProviderConnection {
-        ProviderConnection {
-            provider_id: Uuid::new_v4(),
-            provider_name: name.to_owned(),
-            protocol: ProviderProtocol::AnthropicMessages,
-            base_url: ProviderBaseUrl::parse(base_url).expect("valid provider URL"),
+        async fn channel_credential(
+            &self,
+            channel_id: Uuid,
+            credential_id: Uuid,
+        ) -> Result<Option<StoredChannelCredential>, AssetApplicationError> {
+            Ok(self
+                .0
+                .iter()
+                .find(|credential| {
+                    credential.channel_id == channel_id && credential.id == credential_id
+                })
+                .cloned())
         }
     }
 
-    fn stored(cipher: &MasterKeyCipher, name: &str, origin: &str) -> StoredProviderCredential {
-        StoredProviderCredential {
+    fn connection(name: &str, base_url: &str) -> ChannelConnection {
+        ChannelConnection {
+            channel_id: Uuid::new_v4(),
+            channel_name: name.to_owned(),
+            protocol: ProviderProtocol::AnthropicMessages,
+            base_url: ProviderBaseUrl::parse(base_url).expect("valid channel URL"),
+        }
+    }
+
+    fn stored(
+        cipher: &MasterKeyCipher,
+        channel_id: Uuid,
+        label: &str,
+        origin: &str,
+        disabled: bool,
+    ) -> StoredChannelCredential {
+        StoredChannelCredential {
+            id: Uuid::new_v4(),
+            channel_id,
+            label: label.to_owned(),
+            disabled_at: disabled.then_some(OffsetDateTime::UNIX_EPOCH),
+            aad_version: CHANNEL_LABEL_AAD_VERSION,
             credential: cipher
-                .seal(name, origin, "sk-test-123")
-                .expect("seal provider key"),
+                .seal("deepseek", label, origin, "sk-test-123")
+                .expect("seal channel key"),
+            created_at: OffsetDateTime::UNIX_EPOCH,
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
 
     #[tokio::test]
-    async fn database_resolver_requires_the_current_provider_origin() {
+    async fn database_resolver_requires_the_current_channel_origin() {
         let cipher_impl = cipher();
-        let sealed = stored(&cipher_impl, "deepseek", "https://api.deepseek.com");
-        let cipher_arc: Arc<dyn ProviderCredentialCipher> = Arc::new(cipher_impl);
-        let matching_connection = connection("deepseek", "https://api.deepseek.com/anthropic");
-        let store = Arc::new(FakeStore(Some(sealed)));
+        let channel_id = Uuid::new_v4();
+        let sealed = stored(
+            &cipher_impl,
+            channel_id,
+            "seat-01",
+            "https://api.deepseek.com",
+            false,
+        );
+        let cipher_arc: Arc<dyn ChannelCredentialCipher> = Arc::new(cipher_impl);
+        let mut matching_connection = connection("deepseek", "https://api.deepseek.com/anthropic");
+        matching_connection.channel_id = channel_id;
+        let store = Arc::new(FakeStore(vec![sealed]));
         let resolver = DatabaseCredentialResolver::new(store, cipher_arc);
         let key = resolver
             .resolve(&matching_connection)
@@ -302,9 +458,15 @@ mod tests {
 
         let changed_origin = connection("deepseek", "https://other.example.com/anthropic");
         let cipher_impl = cipher();
-        let sealed = stored(&cipher_impl, "deepseek", "https://api.deepseek.com");
-        let cipher_arc: Arc<dyn ProviderCredentialCipher> = Arc::new(cipher_impl);
-        let store = Arc::new(FakeStore(Some(sealed)));
+        let sealed = stored(
+            &cipher_impl,
+            channel_id,
+            "seat-01",
+            "https://api.deepseek.com",
+            false,
+        );
+        let cipher_arc: Arc<dyn ChannelCredentialCipher> = Arc::new(cipher_impl);
+        let store = Arc::new(FakeStore(vec![sealed]));
         let resolver = DatabaseCredentialResolver::new(store, cipher_arc);
         assert_eq!(
             resolver.resolve(&changed_origin).await.err(),
@@ -313,9 +475,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn database_resolver_skips_disabled_credentials_and_fails_closed_when_all_are_disabled() {
+        let cipher_impl = cipher();
+        let channel_id = Uuid::new_v4();
+        let disabled = stored(
+            &cipher_impl,
+            channel_id,
+            "seat-01",
+            "https://api.deepseek.com",
+            true,
+        );
+        let enabled = stored(
+            &cipher_impl,
+            channel_id,
+            "seat-02",
+            "https://api.deepseek.com",
+            false,
+        );
+        let cipher_arc: Arc<dyn ChannelCredentialCipher> = Arc::new(cipher_impl);
+        let mut target = connection("deepseek", "https://api.deepseek.com");
+        target.channel_id = channel_id;
+        let resolver = DatabaseCredentialResolver::new(
+            Arc::new(FakeStore(vec![disabled, enabled])),
+            cipher_arc,
+        );
+        assert_eq!(
+            resolver
+                .resolve(&target)
+                .await
+                .expect("enabled key")
+                .as_str(),
+            "sk-test-123"
+        );
+
+        let cipher_impl = cipher();
+        let disabled = stored(
+            &cipher_impl,
+            channel_id,
+            "seat-01",
+            "https://api.deepseek.com",
+            true,
+        );
+        let cipher_arc: Arc<dyn ChannelCredentialCipher> = Arc::new(cipher_impl);
+        let resolver =
+            DatabaseCredentialResolver::new(Arc::new(FakeStore(vec![disabled])), cipher_arc);
+        assert_eq!(
+            resolver.resolve(&target).await.err(),
+            Some(DiscoveryError::CredentialUnavailable)
+        );
+    }
+
+    #[tokio::test]
     async fn database_resolver_fails_closed_without_a_credential() {
-        let cipher: Arc<dyn ProviderCredentialCipher> = Arc::new(cipher());
-        let resolver = DatabaseCredentialResolver::new(Arc::new(FakeStore(None)), cipher);
+        let cipher: Arc<dyn ChannelCredentialCipher> = Arc::new(cipher());
+        let resolver = DatabaseCredentialResolver::new(Arc::new(FakeStore(Vec::new())), cipher);
         assert_eq!(
             resolver
                 .resolve(&connection(

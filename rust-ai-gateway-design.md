@@ -176,8 +176,9 @@ flowchart TB
 | 资产 | 关键内容 |
 |---|---|
 | ModelAsset | 逻辑模型、能力、模态、上下文限制、启用状态 |
-| ProviderAsset | Provider 类型、协议、固定端点、加密存储的凭证或引用、限流策略 |
-| RoutePolicy | 模型到 Provider 的路由、权重、降级和启用状态 |
+| ProviderAsset | Provider 类型、唯一协议、固定端点和供应商模型目录 |
+| ChannelAsset | Provider 引用、账号/套餐标签、渠道模型映射、加密存储的渠道凭证或引用 |
+| RoutePolicy | 模型到 Channel/ChannelModel 的路由、权重、降级和启用状态 |
 | RestApiAsset | 上游系统、OpenAPI 版本、固定 Base URL、凭证引用 |
 | McpToolAsset | 稳定工具 ID、名称、描述、输入输出 Schema、风险等级 |
 | ToolBinding | 工具版本到固定 REST operation 的参数和响应映射 |
@@ -199,7 +200,7 @@ flowchart TB
 → 生效并记录版本
 ```
 
-当前已实施的 ModelAsset、ProviderAsset、RoutePolicy 只有一份当前定义，创建/编辑直接保存生效，禁用是生命周期操作；不存在资产版本、差异、发布和 release。上述“预览差异、发布新版本、release”流程只面向后续仍需重新确认授权的资产（如工具绑定和策略发布），不适用于当前模型、Provider 和路由资产。
+当前已实施的 ModelAsset、ProviderAsset、ChannelAsset、RoutePolicy 只有一份当前定义，创建/编辑直接保存生效，禁用是生命周期操作；不存在资产版本、差异、发布和 release。上述“预览差异、发布新版本、release”流程只面向后续仍需重新确认授权的资产（如工具绑定和策略发布），不适用于当前模型、Provider、Channel 和路由资产。
 
 工具的 Schema、目标接口、凭证、风险等级或副作用发生变化时，不得只修改名称后继续沿用旧授权，应生成新版本并由管理员重新确认发布。当前前期流程不设置独立人工审核状态。
 

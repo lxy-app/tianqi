@@ -18,6 +18,7 @@ import { NotFoundPage } from '../../shared/components/NotFoundPage';
 import { useSession } from '../auth/session-context';
 import { disableAsset } from './api';
 import { AssetFormModal } from './AssetFormModal';
+import { ChannelCredentialsCard } from './ChannelCredentialsCard';
 import { assetKindConfigs, isAssetKind } from './config';
 import {
   assetDetailQueryKey,
@@ -25,7 +26,12 @@ import {
   useAssetQuery,
 } from './queries';
 import type { AssetDefinition, AssetKind } from './types';
-import { isModelDefinition, isProviderDefinition, isRouteDefinition } from './types';
+import {
+  isChannelDefinition,
+  isModelDefinition,
+  isProviderDefinition,
+  isRouteDefinition,
+} from './types';
 
 function DefinitionContent({ definition }: { definition: AssetDefinition }) {
   if (isProviderDefinition(definition)) {
@@ -56,12 +62,15 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
             children:
               definition.models.length === 0 ? (
                 <Typography.Text type="secondary">
-                  尚未配置上游模型；当前 Provider 不能绑定新路由。
+                  尚未配置上游模型；当前 Provider 不能绑定新渠道模型。
                 </Typography.Text>
               ) : (
                 <Space orientation="vertical" size={8} className="full-width">
                   {definition.models.map((model, index) => (
-                    <div key={model.provider_model_id} className="provider-model-summary">
+                    <div
+                      key={model.provider_model_id}
+                      className="provider-model-summary"
+                    >
                       <Space size={6} wrap>
                         <Typography.Text strong>
                           {index + 1}. {model.display_name ?? model.upstream_model}
@@ -80,6 +89,67 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
                               .map((level) => level.level)
                               .join(' / ')}`
                           : ''}
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </Space>
+              ),
+          },
+        ]}
+      />
+    );
+  }
+
+  if (isChannelDefinition(definition)) {
+    return (
+      <Descriptions
+        size="small"
+        column={{ xs: 1, md: 3 }}
+        items={[
+          {
+            key: 'provider_id',
+            label: 'Provider ID',
+            children: definition.provider_id,
+          },
+          {
+            key: 'account_label',
+            label: '账号标签',
+            children: definition.account_label ?? '—',
+          },
+          {
+            key: 'plan_label',
+            label: '套餐标签',
+            children: definition.plan_label ?? '—',
+          },
+          {
+            key: 'models',
+            label: `渠道模型（${definition.models.length}）`,
+            span: 'filled',
+            children:
+              definition.models.length === 0 ? (
+                <Typography.Text type="secondary">
+                  尚未配置渠道模型；当前渠道不能绑定新路由。
+                </Typography.Text>
+              ) : (
+                <Space orientation="vertical" size={8} className="full-width">
+                  {definition.models.map((model, index) => (
+                    <div
+                      key={model.channel_model_id}
+                      className="provider-model-summary"
+                    >
+                      <Space size={6} wrap>
+                        <Typography.Text strong>
+                          {index + 1}. {model.upstream_model}
+                        </Typography.Text>
+                        {model.disabled ? (
+                          <Tag color="red">已禁用</Tag>
+                        ) : (
+                          <Tag color="green">已启用</Tag>
+                        )}
+                      </Space>
+                      <Typography.Text type="secondary">
+                        Provider 模型 {model.provider_model_id} ·
+                        channel_model_id {model.channel_model_id}
                       </Typography.Text>
                     </div>
                   ))}
@@ -130,14 +200,14 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
           },
           {
             key: 'candidates',
-            label: 'Provider 候选（按顺序）',
+            label: '渠道候选（按顺序）',
             children:
               definition.candidates.length > 0 ? (
                 <Space orientation="vertical" size={4}>
                   {definition.candidates.map((candidate, index) => (
-                    <span key={`${candidate.provider_id}-${index}`}>
-                      {index + 1}. {candidate.provider_id} · 上游模型{' '}
-                      {candidate.provider_model_id ?? '未绑定'}（权重{' '}
+                    <span key={`${candidate.channel_id}-${index}`}>
+                      {index + 1}. 渠道 {candidate.channel_id} · 渠道模型{' '}
+                      {candidate.channel_model_id ?? '未绑定'}（权重{' '}
                       {candidate.weight}）
                     </span>
                   ))}
@@ -159,7 +229,10 @@ function disableImpact(kind: AssetKind) {
     return '禁用后，此模型及其关联路由在快照刷新后不可用。';
   }
   if (kind === 'provider') {
-    return '禁用后，引用此 Provider 的候选在快照刷新后被移除且不重整剩余权重；没有剩余候选时，相关路由不可用。';
+    return '禁用后，引用此 Provider 的渠道及其候选在快照刷新后被移除且不重整剩余权重；没有剩余候选时，相关路由不可用。';
+  }
+  if (kind === 'channel') {
+    return '禁用后，该渠道候选从路由中移除，Provider 的其他 Channel 不受影响；快照刷新后不再参与数据面解析，剩余候选不重整权重。';
   }
   return '禁用后，此路由在快照刷新后不再参与数据面解析。';
 }
@@ -224,7 +297,13 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
           />
         ) : null}
         {notice ? (
-          <Alert type="success" showIcon title={notice} closable onClose={() => setNotice(null)} />
+          <Alert
+            type="success"
+            showIcon
+            title={notice}
+            closable
+            onClose={() => setNotice(null)}
+          />
         ) : null}
 
         <Card
@@ -285,30 +364,6 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
                 label: '禁用时间',
                 children: <DateTimeText value={asset.disabled_at} />,
               },
-              ...(asset.kind === 'provider'
-                ? [
-                    {
-                      key: 'credential',
-                      label: 'API Key',
-                      children: asset.credential?.configured ? (
-                        <>
-                          已配置
-                          {asset.credential.updated_at ? (
-                            <>
-                              （更新于{' '}
-                              <DateTimeText
-                                value={asset.credential.updated_at}
-                              />
-                              ）
-                            </>
-                          ) : null}
-                        </>
-                      ) : (
-                        '未配置'
-                      ),
-                    },
-                  ]
-                : []),
             ]}
           />
         </Card>
@@ -316,6 +371,10 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
         <Card title={`${config.title}定义`}>
           <DefinitionContent definition={asset.definition} />
         </Card>
+
+        {kind === 'channel' ? (
+          <ChannelCredentialsCard channelId={id} canWrite={isAdmin} />
+        ) : null}
       </Space>
 
       <Modal

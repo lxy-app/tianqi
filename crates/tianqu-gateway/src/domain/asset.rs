@@ -22,16 +22,18 @@ pub(crate) const MAX_MODEL_REQUEST_BYTES: u32 = 4 * 1024 * 1024;
 pub(crate) enum AssetKind {
     Model,
     Provider,
+    Channel,
     Route,
 }
 
 impl AssetKind {
-    pub(crate) const ALL: [Self; 3] = [Self::Model, Self::Provider, Self::Route];
+    pub(crate) const ALL: [Self; 4] = [Self::Model, Self::Provider, Self::Channel, Self::Route];
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Model => "model",
             Self::Provider => "provider",
+            Self::Channel => "channel",
             Self::Route => "route",
         }
     }
@@ -356,9 +358,9 @@ fn is_ipv6_metadata(address: Ipv6Addr) -> bool {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ProviderDefinition {
+    pub(crate) display_name: Option<String>,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: ProviderBaseUrl,
-    pub(crate) display_name: Option<String>,
     pub(crate) models: Vec<ProviderModelDefinition>,
 }
 
@@ -398,10 +400,110 @@ impl ProviderDefinition {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ChannelModelDefinition {
+    pub(crate) channel_model_id: Uuid,
+    pub(crate) provider_model_id: Uuid,
+    pub(crate) upstream_model: String,
+    pub(crate) disabled: bool,
+    pub(crate) position: u32,
+}
+
+impl ChannelModelDefinition {
+    fn validate(&self) -> Result<(), AssetError> {
+        if self.channel_model_id.is_nil() {
+            return Err(AssetError::InvalidChannelModelId);
+        }
+        if self.provider_model_id.is_nil() {
+            return Err(AssetError::InvalidChannelModelProvider);
+        }
+        validate_provider_upstream_model(&self.upstream_model)?;
+        Ok(())
+    }
+}
+
+fn validate_provider_upstream_model(value: &str) -> Result<(), AssetError> {
+    if value.trim().is_empty()
+        || value != value.trim()
+        || value.len() > MAX_PROVIDER_MODEL_ID_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(AssetError::InvalidUpstreamModel);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ChannelDefinition {
+    pub(crate) provider_id: Uuid,
+    pub(crate) account_label: Option<String>,
+    pub(crate) plan_label: Option<String>,
+    pub(crate) models: Vec<ChannelModelDefinition>,
+}
+
+impl ChannelDefinition {
+    pub(crate) fn validate(&self) -> Result<(), AssetError> {
+        if self.provider_id.is_nil() {
+            return Err(AssetError::InvalidChannelProvider);
+        }
+        if let Some(account_label) = &self.account_label {
+            validate_channel_label(account_label)?;
+        }
+        if let Some(plan_label) = &self.plan_label {
+            validate_channel_label(plan_label)?;
+        }
+        if self.models.len() > MAX_PROVIDER_MODELS {
+            return Err(AssetError::TooManyChannelModels);
+        }
+        let mut ids = BTreeSet::new();
+        let mut provider_models = BTreeSet::new();
+        let mut upstream_models = BTreeSet::new();
+        for (index, model) in self.models.iter().enumerate() {
+            if model.position != u32::try_from(index).unwrap_or(u32::MAX) {
+                return Err(AssetError::InvalidChannelModelPosition);
+            }
+            if !ids.insert(model.channel_model_id) {
+                return Err(AssetError::DuplicateChannelModelId {
+                    channel_model_id: model.channel_model_id,
+                });
+            }
+            if !provider_models.insert(model.provider_model_id) {
+                return Err(AssetError::DuplicateChannelProviderModel {
+                    provider_model_id: model.provider_model_id,
+                });
+            }
+            if !upstream_models.insert(model.upstream_model.as_str()) {
+                return Err(AssetError::DuplicateChannelUpstreamModel {
+                    upstream_model: model.upstream_model.clone(),
+                });
+            }
+            model.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn model(&self, channel_model_id: Uuid) -> Option<&ChannelModelDefinition> {
+        self.models
+            .iter()
+            .find(|model| model.channel_model_id == channel_model_id)
+    }
+}
+
+fn validate_channel_label(value: &str) -> Result<(), AssetError> {
+    if value.trim().is_empty()
+        || value != value.trim()
+        || value.len() > MAX_ASSET_NAME_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(AssetError::InvalidChannelLabel);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RouteCandidate {
-    pub(crate) provider_id: Uuid,
-    pub(crate) provider_model_id: Option<Uuid>,
+    pub(crate) channel_id: Uuid,
+    pub(crate) channel_model_id: Option<Uuid>,
     pub(crate) weight: u32,
 }
 
@@ -417,16 +519,16 @@ impl RouteDefinition {
             return Err(AssetError::InvalidRouteCandidateCount);
         }
 
-        let mut providers = BTreeSet::new();
+        let mut channels = BTreeSet::new();
         for candidate in &self.candidates {
             if candidate.weight == 0 {
                 return Err(AssetError::ZeroRouteWeight {
-                    provider_id: candidate.provider_id,
+                    channel_id: candidate.channel_id,
                 });
             }
-            if !providers.insert(candidate.provider_id) {
-                return Err(AssetError::DuplicateRouteProvider {
-                    provider_id: candidate.provider_id,
+            if !channels.insert(candidate.channel_id) {
+                return Err(AssetError::DuplicateRouteChannel {
+                    channel_id: candidate.channel_id,
                 });
             }
         }
@@ -446,6 +548,7 @@ impl RouteDefinition {
 pub(crate) enum AssetDefinition {
     Model(ModelDefinition),
     Provider(ProviderDefinition),
+    Channel(ChannelDefinition),
     Route(RouteDefinition),
 }
 
@@ -454,6 +557,7 @@ impl AssetDefinition {
         match self {
             Self::Model(_) => AssetKind::Model,
             Self::Provider(_) => AssetKind::Provider,
+            Self::Channel(_) => AssetKind::Channel,
             Self::Route(_) => AssetKind::Route,
         }
     }
@@ -462,6 +566,7 @@ impl AssetDefinition {
         match self {
             Self::Model(definition) => definition.validate(),
             Self::Provider(definition) => definition.validate(),
+            Self::Channel(definition) => definition.validate(),
             Self::Route(definition) => definition.validate(),
         }
     }
@@ -585,7 +690,7 @@ pub(crate) fn validate_asset_name(kind: AssetKind, name: &str) -> Result<(), Ass
                 return Err(AssetError::InvalidModelName);
             }
         }
-        AssetKind::Provider | AssetKind::Route => {
+        AssetKind::Provider | AssetKind::Channel | AssetKind::Route => {
             if !name.bytes().all(|byte| byte.is_ascii_graphic()) {
                 return Err(AssetError::InvalidAssetNameCharacters { kind });
             }
@@ -598,6 +703,7 @@ pub(crate) fn validate_route_definition(
     expected_tenant: &str,
     route: &Asset,
     model: Option<&Asset>,
+    channels: &[Option<&Asset>],
     providers: &[Option<&Asset>],
     another_enabled_route_exists: bool,
 ) -> Result<(), AssetError> {
@@ -641,29 +747,42 @@ pub(crate) fn validate_route_definition(
         return Err(AssetError::ModelTextChatRequired { model_id: model.id });
     }
 
-    if providers.len() != definition.candidates.len() {
-        return Err(AssetError::CandidateProviderCountMismatch {
+    if channels.len() != definition.candidates.len()
+        || providers.len() != definition.candidates.len()
+    {
+        return Err(AssetError::CandidateChannelCountMismatch {
             expected: definition.candidates.len(),
-            actual: providers.len(),
+            actual: channels.len().min(providers.len()),
         });
     }
-    for (index, (candidate, provider)) in definition
+    for (index, (candidate, (channel, provider))) in definition
         .candidates
         .iter()
-        .zip(providers.iter())
+        .zip(channels.iter().zip(providers.iter()))
         .enumerate()
     {
-        let provider = provider.ok_or(AssetError::MissingAssetReference {
-            kind: AssetKind::Provider,
-            id: candidate.provider_id,
+        let channel = channel.ok_or(AssetError::MissingAssetReference {
+            kind: AssetKind::Channel,
+            id: candidate.channel_id,
         })?;
-        if provider.id != candidate.provider_id {
-            return Err(AssetError::CandidateProviderMismatch {
+        if channel.id != candidate.channel_id {
+            return Err(AssetError::CandidateChannelMismatch {
                 index,
-                expected: candidate.provider_id,
-                actual: provider.id,
+                expected: candidate.channel_id,
+                actual: channel.id,
             });
         }
+        validate_enabled_reference(expected_tenant, AssetKind::Channel, channel)?;
+        let AssetDefinition::Channel(channel_definition) = &channel.definition else {
+            return Err(AssetError::DefinitionKindMismatch {
+                expected: AssetKind::Channel,
+                actual: channel.definition.kind(),
+            });
+        };
+        let provider = provider.ok_or(AssetError::MissingAssetReference {
+            kind: AssetKind::Provider,
+            id: channel_definition.provider_id,
+        })?;
         validate_enabled_reference(expected_tenant, AssetKind::Provider, provider)?;
         let AssetDefinition::Provider(provider_definition) = &provider.definition else {
             return Err(AssetError::DefinitionKindMismatch {
@@ -671,17 +790,32 @@ pub(crate) fn validate_route_definition(
                 actual: provider.definition.kind(),
             });
         };
-        provider_definition.validate()?;
-        let provider_model_id =
+        channel_definition.validate()?;
+        let channel_model_id =
             candidate
-                .provider_model_id
-                .ok_or(AssetError::MissingProviderModelBinding {
-                    provider_id: candidate.provider_id,
+                .channel_model_id
+                .ok_or(AssetError::MissingChannelModelBinding {
+                    channel_id: candidate.channel_id,
                 })?;
-        if provider_definition.model(provider_model_id).is_none() {
+        let channel_model = channel_definition.model(channel_model_id).ok_or(
+            AssetError::ChannelModelNotInChannel {
+                channel_id: candidate.channel_id,
+                channel_model_id,
+            },
+        )?;
+        if channel_model.disabled {
+            return Err(AssetError::DisabledChannelModel {
+                channel_id: candidate.channel_id,
+                channel_model_id,
+            });
+        }
+        if provider_definition
+            .model(channel_model.provider_model_id)
+            .is_none()
+        {
             return Err(AssetError::ProviderModelNotInCatalog {
-                provider_id: candidate.provider_id,
-                provider_model_id,
+                provider_id: provider.id,
+                provider_model_id: channel_model.provider_model_id,
             });
         }
     }
@@ -690,6 +824,60 @@ pub(crate) fn validate_route_definition(
         return Err(AssetError::ConflictingEnabledRoute {
             model_id: definition.model_id,
         });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_channel_definition(
+    expected_tenant: &str,
+    channel: &Asset,
+    provider: Option<&Asset>,
+) -> Result<(), AssetError> {
+    if channel.tenant != expected_tenant {
+        return Err(AssetError::AssetTenantMismatch {
+            asset_id: channel.id,
+        });
+    }
+    if channel.kind != AssetKind::Channel {
+        return Err(AssetError::UnexpectedAssetKind {
+            asset_id: channel.id,
+            expected: AssetKind::Channel,
+            actual: channel.kind,
+        });
+    }
+    let AssetDefinition::Channel(definition) = &channel.definition else {
+        return Err(AssetError::DefinitionKindMismatch {
+            expected: AssetKind::Channel,
+            actual: channel.definition.kind(),
+        });
+    };
+    definition.validate()?;
+    let provider = provider.ok_or(AssetError::MissingAssetReference {
+        kind: AssetKind::Provider,
+        id: definition.provider_id,
+    })?;
+    if provider.id != definition.provider_id {
+        return Err(AssetError::CandidateProviderMismatch {
+            index: 0,
+            expected: definition.provider_id,
+            actual: provider.id,
+        });
+    }
+    validate_enabled_reference(expected_tenant, AssetKind::Provider, provider)?;
+    let AssetDefinition::Provider(provider_definition) = &provider.definition else {
+        return Err(AssetError::DefinitionKindMismatch {
+            expected: AssetKind::Provider,
+            actual: provider.definition.kind(),
+        });
+    };
+    provider_definition.validate()?;
+    for model in &definition.models {
+        if provider_definition.model(model.provider_model_id).is_none() {
+            return Err(AssetError::ProviderModelNotInCatalog {
+                provider_id: provider.id,
+                provider_model_id: model.provider_model_id,
+            });
+        }
     }
     Ok(())
 }
@@ -744,12 +932,18 @@ pub(crate) enum AssetError {
     InvalidContextTokenLimit,
     #[error("model max_request_bytes must be between 1 and 4194304")]
     InvalidRequestByteLimit,
-    #[error("provider API key must not be empty")]
-    EmptyProviderApiKey,
-    #[error("provider API key exceeds 4096 bytes")]
-    ProviderApiKeyTooLong,
-    #[error("provider API key accepts visible ASCII characters only")]
-    InvalidProviderApiKeyCharacters,
+    #[error("channel API key must not be empty")]
+    EmptyChannelApiKey,
+    #[error("channel API key exceeds 4096 bytes")]
+    ChannelApiKeyTooLong,
+    #[error("channel API key accepts visible ASCII characters only")]
+    InvalidChannelApiKeyCharacters,
+    #[error("credential label is empty, too long, or contains invalid characters")]
+    InvalidCredentialLabel,
+    #[error("channel model {channel_model_id} cannot reuse an unknown identity")]
+    ChannelModelIdentityConflict { channel_model_id: Uuid },
+    #[error("channel model {channel_model_id} cannot change its provider model binding")]
+    ChannelModelProviderModelImmutable { channel_model_id: Uuid },
     #[error("provider base URL exceeds 2048 bytes")]
     ProviderBaseUrlTooLong,
     #[error("provider base URL is syntactically invalid")]
@@ -792,6 +986,24 @@ pub(crate) enum AssetError {
     DuplicateUpstreamModel { upstream_model: String },
     #[error("provider model {provider_model_id} conflicts with its current upstream identity")]
     ProviderModelIdentityConflict { provider_model_id: Uuid },
+    #[error("channel model ID must not be nil")]
+    InvalidChannelModelId,
+    #[error("channel model must reference a provider model")]
+    InvalidChannelModelProvider,
+    #[error("channel must reference a provider")]
+    InvalidChannelProvider,
+    #[error("channel account or plan label is empty, too long, or invalid")]
+    InvalidChannelLabel,
+    #[error("channel model catalog exceeds the maximum number of models")]
+    TooManyChannelModels,
+    #[error("channel model IDs must be unique within a channel")]
+    DuplicateChannelModelId { channel_model_id: Uuid },
+    #[error("provider model {provider_model_id} may appear only once in a channel")]
+    DuplicateChannelProviderModel { provider_model_id: Uuid },
+    #[error("upstream model IDs must be unique within a channel")]
+    DuplicateChannelUpstreamModel { upstream_model: String },
+    #[error("channel model positions must match their catalog order")]
+    InvalidChannelModelPosition,
     #[error("upstream model ID is empty, too long, or contains invalid characters")]
     InvalidUpstreamModel,
     #[error("provider model max context tokens must be greater than zero")]
@@ -810,8 +1022,25 @@ pub(crate) enum AssetError {
     MissingReasoningValue { level: ReasoningLevelKey },
     #[error("provider reasoning API value is empty or invalid")]
     InvalidReasoningValue,
-    #[error("route candidate provider {provider_id} requires a provider model binding")]
-    MissingProviderModelBinding { provider_id: Uuid },
+    #[error("route candidate channel {channel_id} requires a channel model binding")]
+    MissingChannelModelBinding { channel_id: Uuid },
+    #[error("channel model {channel_model_id} is not in channel {channel_id}'s current catalog")]
+    ChannelModelNotInChannel {
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+    },
+    #[error("channel model {channel_model_id} in channel {channel_id} is disabled")]
+    DisabledChannelModel {
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+    },
+    #[error(
+        "channel model {channel_model_id} is still referenced by an enabled route of channel {channel_id}"
+    )]
+    ChannelModelInUse {
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+    },
     #[error(
         "provider model {provider_model_id} is not in provider {provider_id}'s current catalog"
     )]
@@ -820,7 +1049,7 @@ pub(crate) enum AssetError {
         provider_model_id: Uuid,
     },
     #[error(
-        "provider model {provider_model_id} is still referenced by an enabled route of provider {provider_id}"
+        "provider model {provider_model_id} is still referenced by a channel model of provider {provider_id}"
     )]
     ProviderModelInUse {
         provider_id: Uuid,
@@ -828,10 +1057,10 @@ pub(crate) enum AssetError {
     },
     #[error("route must contain between 1 and 32 candidates")]
     InvalidRouteCandidateCount,
-    #[error("route candidate {provider_id} has zero weight")]
-    ZeroRouteWeight { provider_id: Uuid },
-    #[error("route candidate provider {provider_id} is duplicated")]
-    DuplicateRouteProvider { provider_id: Uuid },
+    #[error("route candidate channel {channel_id} has zero weight")]
+    ZeroRouteWeight { channel_id: Uuid },
+    #[error("route candidate channel {channel_id} is duplicated")]
+    DuplicateRouteChannel { channel_id: Uuid },
     #[error("route candidate weight total overflowed")]
     RouteWeightOverflow,
     #[error("required {kind:?} asset {id} is missing")]
@@ -852,8 +1081,14 @@ pub(crate) enum AssetError {
         expected: Uuid,
         actual: Uuid,
     },
-    #[error("route candidate provider count mismatch: expected {expected}, actual {actual}")]
-    CandidateProviderCountMismatch { expected: usize, actual: usize },
+    #[error("route candidate {index} channel mismatch: expected {expected}, actual {actual}")]
+    CandidateChannelMismatch {
+        index: usize,
+        expected: Uuid,
+        actual: Uuid,
+    },
+    #[error("route candidate channel count mismatch: expected {expected}, actual {actual}")]
+    CandidateChannelCountMismatch { expected: usize, actual: usize },
     #[error("asset {asset_id} is disabled")]
     DisabledAssetReference { asset_id: Uuid },
     #[error("model {model_id} does not support text_chat")]
@@ -882,10 +1117,10 @@ mod tests {
 
     fn provider_with_model(provider_model_id: Uuid) -> AssetDefinition {
         AssetDefinition::Provider(ProviderDefinition {
+            display_name: Some("Primary Provider".to_owned()),
             protocol: ProviderProtocol::AnthropicMessages,
             base_url: ProviderBaseUrl::parse("https://provider.example.com")
                 .expect("valid provider URL"),
-            display_name: Some("Primary Provider".to_owned()),
             models: vec![ProviderModelDefinition {
                 provider_model_id,
                 upstream_model: "upstream-chat".to_owned(),
@@ -964,12 +1199,12 @@ mod tests {
 
     #[test]
     fn route_weights_and_duplicate_candidates_are_validated() {
-        let provider_id = Uuid::new_v4();
+        let channel_id = Uuid::new_v4();
         let mut route = RouteDefinition {
             model_id: Uuid::new_v4(),
             candidates: vec![RouteCandidate {
-                provider_id,
-                provider_model_id: Some(Uuid::new_v4()),
+                channel_id,
+                channel_model_id: Some(Uuid::new_v4()),
                 weight: 0,
             }],
         };
@@ -979,41 +1214,62 @@ mod tests {
         ));
         route.candidates[0].weight = 1;
         route.candidates.push(RouteCandidate {
-            provider_id,
-            provider_model_id: Some(Uuid::new_v4()),
+            channel_id,
+            channel_model_id: Some(Uuid::new_v4()),
             weight: 2,
         });
         assert!(matches!(
             route.validate(),
-            Err(AssetError::DuplicateRouteProvider { .. })
+            Err(AssetError::DuplicateRouteChannel { .. })
         ));
-        route.candidates[1].provider_id = Uuid::new_v4();
+        route.candidates[1].channel_id = Uuid::new_v4();
         assert_eq!(route.total_weight(), Ok(3));
     }
 
     #[test]
-    fn route_definition_requires_enabled_same_tenant_references() {
+    fn route_definition_requires_enabled_same_tenant_channel_references() {
         let provider_model_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
         let model_asset = create(AssetKind::Model, "chat-default", model());
         let provider_asset = create(
             AssetKind::Provider,
             "primary",
             provider_with_model(provider_model_id),
         );
-        let route_definition = AssetDefinition::Route(RouteDefinition {
-            model_id: model_asset.id,
-            candidates: vec![RouteCandidate {
+        let channel_asset = create(
+            AssetKind::Channel,
+            "primary-channel",
+            AssetDefinition::Channel(ChannelDefinition {
                 provider_id: provider_asset.id,
-                provider_model_id: Some(provider_model_id),
-                weight: 1,
-            }],
-        });
-        let route_asset = create(AssetKind::Route, "chat-route", route_definition);
+                account_label: None,
+                plan_label: None,
+                models: vec![ChannelModelDefinition {
+                    channel_model_id,
+                    provider_model_id,
+                    upstream_model: "upstream-chat".to_owned(),
+                    disabled: false,
+                    position: 0,
+                }],
+            }),
+        );
+        let route_asset = create(
+            AssetKind::Route,
+            "chat-route",
+            AssetDefinition::Route(RouteDefinition {
+                model_id: model_asset.id,
+                candidates: vec![RouteCandidate {
+                    channel_id: channel_asset.id,
+                    channel_model_id: Some(channel_model_id),
+                    weight: 1,
+                }],
+            }),
+        );
 
         validate_route_definition(
             "default",
             &route_asset,
             Some(&model_asset),
+            &[Some(&channel_asset)],
             &[Some(&provider_asset)],
             false,
         )
@@ -1023,43 +1279,125 @@ mod tests {
         let AssetDefinition::Route(route) = &mut unbound.definition else {
             unreachable!()
         };
-        route.candidates[0].provider_model_id = None;
+        route.candidates[0].channel_model_id = None;
         assert!(matches!(
             validate_route_definition(
                 "default",
                 &unbound,
                 Some(&model_asset),
+                &[Some(&channel_asset)],
                 &[Some(&provider_asset)],
                 false,
             ),
-            Err(AssetError::MissingProviderModelBinding { .. })
+            Err(AssetError::MissingChannelModelBinding { .. })
         ));
         let AssetDefinition::Route(route) = &mut unbound.definition else {
             unreachable!()
         };
-        route.candidates[0].provider_model_id = Some(Uuid::new_v4());
+        route.candidates[0].channel_model_id = Some(Uuid::new_v4());
         assert!(matches!(
             validate_route_definition(
                 "default",
                 &unbound,
                 Some(&model_asset),
+                &[Some(&channel_asset)],
                 &[Some(&provider_asset)],
                 false,
             ),
-            Err(AssetError::ProviderModelNotInCatalog { .. })
+            Err(AssetError::ChannelModelNotInChannel { .. })
         ));
 
-        let mut disabled_provider = provider_asset.clone();
-        disabled_provider.disabled_at = Some(now());
+        let mut disabled_channel = channel_asset.clone();
+        disabled_channel.disabled_at = Some(now());
         assert!(matches!(
             validate_route_definition(
                 "default",
                 &route_asset,
                 Some(&model_asset),
-                &[Some(&disabled_provider)],
+                &[Some(&disabled_channel)],
+                &[Some(&provider_asset)],
                 false,
             ),
             Err(AssetError::DisabledAssetReference { .. })
+        ));
+
+        let mut disabled_model = channel_asset.clone();
+        let AssetDefinition::Channel(definition) = &mut disabled_model.definition else {
+            unreachable!()
+        };
+        definition.models[0].disabled = true;
+        assert!(matches!(
+            validate_route_definition(
+                "default",
+                &route_asset,
+                Some(&model_asset),
+                &[Some(&disabled_model)],
+                &[Some(&provider_asset)],
+                false,
+            ),
+            Err(AssetError::DisabledChannelModel { .. })
+        ));
+    }
+
+    #[test]
+    fn channel_catalog_rejects_duplicate_mappings_and_missing_provider_models() {
+        let provider_model_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
+        let provider_asset = create(
+            AssetKind::Provider,
+            "primary",
+            provider_with_model(provider_model_id),
+        );
+        let definition = ChannelDefinition {
+            provider_id: provider_asset.id,
+            account_label: None,
+            plan_label: None,
+            models: vec![ChannelModelDefinition {
+                channel_model_id,
+                provider_model_id,
+                upstream_model: "upstream-chat".to_owned(),
+                disabled: false,
+                position: 0,
+            }],
+        };
+        let channel_asset = create(
+            AssetKind::Channel,
+            "primary-channel",
+            AssetDefinition::Channel(definition.clone()),
+        );
+        validate_channel_definition("default", &channel_asset, Some(&provider_asset))
+            .expect("valid channel");
+
+        let mut duplicate_upstream = definition.clone();
+        let mut model = duplicate_upstream.models[0].clone();
+        model.channel_model_id = Uuid::new_v4();
+        model.provider_model_id = Uuid::new_v4();
+        model.position = 1;
+        duplicate_upstream.models.push(model);
+        assert!(matches!(
+            duplicate_upstream.validate(),
+            Err(AssetError::DuplicateChannelUpstreamModel { .. })
+        ));
+
+        let mut duplicate_provider_model = definition.clone();
+        let mut model = duplicate_provider_model.models[0].clone();
+        model.channel_model_id = Uuid::new_v4();
+        model.upstream_model = "other-upstream".to_owned();
+        model.position = 1;
+        duplicate_provider_model.models.push(model);
+        assert!(matches!(
+            duplicate_provider_model.validate(),
+            Err(AssetError::DuplicateChannelProviderModel { .. })
+        ));
+
+        let mut orphan = channel_asset.clone();
+        let AssetDefinition::Channel(orphan_definition) = &mut orphan.definition else {
+            unreachable!()
+        };
+        orphan_definition.models[0].provider_model_id = Uuid::new_v4();
+        assert!(matches!(
+            validate_channel_definition("default", &orphan, Some(&provider_asset)),
+            Err(AssetError::ProviderModelNotInCatalog { .. })
         ));
     }
 

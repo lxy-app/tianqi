@@ -13,11 +13,11 @@ use crate::{
     application::asset::{
         AssetApplicationError, AssetChangeNotifier, AssetListQuery, AssetPage, AssetService,
         AssetSnapshotService, AssetSnapshotStore, AssetStatusFilter, AssetStore, AssetSummary,
-        AssetWriteTransaction, AuditContext, CredentialCipherError, DiscoverProviderModels,
-        DiscoveredModel, DiscoveredModels, DiscoveryAudit, DiscoveryAuditStore, DiscoveryError,
-        EncryptedProviderCredential, NotificationError, ProviderApiKey, ProviderConnection,
-        ProviderCredentialCipher, ProviderModelDiscovery, ProviderTargetError,
-        ProviderTargetValidator, StoredProviderCredential,
+        AssetWriteTransaction, AuditContext, ChannelApiKey, ChannelConnection,
+        ChannelCredentialCipher, ChannelModelDiscovery, ChannelTargetError, ChannelTargetValidator,
+        CredentialCipherError, DiscoverChannelModels, DiscoveredModel, DiscoveredModels,
+        DiscoveryAudit, DiscoveryAuditStore, DiscoveryError, EncryptedChannelCredential,
+        NotificationError, StoredChannelCredential,
     },
     domain::{
         asset::{
@@ -32,7 +32,7 @@ use crate::{
 #[derive(Clone, Default)]
 struct MemoryAssetState {
     assets: BTreeMap<Uuid, Asset>,
-    credentials: BTreeMap<Uuid, StoredProviderCredential>,
+    credentials: BTreeMap<(Uuid, Uuid), StoredChannelCredential>,
     revision: u64,
 }
 
@@ -59,8 +59,8 @@ impl AssetChangeNotifier for AcceptNotifier {
 struct AcceptTargets;
 
 #[async_trait]
-impl ProviderTargetValidator for AcceptTargets {
-    async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ProviderTargetError> {
+impl ChannelTargetValidator for AcceptTargets {
+    async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
         Ok(())
     }
 }
@@ -69,14 +69,15 @@ struct TestModelDiscovery;
 
 struct TestCipher;
 
-impl ProviderCredentialCipher for TestCipher {
+impl ChannelCredentialCipher for TestCipher {
     fn seal(
         &self,
         _: &str,
+        _: &str,
         origin: &str,
         api_key: &str,
-    ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
-        Ok(EncryptedProviderCredential::new(
+    ) -> Result<EncryptedChannelCredential, CredentialCipherError> {
+        Ok(EncryptedChannelCredential::new(
             api_key.as_bytes().to_vec(),
             vec![0; 12],
             origin.to_owned(),
@@ -86,21 +87,22 @@ impl ProviderCredentialCipher for TestCipher {
     fn open(
         &self,
         _: &str,
+        _: Option<&str>,
         _: &str,
-        credential: &EncryptedProviderCredential,
+        credential: &EncryptedChannelCredential,
     ) -> Result<String, CredentialCipherError> {
         Ok(String::from_utf8_lossy(credential.ciphertext()).into_owned())
     }
 }
 
 #[async_trait]
-impl ProviderModelDiscovery for TestModelDiscovery {
+impl ChannelModelDiscovery for TestModelDiscovery {
     async fn discover(
         &self,
-        connection: &ProviderConnection,
-        _: &ProviderApiKey,
+        connection: &ChannelConnection,
+        _: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
-        assert!(!connection.provider_name.is_empty());
+        assert!(!connection.channel_name.is_empty());
         Ok(DiscoveredModels {
             items: vec![DiscoveredModel {
                 upstream_model: "deepseek-flash".to_owned(),
@@ -135,8 +137,8 @@ pub async fn authenticated_asset_state(roles: &[&str]) -> (AppState, String) {
         Duration::from_secs(120),
     ));
     snapshot.refresh().await.expect("empty test snapshot");
-    let cipher: Arc<dyn ProviderCredentialCipher> = Arc::new(TestCipher);
-    let discovery = DiscoverProviderModels::new(
+    let cipher: Arc<dyn ChannelCredentialCipher> = Arc::new(TestCipher);
+    let discovery = DiscoverChannelModels::new(
         store.clone(),
         Arc::new(DatabaseCredentialResolver::new(
             store.clone(),
@@ -219,6 +221,7 @@ impl AssetStore for MemoryAssetStore {
                 name: asset.name.clone(),
                 display_name: match &asset.definition {
                     AssetDefinition::Provider(provider) => provider.display_name.clone(),
+                    AssetDefinition::Channel(channel) => channel.account_label.clone(),
                     _ => None,
                 },
                 disabled_at: asset.disabled_at,
@@ -293,16 +296,36 @@ impl AssetStore for MemoryAssetStore {
         }))
     }
 
-    async fn provider_credential(
+    async fn channel_credentials(
         &self,
-        provider_id: Uuid,
-    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+        channel_id: Uuid,
+    ) -> Result<Vec<StoredChannelCredential>, AssetApplicationError> {
+        let state = self.state.lock().map_err(|_| memory_error())?;
+        let mut credentials = state
+            .credentials
+            .values()
+            .filter(|credential| credential.channel_id == channel_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        credentials.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(credentials)
+    }
+
+    async fn channel_credential(
+        &self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<Option<StoredChannelCredential>, AssetApplicationError> {
         Ok(self
             .state
             .lock()
             .map_err(|_| memory_error())?
             .credentials
-            .get(&provider_id)
+            .get(&(channel_id, credential_id))
             .cloned())
     }
 }
@@ -327,6 +350,14 @@ impl MemoryAssetTransaction {
 
     fn advance_change(&mut self) {
         self.working.revision = self.working.revision.saturating_add(1);
+    }
+
+    fn require_channel(&self, channel_id: Uuid) -> Result<(), AssetApplicationError> {
+        if self.kind == AssetKind::Channel && self.id == channel_id {
+            Ok(())
+        } else {
+            Err(memory_error())
+        }
     }
 }
 
@@ -423,13 +454,33 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
     ) -> Result<Vec<Uuid>, AssetApplicationError> {
         let mut models = Vec::new();
         for asset in self.working.assets.values() {
+            if asset.kind != AssetKind::Channel {
+                continue;
+            }
+            if let AssetDefinition::Channel(channel) = &asset.definition
+                && channel.provider_id == provider_id
+            {
+                models.extend(channel.models.iter().map(|model| model.provider_model_id));
+            }
+        }
+        models.sort_unstable();
+        models.dedup();
+        Ok(models)
+    }
+
+    async fn channel_models_in_use(
+        &mut self,
+        channel_id: Uuid,
+    ) -> Result<Vec<Uuid>, AssetApplicationError> {
+        let mut models = Vec::new();
+        for asset in self.working.assets.values() {
             if asset.kind != AssetKind::Route || asset.disabled_at.is_some() {
                 continue;
             }
             if let AssetDefinition::Route(route) = &asset.definition {
                 models.extend(route.candidates.iter().filter_map(|candidate| {
-                    (candidate.provider_id == provider_id)
-                        .then_some(candidate.provider_model_id)
+                    (candidate.channel_id == channel_id)
+                        .then_some(candidate.channel_model_id)
                         .flatten()
                 }));
             }
@@ -439,27 +490,119 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         Ok(models)
     }
 
-    async fn provider_credential(
+    async fn channel_has_enabled_credentials(
         &mut self,
-        provider_id: Uuid,
-    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
-        Ok(self.working.credentials.get(&provider_id).cloned())
+        channel_id: Uuid,
+    ) -> Result<bool, AssetApplicationError> {
+        Ok(self
+            .working
+            .credentials
+            .values()
+            .any(|credential| credential.channel_id == channel_id && credential.enabled()))
     }
 
-    async fn set_provider_credential(
+    async fn provider_has_enabled_credentials(
         &mut self,
-        _context: AuditContext,
         provider_id: Uuid,
-        credential: EncryptedProviderCredential,
-    ) -> Result<(), AssetApplicationError> {
-        self.working.credentials.insert(
-            provider_id,
-            StoredProviderCredential {
-                credential,
-                updated_at: OffsetDateTime::now_utc(),
-            },
-        );
-        Ok(())
+    ) -> Result<bool, AssetApplicationError> {
+        Ok(self.working.credentials.values().any(|credential| {
+            credential.enabled()
+                && self.working.assets.values().any(|asset| {
+                    asset.id == credential.channel_id
+                        && matches!(&asset.definition, AssetDefinition::Channel(channel) if channel.provider_id == provider_id)
+                })
+        }))
+    }
+
+    async fn channel_credential(
+        &mut self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<Option<StoredChannelCredential>, AssetApplicationError> {
+        Ok(self
+            .working
+            .credentials
+            .get(&(channel_id, credential_id))
+            .cloned())
+    }
+
+    async fn insert_channel_credential(
+        &mut self,
+        _: AuditContext,
+        channel_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> Result<StoredChannelCredential, AssetApplicationError> {
+        self.require_channel(channel_id)?;
+        if self
+            .working
+            .credentials
+            .values()
+            .any(|credential| credential.channel_id == channel_id && credential.label == label)
+        {
+            return Err(AssetApplicationError::CredentialLabelConflict);
+        }
+        let now = OffsetDateTime::now_utc();
+        let stored = StoredChannelCredential {
+            id: Uuid::new_v4(),
+            channel_id,
+            label,
+            disabled_at: None,
+            aad_version: crate::application::asset::CHANNEL_LABEL_AAD_VERSION,
+            credential,
+            created_at: now,
+            updated_at: now,
+        };
+        self.working
+            .credentials
+            .insert((channel_id, stored.id), stored.clone());
+        self.advance_change();
+        Ok(stored)
+    }
+
+    async fn rotate_channel_credential(
+        &mut self,
+        _: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> Result<StoredChannelCredential, AssetApplicationError> {
+        self.require_channel(channel_id)?;
+        let stored = self
+            .working
+            .credentials
+            .get_mut(&(channel_id, credential_id))
+            .ok_or(AssetApplicationError::NotFound)?;
+        if stored.label != label {
+            return Err(AssetApplicationError::Conflict);
+        }
+        stored.credential = credential;
+        stored.aad_version = crate::application::asset::CHANNEL_LABEL_AAD_VERSION;
+        stored.updated_at = OffsetDateTime::now_utc();
+        let stored = stored.clone();
+        self.advance_change();
+        Ok(stored)
+    }
+
+    async fn disable_channel_credential(
+        &mut self,
+        _: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<StoredChannelCredential, AssetApplicationError> {
+        self.require_channel(channel_id)?;
+        let stored = self
+            .working
+            .credentials
+            .get_mut(&(channel_id, credential_id))
+            .ok_or(AssetApplicationError::NotFound)?;
+        let now = OffsetDateTime::now_utc();
+        stored.disabled_at = Some(now);
+        stored.updated_at = now;
+        let stored = stored.clone();
+        self.advance_change();
+        Ok(stored)
     }
 
     async fn apply_disable(

@@ -18,9 +18,9 @@ enabled = true
 refresh_interval_seconds = 30
 max_staleness_seconds = 120
 
-# Optional global master key used to encrypt Provider API Keys at rest in PostgreSQL.
+# Optional global master key used to encrypt Channel API Keys at rest in PostgreSQL.
 # Generate once with: openssl rand -base64 32 > /run/secrets/tianqu-provider-master-key
-# Provider API Keys are entered in the admin UI and never returned by the API.
+# Channel API Keys are entered in the admin UI and never returned by the API.
 # Replacing this key makes previously stored ciphertext unreadable; re-enter Keys after rotation.
 # [credentials]
 # master_key_file = "/run/secrets/tianqu-provider-master-key"

@@ -8,11 +8,11 @@ use async_trait::async_trait;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{AssetStore, AuditContext, ProviderTargetError, ProviderTargetValidator};
+use super::{AssetStore, AuditContext, ChannelTargetError, ChannelTargetValidator};
 use crate::domain::{
     asset::{
-        AssetDefinition, AssetKind, InputModality, ProviderBaseUrl, ProviderDefinition,
-        ProviderProtocol, ReasoningLevelKey,
+        AssetDefinition, AssetKind, ChannelDefinition, InputModality, ProviderBaseUrl,
+        ProviderDefinition, ProviderProtocol, ReasoningLevelKey,
     },
     identity::{ManagementRole, Principal},
 };
@@ -24,9 +24,9 @@ const MAX_THROTTLE_KEYS: usize = 1024;
 
 /// Secret material crosses only the application/outbound port boundary.
 /// It deliberately has no Debug, Clone, serde, or response representation.
-pub(crate) struct ProviderApiKey(String);
+pub(crate) struct ChannelApiKey(String);
 
-impl ProviderApiKey {
+impl ChannelApiKey {
     pub(crate) fn new(value: String) -> Self {
         Self(value)
     }
@@ -37,9 +37,9 @@ impl ProviderApiKey {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ProviderConnection {
-    pub(crate) provider_id: Uuid,
-    pub(crate) provider_name: String,
+pub(crate) struct ChannelConnection {
+    pub(crate) channel_id: Uuid,
+    pub(crate) channel_name: String,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: ProviderBaseUrl,
 }
@@ -67,8 +67,8 @@ pub(crate) struct DiscoveredModels {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ProviderDiscoveryResult {
-    pub(crate) provider_id: Uuid,
+pub(crate) struct ChannelDiscoveryResult {
+    pub(crate) channel_id: Uuid,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) items: Vec<DiscoveredModel>,
     pub(crate) truncated: bool,
@@ -79,15 +79,15 @@ pub(crate) struct ProviderDiscoveryResult {
 pub(crate) enum DiscoveryError {
     #[error("management permission is required")]
     Forbidden,
-    #[error("the provider was not found")]
+    #[error("the channel was not found")]
     NotFound,
-    #[error("the provider has no enabled connection")]
+    #[error("the channel has no enabled connection")]
     ConnectionUnavailable,
-    #[error("the provider connection changed")]
+    #[error("the channel connection changed")]
     ConnectionChanged,
-    #[error("the provider credential is unavailable")]
+    #[error("the channel credential is unavailable")]
     CredentialUnavailable,
-    #[error("the provider does not support model discovery")]
+    #[error("the channel does not support model discovery")]
     Unsupported,
     #[error("the upstream rejected the provider credential")]
     UpstreamUnauthorized,
@@ -107,9 +107,9 @@ impl DiscoveryError {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Forbidden => "forbidden",
-            Self::NotFound => "provider_not_found",
-            Self::ConnectionUnavailable => "provider_connection_unavailable",
-            Self::ConnectionChanged => "provider_connection_changed",
+            Self::NotFound => "channel_not_found",
+            Self::ConnectionUnavailable => "channel_connection_unavailable",
+            Self::ConnectionChanged => "channel_connection_changed",
             Self::CredentialUnavailable => "credential_unavailable",
             Self::Unsupported => "model_discovery_unsupported",
             Self::UpstreamUnauthorized => "upstream_unauthorized",
@@ -126,23 +126,23 @@ impl DiscoveryError {
 pub(crate) trait CredentialResolver: Send + Sync {
     async fn resolve(
         &self,
-        connection: &ProviderConnection,
-    ) -> Result<ProviderApiKey, DiscoveryError>;
+        connection: &ChannelConnection,
+    ) -> Result<ChannelApiKey, DiscoveryError>;
 }
 
 #[async_trait]
-pub(crate) trait ProviderModelDiscovery: Send + Sync {
+pub(crate) trait ChannelModelDiscovery: Send + Sync {
     async fn discover(
         &self,
-        connection: &ProviderConnection,
-        credential: &ProviderApiKey,
+        connection: &ChannelConnection,
+        credential: &ChannelApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError>;
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiscoveryAudit {
     pub(crate) context: AuditContext,
-    pub(crate) provider_id: Uuid,
+    pub(crate) channel_id: Uuid,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) result: &'static str,
     pub(crate) item_count: Option<usize>,
@@ -156,22 +156,22 @@ pub(crate) trait DiscoveryAuditStore: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(crate) struct DiscoverProviderModels {
+pub(crate) struct DiscoverChannelModels {
     store: Arc<dyn AssetStore>,
     credentials: Arc<dyn CredentialResolver>,
-    discovery: Arc<dyn ProviderModelDiscovery>,
-    target_validator: Arc<dyn ProviderTargetValidator>,
+    discovery: Arc<dyn ChannelModelDiscovery>,
+    target_validator: Arc<dyn ChannelTargetValidator>,
     audit: Arc<dyn DiscoveryAuditStore>,
     concurrency: Arc<tokio::sync::Semaphore>,
     throttle: Arc<Mutex<DiscoveryThrottle>>,
 }
 
-impl DiscoverProviderModels {
+impl DiscoverChannelModels {
     pub(crate) fn new(
         store: Arc<dyn AssetStore>,
         credentials: Arc<dyn CredentialResolver>,
-        discovery: Arc<dyn ProviderModelDiscovery>,
-        target_validator: Arc<dyn ProviderTargetValidator>,
+        discovery: Arc<dyn ChannelModelDiscovery>,
+        target_validator: Arc<dyn ChannelTargetValidator>,
         audit: Arc<dyn DiscoveryAuditStore>,
     ) -> Self {
         Self {
@@ -188,11 +188,11 @@ impl DiscoverProviderModels {
     pub(crate) async fn discover(
         &self,
         principal: &Principal,
-        provider_id: Uuid,
+        channel_id: Uuid,
         request_id: String,
-    ) -> Result<ProviderDiscoveryResult, DiscoveryError> {
+    ) -> Result<ChannelDiscoveryResult, DiscoveryError> {
         self.require_administrator(principal)?;
-        self.check_throttle(principal.user_id, provider_id)?;
+        self.check_throttle(principal.user_id, channel_id)?;
         let _permit = self
             .concurrency
             .try_acquire()
@@ -200,26 +200,33 @@ impl DiscoverProviderModels {
 
         let asset = self
             .store
-            .asset_detail(AssetKind::Provider, provider_id)
+            .asset_detail(AssetKind::Channel, channel_id)
             .await
             .map_err(|_| DiscoveryError::StoreUnavailable)?
             .ok_or(DiscoveryError::NotFound)?;
-        let current = current_provider(&asset)?;
-        let connection = ProviderConnection {
-            provider_id,
-            provider_name: asset.name.clone(),
-            protocol: current.protocol,
-            base_url: current.base_url.clone(),
+        let current = current_channel(&asset)?;
+        let provider_asset = self
+            .store
+            .asset_detail(AssetKind::Provider, current.provider_id)
+            .await
+            .map_err(|_| DiscoveryError::StoreUnavailable)?
+            .ok_or(DiscoveryError::ConnectionUnavailable)?;
+        let provider = current_provider(&provider_asset, current.provider_id)?;
+        let connection = ChannelConnection {
+            channel_id,
+            channel_name: asset.name.clone(),
+            protocol: provider.protocol,
+            base_url: provider.base_url.clone(),
         };
         let started = Instant::now();
-        let result = self.execute(&connection, current).await;
+        let result = self.execute(&connection, current, provider).await;
         let audit = DiscoveryAudit {
             context: AuditContext {
                 actor_user_id: principal.user_id,
                 request_id,
             },
-            provider_id,
-            protocol: current.protocol,
+            channel_id,
+            protocol: provider.protocol,
             result: match &result {
                 Ok(_) => "success",
                 Err(error) => error.as_str(),
@@ -234,30 +241,42 @@ impl DiscoverProviderModels {
 
     async fn execute(
         &self,
-        connection: &ProviderConnection,
-        expected: &ProviderDefinition,
-    ) -> Result<ProviderDiscoveryResult, DiscoveryError> {
+        connection: &ChannelConnection,
+        expected: &ChannelDefinition,
+        expected_provider: &ProviderDefinition,
+    ) -> Result<ChannelDiscoveryResult, DiscoveryError> {
         self.target_validator
             .validate(&connection.base_url)
             .await
             .map_err(|error| match error {
-                ProviderTargetError::Rejected => DiscoveryError::Unsupported,
-                ProviderTargetError::Unavailable => DiscoveryError::UpstreamUnavailable,
+                ChannelTargetError::Rejected => DiscoveryError::Unsupported,
+                ChannelTargetError::Unavailable => DiscoveryError::UpstreamUnavailable,
             })?;
         let credential = self.credentials.resolve(connection).await?;
         let discovered = self.discovery.discover(connection, &credential).await?;
 
         let current = self
             .store
-            .asset_detail(AssetKind::Provider, connection.provider_id)
+            .asset_detail(AssetKind::Channel, connection.channel_id)
             .await
             .map_err(|_| DiscoveryError::StoreUnavailable)?
             .ok_or(DiscoveryError::ConnectionChanged)?;
-        if current_provider(&current)? != expected {
+        if current_channel(&current)? != expected {
             return Err(DiscoveryError::ConnectionChanged);
         }
-        Ok(ProviderDiscoveryResult {
-            provider_id: connection.provider_id,
+        let provider = self
+            .store
+            .asset_detail(AssetKind::Provider, expected.provider_id)
+            .await
+            .map_err(|_| DiscoveryError::StoreUnavailable)?
+            .ok_or(DiscoveryError::ConnectionChanged)?;
+        let provider = current_provider(&provider, expected.provider_id)
+            .map_err(|_| DiscoveryError::ConnectionChanged)?;
+        if provider != expected_provider {
+            return Err(DiscoveryError::ConnectionChanged);
+        }
+        Ok(ChannelDiscoveryResult {
+            channel_id: connection.channel_id,
             protocol: connection.protocol,
             items: discovered.items,
             truncated: discovered.truncated,
@@ -273,23 +292,36 @@ impl DiscoverProviderModels {
         }
     }
 
-    fn check_throttle(&self, actor: Uuid, provider_id: Uuid) -> Result<(), DiscoveryError> {
+    fn check_throttle(&self, actor: Uuid, channel_id: Uuid) -> Result<(), DiscoveryError> {
         let mut throttle = self
             .throttle
             .lock()
             .map_err(|_| DiscoveryError::StoreUnavailable)?;
-        throttle.check(actor, provider_id)
+        throttle.check(actor, channel_id)
     }
+}
+
+fn current_channel(
+    asset: &crate::domain::asset::Asset,
+) -> Result<&ChannelDefinition, DiscoveryError> {
+    if asset.disabled_at.is_some() {
+        return Err(DiscoveryError::ConnectionUnavailable);
+    }
+    let AssetDefinition::Channel(channel) = &asset.definition else {
+        return Err(DiscoveryError::NotFound);
+    };
+    Ok(channel)
 }
 
 fn current_provider(
     asset: &crate::domain::asset::Asset,
+    expected_id: Uuid,
 ) -> Result<&ProviderDefinition, DiscoveryError> {
-    if asset.disabled_at.is_some() {
+    if asset.disabled_at.is_some() || asset.id != expected_id {
         return Err(DiscoveryError::ConnectionUnavailable);
     }
     let AssetDefinition::Provider(provider) = &asset.definition else {
-        return Err(DiscoveryError::NotFound);
+        return Err(DiscoveryError::ConnectionUnavailable);
     };
     Ok(provider)
 }
@@ -305,11 +337,11 @@ struct DiscoveryWindow {
 }
 
 impl DiscoveryThrottle {
-    fn check(&mut self, actor: Uuid, provider_id: Uuid) -> Result<(), DiscoveryError> {
+    fn check(&mut self, actor: Uuid, channel_id: Uuid) -> Result<(), DiscoveryError> {
         let now = Instant::now();
         self.windows
             .retain(|_, window| now.duration_since(window.started) < DISCOVERY_WINDOW);
-        let key = (actor, provider_id);
+        let key = (actor, channel_id);
         if !self.windows.contains_key(&key) && self.windows.len() >= MAX_THROTTLE_KEYS {
             return Err(DiscoveryError::RateLimited);
         }
@@ -346,20 +378,45 @@ mod tests {
     #[derive(Default)]
     struct FakeStore {
         responses: Mutex<VecDeque<StoreResponse>>,
+        provider_responses: Mutex<VecDeque<StoreResponse>>,
         events: Events,
         calls: AtomicUsize,
     }
 
     impl FakeStore {
         fn with_asset(asset: Asset) -> Self {
-            Self::with_responses(vec![Ok(Some(asset))])
+            let provider = provider_for_channel(&asset);
+            Self::with_responses(vec![Ok(Some(asset))]).with_provider(provider)
         }
 
         fn with_responses(responses: Vec<StoreResponse>) -> Self {
+            let provider = responses.first().and_then(|response| {
+                response
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(provider_for_channel)
+            });
             Self {
                 responses: Mutex::new(responses.into()),
+                provider_responses: Mutex::new(
+                    provider
+                        .map(|asset| vec![Ok(Some(asset))].into())
+                        .unwrap_or_default(),
+                ),
                 ..Self::default()
             }
+        }
+
+        fn with_provider(self, provider: Asset) -> Self {
+            *self.provider_responses.lock().expect("provider responses") =
+                vec![Ok(Some(provider))].into();
+            self
+        }
+
+        fn with_provider_responses(self, responses: Vec<StoreResponse>) -> Self {
+            *self.provider_responses.lock().expect("provider responses") = responses.into();
+            self
         }
 
         fn calls(&self) -> usize {
@@ -382,13 +439,19 @@ mod tests {
             kind: AssetKind,
             _: Uuid,
         ) -> Result<Option<Asset>, AssetApplicationError> {
-            assert_eq!(kind, AssetKind::Provider);
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            self.events
-                .lock()
-                .expect("events")
-                .push(if call == 1 { "load" } else { "recheck" });
-            let mut responses = self.responses.lock().expect("store responses");
+            let mut responses = match kind {
+                AssetKind::Channel => {
+                    self.events.lock().expect("events").push(if call == 1 {
+                        "load"
+                    } else {
+                        "recheck"
+                    });
+                    self.responses.lock().expect("store responses")
+                }
+                AssetKind::Provider => self.provider_responses.lock().expect("provider responses"),
+                _ => panic!("unexpected asset kind"),
+            };
             if responses.len() > 1 {
                 responses.pop_front().expect("nonempty responses")
             } else {
@@ -411,13 +474,20 @@ mod tests {
             Err(AssetApplicationError::StoreUnavailable)
         }
 
-        async fn provider_credential(
+        async fn channel_credentials(
             &self,
             _: Uuid,
-        ) -> Result<
-            Option<crate::application::asset::StoredProviderCredential>,
-            AssetApplicationError,
-        > {
+        ) -> Result<Vec<crate::application::asset::StoredChannelCredential>, AssetApplicationError>
+        {
+            Ok(Vec::new())
+        }
+
+        async fn channel_credential(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<crate::application::asset::StoredChannelCredential>, AssetApplicationError>
+        {
             Ok(None)
         }
     }
@@ -426,7 +496,7 @@ mod tests {
     struct FakeCredentials {
         events: Events,
         calls: AtomicUsize,
-        connections: Mutex<Vec<ProviderConnection>>,
+        connections: Mutex<Vec<ChannelConnection>>,
         error: Mutex<Option<DiscoveryError>>,
     }
 
@@ -444,8 +514,8 @@ mod tests {
     impl CredentialResolver for FakeCredentials {
         async fn resolve(
             &self,
-            connection: &ProviderConnection,
-        ) -> Result<ProviderApiKey, DiscoveryError> {
+            connection: &ChannelConnection,
+        ) -> Result<ChannelApiKey, DiscoveryError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.events.lock().expect("events").push("credential");
             self.connections
@@ -455,7 +525,7 @@ mod tests {
             if let Some(error) = *self.error.lock().expect("credential error") {
                 Err(error)
             } else {
-                Ok(ProviderApiKey::new("test-api-key".to_owned()))
+                Ok(ChannelApiKey::new("test-api-key".to_owned()))
             }
         }
     }
@@ -481,11 +551,11 @@ mod tests {
     }
 
     #[async_trait]
-    impl ProviderModelDiscovery for FakeDiscovery {
+    impl ChannelModelDiscovery for FakeDiscovery {
         async fn discover(
             &self,
-            _: &ProviderConnection,
-            credential: &ProviderApiKey,
+            _: &ChannelConnection,
+            credential: &ChannelApiKey,
         ) -> Result<DiscoveredModels, DiscoveryError> {
             assert_eq!(credential.as_str(), "test-api-key");
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -498,7 +568,7 @@ mod tests {
     struct FakeTargetValidator {
         events: Events,
         calls: AtomicUsize,
-        error: Mutex<Option<ProviderTargetError>>,
+        error: Mutex<Option<ChannelTargetError>>,
     }
 
     impl FakeTargetValidator {
@@ -508,8 +578,8 @@ mod tests {
     }
 
     #[async_trait]
-    impl ProviderTargetValidator for FakeTargetValidator {
-        async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ProviderTargetError> {
+    impl ChannelTargetValidator for FakeTargetValidator {
+        async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.events.lock().expect("events").push("validate");
             if let Some(error) = *self.error.lock().expect("target error") {
@@ -553,7 +623,7 @@ mod tests {
     }
 
     struct Fixture {
-        service: DiscoverProviderModels,
+        service: DiscoverChannelModels,
         store: Arc<FakeStore>,
         credentials: Arc<FakeCredentials>,
         discovery: Arc<FakeDiscovery>,
@@ -580,7 +650,7 @@ mod tests {
                 events: events.clone(),
                 ..FakeAuditStore::default()
             });
-            let service = DiscoverProviderModels::new(
+            let service = DiscoverChannelModels::new(
                 store.clone(),
                 credentials.clone(),
                 discovery.clone(),
@@ -615,26 +685,47 @@ mod tests {
         }
     }
 
-    fn provider_definition() -> ProviderDefinition {
-        ProviderDefinition {
-            protocol: ProviderProtocol::OpenAiCompatible,
-            base_url: ProviderBaseUrl::parse("https://provider.example.com").expect("valid URL"),
-            display_name: Some("Primary".to_owned()),
+    fn channel_definition() -> ChannelDefinition {
+        ChannelDefinition {
+            provider_id: Uuid::new_v4(),
+            account_label: Some("primary".to_owned()),
+            plan_label: None,
             models: Vec::new(),
         }
     }
 
-    fn provider_asset() -> Asset {
-        provider_asset_with(provider_definition())
+    fn channel_asset() -> Asset {
+        channel_asset_with(channel_definition())
     }
 
-    fn provider_asset_with(definition: ProviderDefinition) -> Asset {
+    fn channel_asset_with(definition: ChannelDefinition) -> Asset {
         Asset::create(
             Uuid::new_v4(),
             "default".to_owned(),
-            AssetKind::Provider,
+            AssetKind::Channel,
             "primary".to_owned(),
-            AssetDefinition::Provider(definition),
+            AssetDefinition::Channel(definition),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("channel asset")
+    }
+
+    fn provider_for_channel(channel: &Asset) -> Asset {
+        let AssetDefinition::Channel(definition) = &channel.definition else {
+            panic!("channel definition expected");
+        };
+        Asset::create(
+            definition.provider_id,
+            "default".to_owned(),
+            AssetKind::Provider,
+            "provider".to_owned(),
+            AssetDefinition::Provider(ProviderDefinition {
+                display_name: None,
+                protocol: ProviderProtocol::OpenAiCompatible,
+                base_url: ProviderBaseUrl::parse("https://provider.example.com")
+                    .expect("valid URL"),
+                models: Vec::new(),
+            }),
             OffsetDateTime::UNIX_EPOCH,
         )
         .expect("provider asset")
@@ -693,7 +784,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_provider_is_rejected() {
-        let mut asset = provider_asset();
+        let mut asset = channel_asset();
         let provider_id = asset.id;
         asset.disabled_at = Some(OffsetDateTime::UNIX_EPOCH);
         let fixture = Fixture::new(FakeStore::with_asset(asset));
@@ -713,7 +804,7 @@ mod tests {
 
     #[tokio::test]
     async fn success_orders_execution_rechecks_the_connection_and_records_the_result() {
-        let asset = provider_asset();
+        let asset = channel_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         let actor = principal(ManagementRole::PlatformAdmin);
@@ -729,12 +820,12 @@ mod tests {
         let after = OffsetDateTime::now_utc();
 
         let expected = discovered_models();
-        assert_eq!(result.provider_id, provider_id);
+        assert_eq!(result.channel_id, provider_id);
         assert_eq!(result.protocol, ProviderProtocol::OpenAiCompatible);
         assert_eq!(result.items, expected.items);
         assert_eq!(result.truncated, expected.truncated);
         assert!(result.fetched_at >= before && result.fetched_at <= after);
-        assert_eq!(fixture.store.calls(), 2);
+        assert_eq!(fixture.store.calls(), 4);
         assert_eq!(fixture.target_validator.calls(), 1);
         assert_eq!(fixture.credentials.calls(), 1);
         assert_eq!(fixture.discovery.calls(), 1);
@@ -758,15 +849,15 @@ mod tests {
             .expect("credential connections");
         assert_eq!(connections.len(), 1);
         let connection = &connections[0];
-        assert_eq!(connection.provider_id, provider_id);
-        assert_eq!(connection.provider_name, "primary");
+        assert_eq!(connection.channel_id, provider_id);
+        assert_eq!(connection.channel_name, "primary");
 
         let audits = fixture.audit.audits.lock().expect("audits");
         assert_eq!(audits.len(), 1);
         let audit = &audits[0];
         assert_eq!(audit.context.actor_user_id, actor.user_id);
         assert_eq!(audit.context.request_id, "req-success");
-        assert_eq!(audit.provider_id, provider_id);
+        assert_eq!(audit.channel_id, provider_id);
         assert_eq!(audit.protocol, ProviderProtocol::OpenAiCompatible);
         assert_eq!(audit.result, "success");
         assert_eq!(audit.item_count, Some(1));
@@ -776,7 +867,7 @@ mod tests {
 
     #[tokio::test]
     async fn credential_failure_never_reaches_the_upstream() {
-        let asset = provider_asset();
+        let asset = channel_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         fixture
@@ -793,7 +884,7 @@ mod tests {
             .await;
 
         assert_eq!(result.err(), Some(DiscoveryError::CredentialUnavailable));
-        assert_eq!(fixture.store.calls(), 1);
+        assert_eq!(fixture.store.calls(), 2);
         assert_eq!(fixture.target_validator.calls(), 1);
         assert_eq!(fixture.credentials.calls(), 1);
         assert_eq!(fixture.discovery.calls(), 0);
@@ -810,12 +901,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_change_during_discovery_returns_connection_changed() {
-        let original = provider_asset();
+        let original = channel_asset();
         let provider_id = original.id;
-        let mut changed = provider_asset_with(ProviderDefinition {
-            protocol: ProviderProtocol::OpenAiCompatible,
-            base_url: ProviderBaseUrl::parse("https://changed.example.com").expect("valid URL"),
-            display_name: None,
+        let mut changed = channel_asset_with(ChannelDefinition {
+            provider_id: Uuid::new_v4(),
+            account_label: Some("changed".to_owned()),
+            plan_label: None,
             models: Vec::new(),
         });
         changed.id = provider_id;
@@ -834,7 +925,7 @@ mod tests {
             .await;
 
         assert_eq!(result.err(), Some(DiscoveryError::ConnectionChanged));
-        assert_eq!(fixture.store.calls(), 2);
+        assert_eq!(fixture.store.calls(), 3);
         assert_eq!(fixture.discovery.calls(), 1);
         assert_eq!(
             fixture.events.lock().expect("events").as_slice(),
@@ -848,14 +939,46 @@ mod tests {
             ]
         );
         let audits = fixture.audit.audits.lock().expect("audits");
-        assert_eq!(audits[0].result, "provider_connection_changed");
+        assert_eq!(audits[0].result, "channel_connection_changed");
         assert_eq!(audits[0].item_count, None);
         assert_eq!(audits[0].truncated, None);
     }
 
     #[tokio::test]
+    async fn a_provider_change_during_discovery_returns_connection_changed() {
+        let channel = channel_asset();
+        let channel_id = channel.id;
+        let original_provider = provider_for_channel(&channel);
+        let mut changed_provider = original_provider.clone();
+        let AssetDefinition::Provider(definition) = &mut changed_provider.definition else {
+            unreachable!()
+        };
+        definition.base_url =
+            ProviderBaseUrl::parse("https://changed.example.com").expect("valid changed URL");
+        let fixture = Fixture::new(FakeStore::with_asset(channel).with_provider_responses(vec![
+            Ok(Some(original_provider)),
+            Ok(Some(changed_provider)),
+        ]));
+
+        let result = fixture
+            .service
+            .discover(
+                &principal(ManagementRole::PlatformAdmin),
+                channel_id,
+                "req-provider-changed".to_owned(),
+            )
+            .await;
+
+        assert_eq!(result.err(), Some(DiscoveryError::ConnectionChanged));
+        assert_eq!(fixture.store.calls(), 4);
+        assert_eq!(fixture.discovery.calls(), 1);
+        let audits = fixture.audit.audits.lock().expect("audits");
+        assert_eq!(audits[0].result, "channel_connection_changed");
+    }
+
+    #[tokio::test]
     async fn audit_failure_does_not_return_a_false_success() {
-        let asset = provider_asset();
+        let asset = channel_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         fixture.audit.fail_with(DiscoveryError::StoreUnavailable);
@@ -881,7 +1004,7 @@ mod tests {
     async fn throttle_is_bounded_and_rate_limits_before_storage() {
         // The throttle uses std::time::Instant, so Tokio's paused clock cannot advance it.
         // Exercise the window by count without advancing time.
-        let asset = provider_asset();
+        let asset = channel_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         let actor = principal(ManagementRole::PlatformAdmin);
@@ -912,7 +1035,7 @@ mod tests {
         assert_eq!(fixture.audit.calls(), audit_calls);
         assert_eq!(
             store_calls,
-            2 * usize::try_from(MAX_DISCOVERIES_PER_WINDOW).expect("window size fits usize")
+            4 * usize::try_from(MAX_DISCOVERIES_PER_WINDOW).expect("window size fits usize")
         );
     }
 }

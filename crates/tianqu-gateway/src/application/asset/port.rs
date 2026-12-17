@@ -2,8 +2,8 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use super::{
-    AssetApplicationError, AssetListQuery, AssetPage, AuditContext, EncryptedProviderCredential,
-    StoredProviderCredential,
+    AssetApplicationError, AssetListQuery, AssetPage, AuditContext, EncryptedChannelCredential,
+    StoredChannelCredential,
 };
 use crate::domain::{
     asset::{Asset, AssetDefinition, AssetKind, DisablePlan, ProviderBaseUrl, UpdatePlan},
@@ -35,10 +35,16 @@ pub(crate) trait AssetStore: Send + Sync {
         id: Uuid,
     ) -> Result<Box<dyn AssetWriteTransaction>, AssetApplicationError>;
 
-    async fn provider_credential(
+    async fn channel_credentials(
         &self,
-        provider_id: Uuid,
-    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError>;
+        channel_id: Uuid,
+    ) -> Result<Vec<StoredChannelCredential>, AssetApplicationError>;
+
+    async fn channel_credential(
+        &self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<Option<StoredChannelCredential>, AssetApplicationError>;
 }
 
 #[async_trait]
@@ -77,17 +83,50 @@ pub(crate) trait AssetWriteTransaction: Send {
         provider_id: Uuid,
     ) -> Result<Vec<Uuid>, AssetApplicationError>;
 
-    async fn provider_credential(
+    async fn channel_models_in_use(
+        &mut self,
+        channel_id: Uuid,
+    ) -> Result<Vec<Uuid>, AssetApplicationError>;
+
+    async fn channel_has_enabled_credentials(
+        &mut self,
+        channel_id: Uuid,
+    ) -> Result<bool, AssetApplicationError>;
+
+    async fn provider_has_enabled_credentials(
         &mut self,
         provider_id: Uuid,
-    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError>;
+    ) -> Result<bool, AssetApplicationError>;
 
-    async fn set_provider_credential(
+    async fn channel_credential(
+        &mut self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<Option<StoredChannelCredential>, AssetApplicationError>;
+
+    async fn insert_channel_credential(
         &mut self,
         context: AuditContext,
-        provider_id: Uuid,
-        credential: EncryptedProviderCredential,
-    ) -> Result<(), AssetApplicationError>;
+        channel_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> Result<StoredChannelCredential, AssetApplicationError>;
+
+    async fn rotate_channel_credential(
+        &mut self,
+        context: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> Result<StoredChannelCredential, AssetApplicationError>;
+
+    async fn disable_channel_credential(
+        &mut self,
+        context: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> Result<StoredChannelCredential, AssetApplicationError>;
 
     async fn apply_disable(
         &mut self,
@@ -104,7 +143,7 @@ pub(crate) trait AssetSnapshotStore: Send + Sync {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum ProviderTargetError {
+pub(crate) enum ChannelTargetError {
     #[error("the provider target was rejected")]
     Rejected,
     #[error("the provider target could not be validated")]
@@ -112,8 +151,8 @@ pub(crate) enum ProviderTargetError {
 }
 
 #[async_trait]
-pub(crate) trait ProviderTargetValidator: Send + Sync {
-    async fn validate(&self, target: &ProviderBaseUrl) -> Result<(), ProviderTargetError>;
+pub(crate) trait ChannelTargetValidator: Send + Sync {
+    async fn validate(&self, target: &ProviderBaseUrl) -> Result<(), ChannelTargetError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]

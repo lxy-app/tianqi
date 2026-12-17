@@ -199,6 +199,27 @@ describe('AdminLayout', () => {
     renderLayout('/admin/assets/provider/provider-1');
     expect(screen.getByRole('heading', { name: '资产详情' })).toBeVisible();
     expect(screen.getByText('资产详情内容')).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: '模型供应商' }),
+    ).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('selects the channel tab and navigation state for channel routes', () => {
+    const listRender = renderLayout('/admin/assets?tab=channel');
+    expect(screen.getByRole('heading', { name: '渠道' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '渠道' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    listRender.unmount();
+
+    renderLayout('/admin/assets/channel/channel-1');
+    expect(screen.getByRole('heading', { name: '资产详情' })).toBeVisible();
+    expect(screen.getByText('资产详情内容')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '渠道' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
   });
 
   it('groups navigation by module and deep-links the provider tab', async () => {

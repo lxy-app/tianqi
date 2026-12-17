@@ -3,8 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../test/render';
 import { ModelDiscoveryModal } from './ModelDiscoveryModal';
-import type { ModelDiscoveryModalProps } from './ModelDiscoveryModal';
-import type { ProviderModelFormValue } from './providerModelCatalogForm';
+import type {
+  DiscoveryCurrentModel,
+  ModelDiscoveryModalProps,
+} from './ModelDiscoveryModal';
 import type { ModelDiscoveryItem, ModelDiscoveryResponse } from './types';
 
 function discoveredModel(
@@ -27,7 +29,7 @@ function discoveryResult(
   overrides: Partial<ModelDiscoveryResponse> = {},
 ): ModelDiscoveryResponse {
   return {
-    provider_id: 'provider-1',
+    channel_id: 'channel-1',
     protocol: 'openai_compatible',
     items,
     truncated: false,
@@ -36,17 +38,8 @@ function discoveryResult(
   };
 }
 
-function currentModel(upstreamModel: string): ProviderModelFormValue {
-  return {
-    key: `current-${upstreamModel}`,
-    upstream_model: upstreamModel,
-    display_name: '',
-    max_context_tokens: 32_768,
-    max_output_tokens: 4096,
-    input_modalities: ['text'],
-    reasoning_enabled: false,
-    reasoning_levels: [{ key: 'off', level: 'off', api_value: '' }],
-  };
+function currentModel(upstreamModel: string): DiscoveryCurrentModel {
+  return { upstream_model: upstreamModel };
 }
 
 function renderDialog(overrides: Partial<ModelDiscoveryModalProps> = {}) {

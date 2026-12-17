@@ -1,6 +1,5 @@
 import type {
   InputModality,
-  ModelDiscoveryItem,
   ProviderModel,
   ProviderModelRequest,
   ReasoningLevel,
@@ -61,71 +60,6 @@ export function providerModelsFromDefinition(
         api_value: level.api_value ?? '',
       })) ?? [],
   }));
-}
-
-export interface ProviderModelMergeResult {
-  models: ProviderModelFormValue[];
-  added: number;
-  retained: number;
-  removed: number;
-  skipped: number;
-}
-
-function discoveredModelToForm(
-  model: ModelDiscoveryItem,
-): ProviderModelFormValue {
-  const reasoningLevels = model.reasoning_levels.map((level) => ({
-    key: formKey('reasoning'),
-    level: level.level,
-    api_value: level.api_value ?? '',
-  }));
-  return {
-    key: formKey('provider-model'),
-    upstream_model: model.upstream_model,
-    display_name: model.display_name ?? '',
-    max_context_tokens: model.max_context_tokens ?? null,
-    max_output_tokens: model.max_output_tokens ?? null,
-    input_modalities: [...model.input_modalities],
-    reasoning_enabled: reasoningLevels.length > 0,
-    reasoning_levels:
-      reasoningLevels.length > 0
-        ? reasoningLevels
-        : [{ key: formKey('reasoning'), level: 'off', api_value: '' }],
-  };
-}
-
-export function mergeDiscoveredProviderModels(
-  current: ProviderModelFormValue[],
-  discovered: ModelDiscoveryItem[],
-  selected: Set<string>,
-): ProviderModelMergeResult {
-  const existing = new Map(
-    current.map((model) => [model.upstream_model, model] as const),
-  );
-  const models = current
-    .filter((model) => selected.has(model.upstream_model))
-    .map((model) => ({ ...model }));
-  const retained = models.length;
-  const removed = current.length - retained;
-  let added = 0;
-  let skipped = 0;
-  const seen = new Set(models.map((model) => model.upstream_model));
-  for (const model of discovered) {
-    if (
-      selected.has(model.upstream_model) &&
-      !existing.has(model.upstream_model) &&
-      !seen.has(model.upstream_model)
-    ) {
-      seen.add(model.upstream_model);
-      if (models.length >= 500) {
-        skipped += 1;
-        continue;
-      }
-      models.push(discoveredModelToForm(model));
-      added += 1;
-    }
-  }
-  return { models, added, retained, removed, skipped };
 }
 
 export function validateProviderModels(

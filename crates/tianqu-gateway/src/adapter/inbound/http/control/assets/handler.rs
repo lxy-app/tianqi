@@ -12,9 +12,11 @@ use super::{
     super::error::{ApiError, ErrorResponse},
     dto::{
         AssetListResponse, AssetMutationResponse, AssetResponse, AssetSnapshotResponse,
-        CreateAssetRequest, CreateModelRequest, CreateProviderRequest, CreateRouteRequest,
-        ListAssetsParams, ModelDiscoveryResponse, UpdateAssetRequest, UpdateModelRequest,
-        UpdateProviderRequest, UpdateRouteRequest,
+        ChannelCredentialListResponse, ChannelCredentialMutationResponse, CreateAssetRequest,
+        CreateChannelCredentialRequest, CreateChannelRequest, CreateModelRequest,
+        CreateProviderRequest, CreateRouteRequest, ListAssetsParams, ModelDiscoveryResponse,
+        RotateChannelCredentialRequest, UpdateAssetRequest, UpdateChannelRequest,
+        UpdateModelRequest, UpdateProviderRequest, UpdateRouteRequest,
     },
 };
 use crate::{
@@ -46,17 +48,10 @@ async fn create_asset<R: CreateAssetRequest>(
     request: Result<Json<R>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (name, definition, provider_api_key) = request.into_create()?;
+    let (name, definition) = request.into_create()?;
     let mutation = state
         .assets()?
-        .create_asset(
-            &principal,
-            kind,
-            name,
-            definition,
-            provider_api_key,
-            request_id(&headers),
-        )
+        .create_asset(&principal, kind, name, definition, request_id(&headers))
         .await?;
     Ok(Json(mutation.into()))
 }
@@ -69,9 +64,7 @@ async fn asset_detail(
 ) -> Result<Json<AssetResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
     let asset = state.assets()?.asset_detail(&principal, kind, id).await?;
-    let response: AssetResponse = asset.into();
-    let response = with_provider_credential_asset(&state, &principal, kind, id, response).await?;
-    Ok(Json(response))
+    Ok(Json(asset.into()))
 }
 
 async fn update_asset<R: UpdateAssetRequest>(
@@ -84,17 +77,10 @@ async fn update_asset<R: UpdateAssetRequest>(
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (definition, provider_api_key) = request.into_update()?;
+    let definition = request.into_update()?;
     let mutation = state
         .assets()?
-        .update_asset(
-            &principal,
-            kind,
-            id,
-            definition,
-            provider_api_key,
-            request_id(&headers),
-        )
+        .update_asset(&principal, kind, id, definition, request_id(&headers))
         .await?;
     Ok(Json(mutation.into()))
 }
@@ -112,23 +98,6 @@ async fn disable_asset(
         .disable(&principal, kind, id, request_id(&headers))
         .await?;
     Ok(Json(mutation.into()))
-}
-
-async fn with_provider_credential_asset(
-    state: &AppState,
-    principal: &Principal,
-    kind: AssetKind,
-    id: Uuid,
-    response: AssetResponse,
-) -> Result<AssetResponse, ApiError> {
-    if kind != AssetKind::Provider {
-        return Ok(response);
-    }
-    let status = state
-        .assets()?
-        .provider_credential_status(principal, id)
-        .await?;
-    Ok(response.with_credential(status))
 }
 
 #[utoipa::path(
@@ -314,23 +283,23 @@ pub(crate) async fn get_provider(
 
 #[utoipa::path(
     post,
-    path = "/api/admin/v1/providers/{id}/model-discovery",
-    tag = "Providers",
-    params(("id" = Uuid, Path, description = "Provider asset ID")),
+    path = "/api/admin/v1/channels/{id}/model-discovery",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
     responses(
         (status = 200, description = "Discovered upstream models", body = ModelDiscoveryResponse),
-        (status = 400, description = "Invalid provider ID", body = ErrorResponse),
+        (status = 400, description = "Invalid channel ID", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Provider connection is disabled, changed, or unsupported", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 409, description = "Channel connection is disabled, changed, or unsupported", body = ErrorResponse),
         (status = 429, description = "Model discovery rate limit exceeded", body = ErrorResponse),
         (status = 502, description = "Upstream discovery failed", body = ErrorResponse),
         (status = 503, description = "Credential, asset, or audit storage unavailable", body = ErrorResponse),
         (status = 504, description = "Upstream discovery timed out", body = ErrorResponse)
     )
 )]
-pub(crate) async fn discover_provider_models(
+pub(crate) async fn discover_channel_models(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
@@ -391,6 +360,250 @@ pub(crate) async fn disable_provider(
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     disable_asset(state, principal, headers, AssetKind::Provider, id).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/channels",
+    tag = "Channels",
+    params(ListAssetsParams),
+    responses(
+        (status = 200, description = "Channel assets page", body = AssetListResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "No management role", body = ErrorResponse),
+        (status = 400, description = "Invalid query", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_channels(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    query: Result<Query<ListAssetsParams>, QueryRejection>,
+) -> Result<Json<AssetListResponse>, ApiError> {
+    list_assets(state, principal, AssetKind::Channel, query).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/channels",
+    tag = "Channels",
+    request_body = CreateChannelRequest,
+    responses(
+        (status = 200, description = "Created channel asset", body = AssetMutationResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 400, description = "Invalid body or channel definition", body = ErrorResponse),
+        (status = 409, description = "Channel name, provider, or target conflict", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn create_channel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    request: Result<Json<CreateChannelRequest>, JsonRejection>,
+) -> Result<Json<AssetMutationResponse>, ApiError> {
+    create_asset(state, principal, headers, AssetKind::Channel, request).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/channels/{id}",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
+    responses(
+        (status = 200, description = "Channel asset detail", body = AssetResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "No management role", body = ErrorResponse),
+        (status = 400, description = "Invalid channel asset ID", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn get_channel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<AssetResponse>, ApiError> {
+    asset_detail(state, principal, AssetKind::Channel, id).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/admin/v1/channels/{id}",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
+    request_body = UpdateChannelRequest,
+    responses(
+        (status = 200, description = "Updated channel asset", body = AssetMutationResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 400, description = "Invalid path, body, or channel definition", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 409, description = "Channel references, credential origin, or concurrent change conflict", body = ErrorResponse),
+        (status = 503, description = "Asset storage or target validation unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn update_channel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    id: Result<Path<Uuid>, PathRejection>,
+    request: Result<Json<UpdateChannelRequest>, JsonRejection>,
+) -> Result<Json<AssetMutationResponse>, ApiError> {
+    update_asset(state, principal, headers, AssetKind::Channel, id, request).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/channels/{id}/disable",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
+    responses(
+        (status = 200, description = "Channel asset disabled", body = AssetMutationResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 400, description = "Invalid path", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn disable_channel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<AssetMutationResponse>, ApiError> {
+    disable_asset(state, principal, headers, AssetKind::Channel, id).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/channels/{id}/credentials",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
+    responses(
+        (status = 200, description = "Channel credentials", body = ChannelCredentialListResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "No management role", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_channel_credentials(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<ChannelCredentialListResponse>, ApiError> {
+    let Path(channel_id) = id.map_err(|_| ApiError::invalid_path())?;
+    let credentials = state
+        .assets()?
+        .channel_credentials(&principal, channel_id)
+        .await?;
+    Ok(Json(credentials.into()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/channels/{id}/credentials",
+    tag = "Channels",
+    params(("id" = Uuid, Path, description = "Channel asset ID")),
+    request_body = CreateChannelCredentialRequest,
+    responses(
+        (status = 200, description = "Created channel credential", body = ChannelCredentialMutationResponse),
+        (status = 400, description = "Invalid credential body", body = ErrorResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Channel asset not found", body = ErrorResponse),
+        (status = 409, description = "Credential label conflict", body = ErrorResponse),
+        (status = 503, description = "Credential or asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn create_channel_credential(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    id: Result<Path<Uuid>, PathRejection>,
+    request: Result<Json<CreateChannelCredentialRequest>, JsonRejection>,
+) -> Result<Json<ChannelCredentialMutationResponse>, ApiError> {
+    let Path(channel_id) = id.map_err(|_| ApiError::invalid_path())?;
+    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
+    let (label, api_key) = request.into_parts();
+    let mutation = state
+        .assets()?
+        .create_channel_credential(&principal, channel_id, label, api_key, request_id(&headers))
+        .await?;
+    Ok(Json(mutation.into()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/channels/{id}/credentials/{credential_id}/rotate",
+    tag = "Channels",
+    params(
+        ("id" = Uuid, Path, description = "Channel asset ID"),
+        ("credential_id" = Uuid, Path, description = "Credential ID")
+    ),
+    request_body = RotateChannelCredentialRequest,
+    responses(
+        (status = 200, description = "Rotated channel credential", body = ChannelCredentialMutationResponse),
+        (status = 400, description = "Invalid credential body", body = ErrorResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Channel or credential not found", body = ErrorResponse),
+        (status = 503, description = "Credential or asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn rotate_channel_credential(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    ids: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    request: Result<Json<RotateChannelCredentialRequest>, JsonRejection>,
+) -> Result<Json<ChannelCredentialMutationResponse>, ApiError> {
+    let Path((channel_id, credential_id)) = ids.map_err(|_| ApiError::invalid_path())?;
+    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
+    let mutation = state
+        .assets()?
+        .rotate_channel_credential(
+            &principal,
+            channel_id,
+            credential_id,
+            request.into_api_key(),
+            request_id(&headers),
+        )
+        .await?;
+    Ok(Json(mutation.into()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/channels/{id}/credentials/{credential_id}/disable",
+    tag = "Channels",
+    params(
+        ("id" = Uuid, Path, description = "Channel asset ID"),
+        ("credential_id" = Uuid, Path, description = "Credential ID")
+    ),
+    responses(
+        (status = 200, description = "Disabled channel credential", body = ChannelCredentialMutationResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Channel or credential not found", body = ErrorResponse),
+        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn disable_channel_credential(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    ids: Result<Path<(Uuid, Uuid)>, PathRejection>,
+) -> Result<Json<ChannelCredentialMutationResponse>, ApiError> {
+    let Path((channel_id, credential_id)) = ids.map_err(|_| ApiError::invalid_path())?;
+    let mutation = state
+        .assets()?
+        .disable_channel_credential(&principal, channel_id, credential_id, request_id(&headers))
+        .await?;
+    Ok(Json(mutation.into()))
 }
 
 #[utoipa::path(

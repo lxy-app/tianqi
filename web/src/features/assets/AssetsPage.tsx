@@ -53,6 +53,9 @@ const columns: TableProps<AssetSummary>['columns'] = [
         {asset.kind === 'provider' && asset.display_name ? (
           <span>{name}</span>
         ) : null}
+        {asset.kind === 'channel' && asset.display_name ? (
+          <span>账号标签：{asset.display_name}</span>
+        ) : null}
       </div>
     ),
   },
@@ -240,7 +243,7 @@ export function AssetsPage() {
               setSearchParams(next, { replace: true });
             }
           }}
-          items={(['model', 'provider', 'route'] as const).map((kind) => ({
+          items={(['model', 'provider', 'channel', 'route'] as const).map((kind) => ({
             key: kind,
             label: assetKindConfigs[kind].title,
             children: <AssetListView kind={kind} />,

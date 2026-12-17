@@ -48,6 +48,28 @@ const model: AssetSummary = {
   updated_at: '2026-12-12T02:00:00Z',
 };
 
+const providerSummary: AssetSummary = {
+  id: '33333333-3333-4333-8333-333333333333',
+  kind: 'provider',
+  name: 'provider-a',
+  display_name: 'Provider Display',
+  disabled_at: null,
+  status: 'enabled',
+  created_at: '2026-12-12T01:00:00Z',
+  updated_at: '2026-12-12T02:00:00Z',
+};
+
+const channelSummary: AssetSummary = {
+  id: '44444444-4444-4444-8444-444444444444',
+  kind: 'channel',
+  name: 'channel-a',
+  display_name: 'team-a',
+  disabled_at: null,
+  status: 'enabled',
+  created_at: '2026-12-12T01:00:00Z',
+  updated_at: '2026-12-12T02:00:00Z',
+};
+
 const readySnapshot: AssetSnapshot = {
   health: 'ready',
   revision: 8,
@@ -71,6 +93,9 @@ function listResponse(
 
 interface AssetApiHandlers {
   models?: (url: URL) => Response;
+  providers?: (url: URL) => Response;
+  channels?: (url: URL) => Response;
+  routes?: (url: URL) => Response;
   snapshot?: () => Response;
 }
 
@@ -83,6 +108,9 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
           total: 45,
         }),
       ),
+    providers = () => jsonResponse(listResponse([])),
+    channels = () => jsonResponse(listResponse([])),
+    routes = () => jsonResponse(listResponse([])),
     snapshot = () => jsonResponse(readySnapshot),
   } = handlers;
   const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -93,11 +121,14 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
     if (url.pathname === '/api/admin/v1/models') {
       return Promise.resolve(models(url));
     }
-    if (
-      url.pathname === '/api/admin/v1/providers' ||
-      url.pathname === '/api/admin/v1/routes'
-    ) {
-      return Promise.resolve(jsonResponse(listResponse([])));
+    if (url.pathname === '/api/admin/v1/providers') {
+      return Promise.resolve(providers(url));
+    }
+    if (url.pathname === '/api/admin/v1/channels') {
+      return Promise.resolve(channels(url));
+    }
+    if (url.pathname === '/api/admin/v1/routes') {
+      return Promise.resolve(routes(url));
     }
     return Promise.resolve(
       jsonResponse(
@@ -217,6 +248,42 @@ describe('AssetsPage', () => {
     renderPage();
 
     expect(await screen.findByText('暂无模型资产')).toBeInTheDocument();
+  });
+
+  it('renders Provider display names and Channel records in their tabs', async () => {
+    const user = userEvent.setup();
+    stubAssetApi({
+      models: () => jsonResponse(listResponse([])),
+      providers: () => jsonResponse(listResponse([providerSummary])),
+      channels: () => jsonResponse(listResponse([channelSummary])),
+    });
+    renderPage(['viewer']);
+    await screen.findByText('暂无模型资产');
+
+    expect(screen.getByRole('tab', { name: '渠道' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Provider' }));
+    const providerLink = await screen.findByRole('link', {
+      name: 'Provider Display',
+    });
+    expect(providerLink).toHaveAttribute(
+      'href',
+      `/admin/assets/provider/${providerSummary.id}`,
+    );
+    expect(screen.getByText('provider-a')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: '渠道' }));
+    const channelLink = await screen.findByRole('link', {
+      name: 'channel-a',
+    });
+    expect(channelLink).toHaveAttribute(
+      'href',
+      `/admin/assets/channel/${channelSummary.id}`,
+    );
+    expect(
+      await screen.findByText('账号标签：team-a'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('更新时间').length).toBeGreaterThan(0);
   });
 
   it('shows stale snapshot details with an explicit current-instance warning', async () => {

@@ -8,13 +8,14 @@ use super::super::dto::format_timestamp;
 use crate::{
     application::asset::{
         AssetApplicationError, AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter,
-        AssetSummary, DiscoveredModel, ProviderCredentialStatus, ProviderDiscoveryResult,
-        SnapshotFailure, SnapshotHealth, SnapshotStatusView,
+        AssetSummary, ChannelCredentialMutation, ChannelCredentialStatus, ChannelDiscoveryResult,
+        DiscoveredModel, SnapshotFailure, SnapshotHealth, SnapshotStatusView,
     },
     domain::asset::{
-        Asset, AssetDefinition, AssetKind, InputModality, ModelCapability, ModelDefinition,
-        ProviderBaseUrl, ProviderDefinition, ProviderModelDefinition, ProviderProtocol,
-        ProviderReasoning, ReasoningLevel, ReasoningLevelKey, RouteCandidate, RouteDefinition,
+        Asset, AssetDefinition, AssetKind, ChannelDefinition, ChannelModelDefinition,
+        InputModality, ModelCapability, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
+        ProviderModelDefinition, ProviderProtocol, ProviderReasoning, ReasoningLevel,
+        ReasoningLevelKey, RouteCandidate, RouteDefinition,
     },
 };
 
@@ -23,6 +24,7 @@ use crate::{
 pub(crate) enum AssetKindDto {
     Model,
     Provider,
+    Channel,
     Route,
 }
 
@@ -31,6 +33,7 @@ impl From<AssetKind> for AssetKindDto {
         match kind {
             AssetKind::Model => Self::Model,
             AssetKind::Provider => Self::Provider,
+            AssetKind::Channel => Self::Channel,
             AssetKind::Route => Self::Route,
         }
     }
@@ -212,10 +215,9 @@ pub(crate) struct ProviderModelRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateProviderRequest {
     name: String,
+    display_name: Option<String>,
     protocol: ProviderProtocolDto,
     base_url: String,
-    api_key: Option<String>,
-    display_name: Option<String>,
     #[serde(default)]
     models: Vec<ProviderModelRequest>,
 }
@@ -223,18 +225,49 @@ pub(crate) struct CreateProviderRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateProviderRequest {
+    display_name: Option<String>,
     protocol: ProviderProtocolDto,
     base_url: String,
-    api_key: Option<String>,
-    display_name: Option<String>,
     models: Vec<ProviderModelRequest>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RouteCandidateRequest {
+pub(crate) struct ChannelModelRequest {
+    #[schema(value_type = Option<Uuid>)]
+    channel_model_id: Option<Uuid>,
+    #[schema(value_type = Uuid)]
+    provider_model_id: Uuid,
+    upstream_model: String,
+    #[serde(default)]
+    disabled: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateChannelRequest {
+    name: String,
     provider_id: Uuid,
-    provider_model_id: Option<Uuid>,
+    account_label: Option<String>,
+    plan_label: Option<String>,
+    #[serde(default)]
+    models: Vec<ChannelModelRequest>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateChannelRequest {
+    provider_id: Uuid,
+    account_label: Option<String>,
+    plan_label: Option<String>,
+    models: Vec<ChannelModelRequest>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteCandidateRequest {
+    channel_id: Uuid,
+    channel_model_id: Option<Uuid>,
     #[schema(minimum = 1)]
     weight: u32,
 }
@@ -242,8 +275,8 @@ pub(crate) struct RouteCandidateRequest {
 impl From<RouteCandidateRequest> for RouteCandidate {
     fn from(candidate: RouteCandidateRequest) -> Self {
         Self {
-            provider_id: candidate.provider_id,
-            provider_model_id: candidate.provider_model_id,
+            channel_id: candidate.channel_id,
+            channel_model_id: candidate.channel_model_id,
             weight: candidate.weight,
         }
     }
@@ -296,17 +329,17 @@ impl From<DiscoveredModel> for ModelDiscoveryItemResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ModelDiscoveryResponse {
-    provider_id: Uuid,
+    channel_id: Uuid,
     protocol: ProviderProtocolDto,
     items: Vec<ModelDiscoveryItemResponse>,
     truncated: bool,
     fetched_at: String,
 }
 
-impl From<ProviderDiscoveryResult> for ModelDiscoveryResponse {
-    fn from(result: ProviderDiscoveryResult) -> Self {
+impl From<ChannelDiscoveryResult> for ModelDiscoveryResponse {
+    fn from(result: ChannelDiscoveryResult) -> Self {
         Self {
-            provider_id: result.provider_id,
+            channel_id: result.channel_id,
             protocol: result.protocol.into(),
             items: result.items.into_iter().map(Into::into).collect(),
             truncated: result.truncated,
@@ -316,19 +349,15 @@ impl From<ProviderDiscoveryResult> for ModelDiscoveryResponse {
 }
 
 pub(crate) trait CreateAssetRequest {
-    fn into_create(
-        self,
-    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError>;
+    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError>;
 }
 
 pub(crate) trait UpdateAssetRequest {
-    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError>;
+    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError>;
 }
 
 impl CreateAssetRequest for CreateModelRequest {
-    fn into_create(
-        self,
-    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Model(model_definition(
@@ -336,73 +365,85 @@ impl CreateAssetRequest for CreateModelRequest {
                 self.max_context_tokens,
                 self.max_request_bytes,
             )),
-            None,
         ))
     }
 }
 
 impl UpdateAssetRequest for UpdateModelRequest {
-    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
-        Ok((
-            AssetDefinition::Model(model_definition(
-                self.capabilities,
-                self.max_context_tokens,
-                self.max_request_bytes,
-            )),
-            None,
-        ))
+    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
+        Ok(AssetDefinition::Model(model_definition(
+            self.capabilities,
+            self.max_context_tokens,
+            self.max_request_bytes,
+        )))
     }
 }
 
 impl CreateAssetRequest for CreateProviderRequest {
-    fn into_create(
-        self,
-    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Provider(provider_definition(
+                self.display_name,
                 self.protocol,
                 self.base_url,
-                self.display_name,
                 self.models,
             )?),
-            self.api_key,
         ))
     }
 }
 
 impl UpdateAssetRequest for UpdateProviderRequest {
-    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
+    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
+        Ok(AssetDefinition::Provider(provider_definition(
+            self.display_name,
+            self.protocol,
+            self.base_url,
+            self.models,
+        )?))
+    }
+}
+
+impl CreateAssetRequest for CreateChannelRequest {
+    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
         Ok((
-            AssetDefinition::Provider(provider_definition(
-                self.protocol,
-                self.base_url,
-                self.display_name,
+            self.name,
+            AssetDefinition::Channel(channel_definition(
+                self.provider_id,
+                self.account_label,
+                self.plan_label,
                 self.models,
             )?),
-            self.api_key,
         ))
     }
 }
 
+impl UpdateAssetRequest for UpdateChannelRequest {
+    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
+        Ok(AssetDefinition::Channel(channel_definition(
+            self.provider_id,
+            self.account_label,
+            self.plan_label,
+            self.models,
+        )?))
+    }
+}
+
 impl CreateAssetRequest for CreateRouteRequest {
-    fn into_create(
-        self,
-    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
-            None,
         ))
     }
 }
 
 impl UpdateAssetRequest for UpdateRouteRequest {
-    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
-        Ok((
-            AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
-            None,
-        ))
+    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
+        Ok(AssetDefinition::Route(route_definition(
+            self.model_id,
+            self.candidates,
+        )))
     }
 }
 
@@ -428,9 +469,9 @@ fn normalized_optional_text(value: Option<String>) -> Option<String> {
 }
 
 fn provider_definition(
+    display_name: Option<String>,
     protocol: ProviderProtocolDto,
     base_url: String,
-    display_name: Option<String>,
     models: Vec<ProviderModelRequest>,
 ) -> Result<ProviderDefinition, AssetApplicationError> {
     let base_url =
@@ -441,10 +482,42 @@ fn provider_definition(
         .map(|(index, model)| provider_model_definition(model, index))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ProviderDefinition {
+        display_name: normalized_optional_text(display_name),
         protocol: protocol.into(),
         base_url,
-        display_name: normalized_optional_text(display_name),
         models,
+    })
+}
+
+fn channel_definition(
+    provider_id: Uuid,
+    account_label: Option<String>,
+    plan_label: Option<String>,
+    models: Vec<ChannelModelRequest>,
+) -> Result<ChannelDefinition, AssetApplicationError> {
+    let models = models
+        .into_iter()
+        .enumerate()
+        .map(|(index, model)| channel_model_definition(model, index))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ChannelDefinition {
+        provider_id,
+        account_label: normalized_optional_text(account_label),
+        plan_label: normalized_optional_text(plan_label),
+        models,
+    })
+}
+
+fn channel_model_definition(
+    model: ChannelModelRequest,
+    index: usize,
+) -> Result<ChannelModelDefinition, AssetApplicationError> {
+    Ok(ChannelModelDefinition {
+        channel_model_id: model.channel_model_id.unwrap_or_default(),
+        provider_model_id: model.provider_model_id,
+        upstream_model: model.upstream_model.trim().to_owned(),
+        disabled: model.disabled,
+        position: u32::try_from(index).map_err(|_| AssetApplicationError::InvalidQuery)?,
     })
 }
 
@@ -598,18 +671,58 @@ impl From<ProviderModelDefinition> for ProviderModelResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ProviderDefinitionResponse {
+    display_name: Option<String>,
     protocol: ProviderProtocolDto,
     base_url: String,
-    display_name: Option<String>,
     models: Vec<ProviderModelResponse>,
 }
 
 impl From<ProviderDefinition> for ProviderDefinitionResponse {
     fn from(definition: ProviderDefinition) -> Self {
         Self {
+            display_name: definition.display_name,
             protocol: definition.protocol.into(),
             base_url: definition.base_url.as_str().to_owned(),
-            display_name: definition.display_name,
+            models: definition.models.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ChannelModelResponse {
+    channel_model_id: Uuid,
+    provider_model_id: Uuid,
+    upstream_model: String,
+    disabled: bool,
+    position: u32,
+}
+
+impl From<ChannelModelDefinition> for ChannelModelResponse {
+    fn from(model: ChannelModelDefinition) -> Self {
+        Self {
+            channel_model_id: model.channel_model_id,
+            provider_model_id: model.provider_model_id,
+            upstream_model: model.upstream_model,
+            disabled: model.disabled,
+            position: model.position,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ChannelDefinitionResponse {
+    provider_id: Uuid,
+    account_label: Option<String>,
+    plan_label: Option<String>,
+    models: Vec<ChannelModelResponse>,
+}
+
+impl From<ChannelDefinition> for ChannelDefinitionResponse {
+    fn from(definition: ChannelDefinition) -> Self {
+        Self {
+            provider_id: definition.provider_id,
+            account_label: definition.account_label,
+            plan_label: definition.plan_label,
             models: definition.models.into_iter().map(Into::into).collect(),
         }
     }
@@ -617,16 +730,16 @@ impl From<ProviderDefinition> for ProviderDefinitionResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct RouteCandidateResponse {
-    provider_id: Uuid,
-    provider_model_id: Option<Uuid>,
+    channel_id: Uuid,
+    channel_model_id: Option<Uuid>,
     weight: u32,
 }
 
 impl From<RouteCandidate> for RouteCandidateResponse {
     fn from(candidate: RouteCandidate) -> Self {
         Self {
-            provider_id: candidate.provider_id,
-            provider_model_id: candidate.provider_model_id,
+            channel_id: candidate.channel_id,
+            channel_model_id: candidate.channel_model_id,
             weight: candidate.weight,
         }
     }
@@ -652,6 +765,7 @@ impl From<RouteDefinition> for RouteDefinitionResponse {
 pub(crate) enum AssetDefinitionResponse {
     Model(ModelDefinitionResponse),
     Provider(ProviderDefinitionResponse),
+    Channel(ChannelDefinitionResponse),
     Route(RouteDefinitionResponse),
 }
 
@@ -660,6 +774,7 @@ impl From<AssetDefinition> for AssetDefinitionResponse {
         match definition {
             AssetDefinition::Model(definition) => Self::Model(definition.into()),
             AssetDefinition::Provider(definition) => Self::Provider(definition.into()),
+            AssetDefinition::Channel(definition) => Self::Channel(definition.into()),
             AssetDefinition::Route(definition) => Self::Route(definition.into()),
         }
     }
@@ -673,8 +788,6 @@ pub(crate) struct AssetResponse {
     name: String,
     disabled_at: Option<String>,
     definition: AssetDefinitionResponse,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential: Option<ProviderCredentialStatusResponse>,
     created_at: String,
     updated_at: String,
 }
@@ -688,33 +801,86 @@ impl From<Asset> for AssetResponse {
             name: asset.name,
             disabled_at: asset.disabled_at.map(format_timestamp),
             definition: asset.definition.into(),
-            credential: None,
             created_at: format_timestamp(asset.created_at),
             updated_at: format_timestamp(asset.updated_at),
         }
     }
 }
 
-impl AssetResponse {
-    pub(crate) fn with_credential(mut self, credential: ProviderCredentialStatus) -> Self {
-        self.credential = Some(credential.into());
-        self
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ChannelCredentialStatusResponse {
+    id: Uuid,
+    channel_id: Uuid,
+    label: String,
+    disabled_at: Option<String>,
+    origin: String,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<ChannelCredentialStatus> for ChannelCredentialStatusResponse {
+    fn from(status: ChannelCredentialStatus) -> Self {
+        Self {
+            id: status.id,
+            channel_id: status.channel_id,
+            label: status.label,
+            disabled_at: status.disabled_at.map(format_timestamp),
+            origin: status.origin,
+            created_at: format_timestamp(status.created_at),
+            updated_at: format_timestamp(status.updated_at),
+        }
     }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct ProviderCredentialStatusResponse {
-    configured: bool,
-    origin: Option<String>,
-    updated_at: Option<String>,
+pub(crate) struct ChannelCredentialListResponse {
+    items: Vec<ChannelCredentialStatusResponse>,
 }
 
-impl From<ProviderCredentialStatus> for ProviderCredentialStatusResponse {
-    fn from(status: ProviderCredentialStatus) -> Self {
+impl From<Vec<ChannelCredentialStatus>> for ChannelCredentialListResponse {
+    fn from(items: Vec<ChannelCredentialStatus>) -> Self {
         Self {
-            configured: status.configured,
-            origin: status.origin,
-            updated_at: status.updated_at.map(format_timestamp),
+            items: items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateChannelCredentialRequest {
+    label: String,
+    api_key: String,
+}
+
+impl CreateChannelCredentialRequest {
+    pub(crate) fn into_parts(self) -> (String, String) {
+        (self.label, self.api_key)
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotateChannelCredentialRequest {
+    api_key: String,
+}
+
+impl RotateChannelCredentialRequest {
+    pub(crate) fn into_api_key(self) -> String {
+        self.api_key
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ChannelCredentialMutationResponse {
+    credential: ChannelCredentialStatusResponse,
+    changed: bool,
+}
+
+impl From<ChannelCredentialMutation> for ChannelCredentialMutationResponse {
+    fn from(mutation: ChannelCredentialMutation) -> Self {
+        Self {
+            credential: mutation.credential.into(),
+            changed: mutation.changed,
         }
     }
 }

@@ -3,6 +3,7 @@ import {
   AppstoreOutlined,
   AuditOutlined,
   BranchesOutlined,
+  ClusterOutlined,
   DashboardOutlined,
   LogoutOutlined,
   MenuOutlined,
@@ -43,6 +44,7 @@ const siderHandleIcon = (
 const assetTabLabels = {
   model: '模型',
   provider: '模型供应商',
+  channel: '渠道',
   route: '路由策略',
 } as const;
 
@@ -59,7 +61,8 @@ function assetTabKey(tab: AssetTab) {
 }
 
 function selectedAssetTab(pathname: string, search: string): AssetTab {
-  const detailKind = /^\/admin\/assets\/(model|provider|route)\//.exec(pathname)?.[1];
+  const detailKind =
+    /^\/admin\/assets\/(model|provider|channel|route)\//.exec(pathname)?.[1];
   if (isAssetTab(detailKind ?? null)) return detailKind as AssetTab;
   const tab = new URLSearchParams(search).get('tab');
   return isAssetTab(tab) ? tab : 'model';
@@ -88,6 +91,11 @@ const navigationItems: NavigationItem[] = [
     label: assetTabLabels.provider,
   },
   {
+    key: assetTabKey('channel'),
+    icon: <ClusterOutlined />,
+    label: assetTabLabels.channel,
+  },
+  {
     key: assetTabKey('route'),
     icon: <BranchesOutlined />,
     label: assetTabLabels.route,
@@ -113,12 +121,12 @@ const navigationGroups = [
   {
     key: 'group-models',
     label: '模型接入',
-    items: navigationItems.slice(1, 4),
+    items: navigationItems.slice(1, 5),
   },
   {
     key: 'group-system',
     label: '系统管理',
-    items: navigationItems.slice(4),
+    items: navigationItems.slice(5),
   },
 ];
 

@@ -20,8 +20,12 @@ pub(crate) enum AssetApplicationError {
     TargetRejected,
     #[error("provider target validation is unavailable")]
     TargetValidationUnavailable,
-    #[error("changing the provider origin requires a new API key")]
+    #[error(
+        "changing the provider origin requires affected channel credentials to be disabled first"
+    )]
     CredentialRequiredForOriginChange,
+    #[error("a credential with this label already exists in the channel")]
+    CredentialLabelConflict,
     #[error("the server credential master key is unavailable")]
     CredentialKeyUnavailable,
 }
@@ -37,11 +41,15 @@ impl AssetApplicationError {
                     | AssetError::UnexpectedAssetKind { .. }
                     | AssetError::RouteModelMismatch { .. }
                     | AssetError::CandidateProviderMismatch { .. }
-                    | AssetError::CandidateProviderCountMismatch { .. }
                     | AssetError::DisabledAssetReference { .. }
-                    | AssetError::MissingProviderModelBinding { .. }
                     | AssetError::ProviderModelNotInCatalog { .. }
                     | AssetError::ProviderModelInUse { .. }
+                    | AssetError::ChannelModelInUse { .. }
+                    | AssetError::ChannelModelNotInChannel { .. }
+                    | AssetError::MissingChannelModelBinding { .. }
+                    | AssetError::DisabledChannelModel { .. }
+                    | AssetError::ChannelModelIdentityConflict { .. }
+                    | AssetError::ChannelModelProviderModelImmutable { .. }
                     | AssetError::ProviderModelIdentityConflict { .. }
                     | AssetError::ConflictingEnabledRoute { .. }
             ),

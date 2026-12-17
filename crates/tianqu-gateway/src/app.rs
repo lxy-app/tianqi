@@ -10,20 +10,25 @@ use crate::{
             credential::{DatabaseCredentialResolver, MasterKeyCipher},
             oidc::{DexOidcClient, DexOidcConfig},
             postgres::PostgresStore,
-            provider::HttpProviderModelDiscovery,
-            provider_target::DnsProviderTargetValidator,
+            provider::{HttpAnthropicProvider, HttpChannelModelDiscovery},
+            provider_target::DnsChannelTargetValidator,
         },
     },
     application::{
         asset::{
             AssetChangeNotifier, AssetService, AssetSnapshotService, AssetSnapshotStore,
-            AssetStore, DiscoverProviderModels, DiscoveryAuditStore, LocalAssetChangeNotifier,
-            ProviderCredentialCipher, run_snapshot_worker,
+            AssetStore, ChannelCredentialCipher, DiscoverChannelModels, DiscoveryAuditStore,
+            LocalAssetChangeNotifier, run_snapshot_worker,
         },
         identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
+        llm::{
+            AccessTokenVerifier, AnthropicProvider, ApiKeyService, ApiKeyStore,
+            DataPlaneAuthenticator, DataPlaneIdentityStore, GovernanceService, GovernanceStore,
+            MessageCredentialResolver, MessageStore, MessagesService, MessagesTimeouts,
+        },
     },
     config::AppConfig,
-    state::{AppState, HttpAuthSettings},
+    state::{AppState, HttpAuthSettings, LlmServices},
 };
 
 /// Binds the HTTP listener and serves requests until Ctrl-C or SIGTERM.
@@ -49,10 +54,10 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     );
     let auth_store: Arc<dyn AuthStore> = store.clone();
     let directory_store: Arc<dyn DirectoryStore> = store.clone();
-    let provider: Arc<dyn OidcProvider> = oidc;
+    let provider: Arc<dyn OidcProvider> = oidc.clone();
     let asset_settings = config.asset_settings();
-    let target_validator = Arc::new(DnsProviderTargetValidator);
-    let credential_cipher: Arc<dyn ProviderCredentialCipher> = Arc::new(
+    let target_validator = Arc::new(DnsChannelTargetValidator);
+    let credential_cipher: Arc<dyn ChannelCredentialCipher> = Arc::new(
         MasterKeyCipher::new(
             config
                 .provider_credential_master_key()
@@ -74,21 +79,48 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     let notifier: Arc<dyn AssetChangeNotifier> = Arc::new(notifier);
     let asset_store: Arc<dyn AssetStore> = store.clone();
     let discovery_backend = Arc::new(
-        HttpProviderModelDiscovery::new()
+        HttpChannelModelDiscovery::new()
             .map_err(|_| io::Error::other("failed to initialize provider model discovery"))?,
     );
-    let discovery_audit: Arc<dyn DiscoveryAuditStore> = store;
-    let model_discovery = DiscoverProviderModels::new(
+    let credential_resolver = Arc::new(DatabaseCredentialResolver::new(
         asset_store.clone(),
-        Arc::new(DatabaseCredentialResolver::new(
-            asset_store.clone(),
-            credential_cipher.clone(),
-        )),
+        credential_cipher.clone(),
+    ));
+    let discovery_audit: Arc<dyn DiscoveryAuditStore> = store.clone();
+    let model_discovery = DiscoverChannelModels::new(
+        asset_store.clone(),
+        credential_resolver.clone(),
         discovery_backend,
         target_validator.clone(),
         discovery_audit,
     );
     let assets = AssetService::new(asset_store, notifier, target_validator, credential_cipher);
+    let anthropic: Arc<dyn AnthropicProvider> = Arc::new(
+        HttpAnthropicProvider::new()
+            .map_err(|_| io::Error::other("failed to initialize Anthropic Messages provider"))?,
+    );
+    let access_tokens: Arc<dyn AccessTokenVerifier> = oidc;
+    let data_plane_identities: Arc<dyn DataPlaneIdentityStore> = store.clone();
+    let message_store: Arc<dyn MessageStore> = store.clone();
+    let message_credentials: Arc<dyn MessageCredentialResolver> = credential_resolver;
+    let api_key_store: Arc<dyn ApiKeyStore> = store.clone();
+    let governance_store: Arc<dyn GovernanceStore> = store;
+    let llm = LlmServices {
+        authenticator: DataPlaneAuthenticator::new(access_tokens, data_plane_identities),
+        messages: MessagesService::new(
+            asset_snapshot.clone(),
+            message_store,
+            message_credentials,
+            anthropic,
+            64,
+            MessagesTimeouts {
+                idle: Duration::from_secs(60),
+                total: Duration::from_secs(15 * 60),
+            },
+        ),
+        api_keys: ApiKeyService::new(api_key_store),
+        governance: GovernanceService::new(governance_store),
+    };
     let state = AppState::with_identity_services(
         provider,
         auth_store,
@@ -106,7 +138,8 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
         },
     )
     .with_asset_services(assets, asset_snapshot.clone())
-    .with_model_discovery(model_discovery);
+    .with_model_discovery(model_discovery)
+    .with_llm_services(llm);
 
     let listener = TcpListener::bind(config.listen_addr()).await?;
     let local_addr = listener.local_addr()?;

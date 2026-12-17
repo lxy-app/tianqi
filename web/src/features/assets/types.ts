@@ -7,11 +7,14 @@ export type Asset = components['schemas']['AssetResponse'];
 export type AssetDefinition = components['schemas']['AssetDefinitionResponse'];
 export type ModelDefinition = components['schemas']['ModelDefinitionResponse'];
 export type ProviderDefinition = components['schemas']['ProviderDefinitionResponse'];
+export type ChannelDefinition = components['schemas']['ChannelDefinitionResponse'];
 export type RouteDefinition = components['schemas']['RouteDefinitionResponse'];
 export type RouteCandidate = components['schemas']['RouteCandidateResponse'];
 export type ProviderProtocol = components['schemas']['ProviderProtocolDto'];
 export type ProviderModel = components['schemas']['ProviderModelResponse'];
 export type ProviderModelRequest = components['schemas']['ProviderModelRequest'];
+export type ChannelModel = components['schemas']['ChannelModelResponse'];
+export type ChannelModelRequest = components['schemas']['ChannelModelRequest'];
 export type ProviderReasoning = components['schemas']['ProviderReasoningResponse'];
 export type ProviderReasoningLevel = components['schemas']['ProviderReasoningLevelResponse'];
 export type InputModality = components['schemas']['InputModalityDto'];
@@ -23,21 +26,35 @@ export type SnapshotHealth = components['schemas']['SnapshotHealthDto'];
 export type SnapshotFailure = components['schemas']['SnapshotFailureDto'];
 export type ModelDiscoveryResponse = components['schemas']['ModelDiscoveryResponse'];
 export type ModelDiscoveryItem = components['schemas']['ModelDiscoveryItemResponse'];
+export type ChannelCredential =
+  components['schemas']['ChannelCredentialStatusResponse'];
+export type ChannelCredentialList =
+  components['schemas']['ChannelCredentialListResponse'];
+export type ChannelCredentialMutation =
+  components['schemas']['ChannelCredentialMutationResponse'];
 
 export type CreateModelRequest = components['schemas']['CreateModelRequest'];
 export type CreateProviderRequest = components['schemas']['CreateProviderRequest'];
+export type CreateChannelRequest = components['schemas']['CreateChannelRequest'];
 export type CreateRouteRequest = components['schemas']['CreateRouteRequest'];
 export type UpdateModelRequest = components['schemas']['UpdateModelRequest'];
 export type UpdateProviderRequest = components['schemas']['UpdateProviderRequest'];
+export type UpdateChannelRequest = components['schemas']['UpdateChannelRequest'];
 export type UpdateRouteRequest = components['schemas']['UpdateRouteRequest'];
+export type CreateChannelCredentialRequest =
+  components['schemas']['CreateChannelCredentialRequest'];
+export type RotateChannelCredentialRequest =
+  components['schemas']['RotateChannelCredentialRequest'];
 
 export type CreateAssetRequest =
   | CreateModelRequest
   | CreateProviderRequest
+  | CreateChannelRequest
   | CreateRouteRequest;
 export type UpdateAssetRequest =
   | UpdateModelRequest
   | UpdateProviderRequest
+  | UpdateChannelRequest
   | UpdateRouteRequest;
 
 export interface AssetListQuery {
@@ -56,7 +73,18 @@ export function isModelDefinition(
 export function isProviderDefinition(
   definition: AssetDefinition,
 ): definition is ProviderDefinition {
-  return 'base_url' in definition;
+  return (
+    'models' in definition &&
+    'protocol' in definition &&
+    'base_url' in definition &&
+    !('provider_id' in definition)
+  );
+}
+
+export function isChannelDefinition(
+  definition: AssetDefinition,
+): definition is ChannelDefinition {
+  return 'provider_id' in definition && 'models' in definition;
 }
 
 export function isRouteDefinition(

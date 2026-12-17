@@ -1,5 +1,8 @@
 mod asset;
 mod discovery;
+mod governance;
+mod llm_identity;
+mod llm_messages;
 mod record;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -533,6 +536,16 @@ impl LoginTransaction for PostgresLoginTransaction {
             .await
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?
         };
+
+        sqlx::query(
+            "INSERT INTO token_accounts (user_id, updated_at) VALUES ($1, $2)
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(now)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
 
         sqlx::query("DELETE FROM user_group_memberships WHERE user_id = $1")
             .bind(user_id)

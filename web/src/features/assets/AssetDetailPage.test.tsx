@@ -6,7 +6,11 @@ import { ApiError } from '../../shared/api/errors';
 import { SessionContext } from '../auth/session-context';
 import type { Role, Session } from '../auth/types';
 import { renderWithProviders } from '../../test/render';
-import { disableAsset, getAsset } from './api';
+import {
+  disableAsset,
+  getAsset,
+  listChannelCredentials,
+} from './api';
 import { AssetDetailPage } from './AssetDetailPage';
 import type { Asset, AssetKind } from './types';
 
@@ -16,6 +20,7 @@ vi.mock('./api', async (importOriginal) => {
     ...actual,
     getAsset: vi.fn(),
     disableAsset: vi.fn(),
+    listChannelCredentials: vi.fn(),
   };
 });
 
@@ -45,6 +50,7 @@ vi.mock('./AssetFormModal', () => ({
 
 const getAssetMock = vi.mocked(getAsset);
 const disableAssetMock = vi.mocked(disableAsset);
+const listCredentialsMock = vi.mocked(listChannelCredentials);
 
 function modelAsset(disabledAt?: string): Asset {
   return {
@@ -72,15 +78,10 @@ function providerAsset(): Asset {
     disabled_at: null,
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T03:00:00Z',
-    credential: {
-      configured: false,
-      origin: null,
-      updated_at: null,
-    },
     definition: {
-      protocol: 'openai_compatible',
-      base_url: 'https://provider.example.com',
       display_name: 'Provider A',
+      protocol: 'openai_compatible',
+      base_url: 'https://provider.example.com/v1',
       models: [
         {
           provider_model_id: 'provider-model-1',
@@ -93,6 +94,54 @@ function providerAsset(): Asset {
             levels: [{ level: 'low', api_value: 'low' }],
           },
           position: 0,
+        },
+      ],
+    },
+  };
+}
+
+function channelAsset(): Asset {
+  return {
+    id: 'channel-1',
+    kind: 'channel',
+    name: 'channel-a',
+    tenant: 'default',
+    disabled_at: null,
+    created_at: '2026-12-12T00:00:00Z',
+    updated_at: '2026-12-12T03:00:00Z',
+    definition: {
+      provider_id: 'provider-1',
+      account_label: 'team-a',
+      plan_label: 'coding-plan',
+      models: [
+        {
+          channel_model_id: 'channel-model-1',
+          provider_model_id: 'provider-model-1',
+          upstream_model: 'upstream-chat',
+          disabled: false,
+          position: 0,
+        },
+      ],
+    },
+  };
+}
+
+function routeAsset(): Asset {
+  return {
+    id: 'route-1',
+    kind: 'route',
+    name: 'route-a',
+    tenant: 'default',
+    disabled_at: null,
+    created_at: '2026-12-12T00:00:00Z',
+    updated_at: '2026-12-12T03:00:00Z',
+    definition: {
+      model_id: 'model-1',
+      candidates: [
+        {
+          channel_id: 'channel-1',
+          channel_model_id: 'channel-model-1',
+          weight: 10,
         },
       ],
     },
@@ -114,7 +163,11 @@ function session(role: Role): Session {
   };
 }
 
-function renderDetail(kind = 'model', id = 'asset-1', role: Role = 'platform_admin') {
+function renderDetail(
+  kind = 'model',
+  id = 'asset-1',
+  role: Role = 'platform_admin',
+) {
   return renderWithProviders(
     <SessionContext.Provider value={session(role)}>
       <MemoryRouter initialEntries={[`/admin/assets/${kind}/${id}`]}>
@@ -133,6 +186,8 @@ describe('AssetDetailPage', () => {
   beforeEach(() => {
     getAssetMock.mockReset();
     disableAssetMock.mockReset();
+    listCredentialsMock.mockReset();
+    listCredentialsMock.mockResolvedValue({ items: [] });
   });
 
   it('opens the direct edit form and disables the asset after confirmation', async () => {
@@ -192,20 +247,79 @@ describe('AssetDetailPage', () => {
     expect(disableAssetMock).toHaveBeenCalledTimes(1);
   }, 15000);
 
-  it('renders the provider field whitelist and hides every write action for viewers', async () => {
+  it('renders provider connection and catalog without credentials or write actions for viewers', async () => {
     const provider = providerAsset();
     getAssetMock.mockResolvedValue(provider);
     renderDetail('provider', provider.id, 'viewer');
 
-    expect(await screen.findByText('https://provider.example.com')).toBeInTheDocument();
-    expect(screen.getByText('openai_compatible')).toBeInTheDocument();
-    expect(screen.getByText('未配置')).toBeInTheDocument();
+    expect(await screen.findByText('Provider A')).toBeInTheDocument();
+    expect(screen.getByText(/Upstream Chat/)).toBeInTheDocument();
+    expect(screen.getByText(/upstream-chat/)).toBeInTheDocument();
     expect(screen.getByText('当前为只读模式')).toBeInTheDocument();
+    expect(screen.getByText('Base URL')).toBeInTheDocument();
+    expect(screen.getByText('https://provider.example.com/v1')).toBeInTheDocument();
+    expect(screen.getByText('openai_compatible')).toBeInTheDocument();
+    expect(screen.queryByText('API Key')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /编辑/ })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /禁用资产/ }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /发布/ })).not.toBeInTheDocument();
+  });
+
+  it('renders channel definition, credential empty state, and channel disable impact', async () => {
+    const user = userEvent.setup();
+    const channel = channelAsset();
+    getAssetMock.mockResolvedValue(channel);
+    listCredentialsMock.mockResolvedValue({ items: [] });
+    renderDetail('channel', channel.id, 'platform_admin');
+
+    expect(await screen.findByText('渠道：channel-a')).toBeInTheDocument();
+    expect(screen.getByText('provider-1')).toBeInTheDocument();
+    expect(screen.queryByText('Base URL')).not.toBeInTheDocument();
+    expect(screen.queryByText('协议')).not.toBeInTheDocument();
+    expect(screen.getByText('team-a')).toBeInTheDocument();
+    expect(screen.getByText('coding-plan')).toBeInTheDocument();
+    expect(screen.getByText(/upstream-chat/)).toBeInTheDocument();
+    expect(screen.getByText(/channel_model_id channel-model-1/)).toBeInTheDocument();
+    expect(await screen.findByText('渠道凭证')).toBeInTheDocument();
+    expect(
+      await screen.findByText(/请新增至少一个与当前 Provider Origin 匹配的启用凭证/),
+    ).toBeInTheDocument();
+    expect(listCredentialsMock).toHaveBeenCalledWith(
+      'channel-1',
+      expect.anything(),
+    );
+
+    await user.click(screen.getByRole('button', { name: '禁用资产' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(
+        /该渠道候选从路由中移除，Provider 的其他 Channel 不受影响/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/未自动重试写操作|审计说明/),
+    ).toBeInTheDocument();
+  });
+
+  it('renders route candidates with channel and channel_model identifiers for viewers', async () => {
+    const route = routeAsset();
+    getAssetMock.mockResolvedValue(route);
+    renderDetail('route', route.id, 'viewer');
+
+    expect(await screen.findByText('路由：route-a')).toBeInTheDocument();
+    expect(
+      screen.getByText(/渠道 channel-1 · 渠道模型 channel-model-1（权重 10）/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('当前为只读模式')).toBeInTheDocument();
+    expect(screen.queryByText('渠道凭证')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /编辑/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /禁用资产/ }),
+    ).not.toBeInTheDocument();
   });
 
   it('renders NotFound for an invalid asset kind without querying the API', async () => {

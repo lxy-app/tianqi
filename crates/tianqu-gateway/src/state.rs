@@ -9,7 +9,7 @@ use std::{
 
 use crate::application::{
     asset::{
-        AssetApplicationError, AssetService, AssetSnapshotService, DiscoverProviderModels,
+        AssetApplicationError, AssetService, AssetSnapshotService, DiscoverChannelModels,
         DiscoveryError,
     },
     control::ServiceMetadata,
@@ -17,6 +17,7 @@ use crate::application::{
         AuthService, AuthSettings, AuthStore, DirectoryService, DirectoryStore,
         IdentityApplicationError, OidcProvider,
     },
+    llm::{ApiKeyService, DataPlaneAuthenticator, GovernanceService, LlmError, MessagesService},
 };
 
 #[derive(Clone, Debug)]
@@ -24,6 +25,14 @@ pub(crate) struct HttpAuthSettings {
     pub(crate) public_origin: String,
     pub(crate) cookie_secure: bool,
     pub(crate) trusted_proxies: BTreeSet<IpAddr>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LlmServices {
+    pub(crate) authenticator: DataPlaneAuthenticator,
+    pub(crate) messages: MessagesService,
+    pub(crate) api_keys: ApiKeyService,
+    pub(crate) governance: GovernanceService,
 }
 
 /// Shared process state with explicit application services, never a generic
@@ -36,8 +45,9 @@ pub struct AppState {
     auth: Option<AuthService>,
     directory: Option<DirectoryService>,
     assets: Option<AssetService>,
-    model_discovery: Option<DiscoverProviderModels>,
+    model_discovery: Option<DiscoverChannelModels>,
     asset_snapshot: Option<Arc<AssetSnapshotService>>,
+    llm: Option<LlmServices>,
     http_auth: HttpAuthSettings,
 }
 
@@ -75,8 +85,14 @@ impl AppState {
     }
 
     #[must_use]
-    pub(crate) fn with_model_discovery(mut self, discovery: DiscoverProviderModels) -> Self {
+    pub(crate) fn with_model_discovery(mut self, discovery: DiscoverChannelModels) -> Self {
         self.model_discovery = Some(discovery);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_llm_services(mut self, services: LlmServices) -> Self {
+        self.llm = Some(services);
         self
     }
 
@@ -103,7 +119,7 @@ impl AppState {
             .ok_or(AssetApplicationError::StoreUnavailable)
     }
 
-    pub(crate) fn model_discovery(&self) -> Result<&DiscoverProviderModels, DiscoveryError> {
+    pub(crate) fn model_discovery(&self) -> Result<&DiscoverChannelModels, DiscoveryError> {
         self.model_discovery
             .as_ref()
             .ok_or(DiscoveryError::StoreUnavailable)
@@ -115,6 +131,10 @@ impl AppState {
         self.asset_snapshot
             .as_ref()
             .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
+    pub(crate) fn llm(&self) -> Result<&LlmServices, LlmError> {
+        self.llm.as_ref().ok_or(LlmError::StoreUnavailable)
     }
 
     #[must_use]
@@ -149,6 +169,7 @@ impl Default for AppState {
             assets: None,
             model_discovery: None,
             asset_snapshot: None,
+            llm: None,
             http_auth: HttpAuthSettings {
                 public_origin: "http://127.0.0.1:8080".to_owned(),
                 cookie_secure: false,

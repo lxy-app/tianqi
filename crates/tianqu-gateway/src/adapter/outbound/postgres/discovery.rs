@@ -19,10 +19,7 @@ impl DiscoveryAuditStore for PostgresStore {
                 "request_id".to_owned(),
                 audit.context.request_id.clone().into(),
             ),
-            (
-                "provider_id".to_owned(),
-                audit.provider_id.to_string().into(),
-            ),
+            ("channel_id".to_owned(), audit.channel_id.to_string().into()),
             (
                 "protocol".to_owned(),
                 audit.protocol.as_str().to_owned().into(),
@@ -38,7 +35,7 @@ impl DiscoveryAuditStore for PostgresStore {
         insert_audit_event(
             &self.pool,
             NewAuditEvent {
-                event_type: "provider.model_discovery",
+                event_type: "channel.model_discovery",
                 actor_user_id: Some(audit.context.actor_user_id),
                 subject_user_id: None,
                 result: audit.result,

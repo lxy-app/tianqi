@@ -20,7 +20,7 @@ test:
 # Requires an isolated PostgreSQL 18 database; never use a development database.
 test-postgres:
 	@test -n "$$TIANQU_TEST_DATABASE_URL" || (echo "TIANQU_TEST_DATABASE_URL is required" >&2; exit 1)
-	cargo test -p tianqu-gateway adapter::outbound::postgres::asset::tests --locked -- --ignored
+	cargo test -p tianqu-gateway adapter::outbound::postgres --locked -- --ignored
 
 clippy:
 	cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -4,23 +4,23 @@ use async_trait::async_trait;
 use url::Host;
 
 use crate::{
-    application::asset::{ProviderTargetError, ProviderTargetValidator},
+    application::asset::{ChannelTargetError, ChannelTargetValidator},
     domain::asset::ProviderBaseUrl,
 };
 
 /// Revalidates DNS on publication and every full snapshot reconciliation.
 /// Provider clients must repeat this check when connecting; a management-time
 /// check alone does not prevent DNS rebinding.
-pub(crate) struct DnsProviderTargetValidator;
+pub(crate) struct DnsChannelTargetValidator;
 
 #[async_trait]
-impl ProviderTargetValidator for DnsProviderTargetValidator {
-    async fn validate(&self, target: &ProviderBaseUrl) -> Result<(), ProviderTargetError> {
+impl ChannelTargetValidator for DnsChannelTargetValidator {
+    async fn validate(&self, target: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
         let url = target.url();
-        let host = url.host().ok_or(ProviderTargetError::Rejected)?;
+        let host = url.host().ok_or(ChannelTargetError::Rejected)?;
         let port = url
             .port_or_known_default()
-            .ok_or(ProviderTargetError::Rejected)?;
+            .ok_or(ChannelTargetError::Rejected)?;
         let allow_loopback = is_local_target(&host);
         match host {
             Host::Ipv4(address) => validate_ip(IpAddr::V4(address), allow_loopback),
@@ -31,8 +31,8 @@ impl ProviderTargetValidator for DnsProviderTargetValidator {
                     tokio::net::lookup_host((domain, port)),
                 )
                 .await
-                .map_err(|_| ProviderTargetError::Unavailable)?
-                .map_err(|_| ProviderTargetError::Unavailable)?;
+                .map_err(|_| ChannelTargetError::Unavailable)?
+                .map_err(|_| ChannelTargetError::Unavailable)?;
                 let mut found = false;
                 for address in lookup {
                     found = true;
@@ -41,7 +41,7 @@ impl ProviderTargetValidator for DnsProviderTargetValidator {
                 if found {
                     Ok(())
                 } else {
-                    Err(ProviderTargetError::Unavailable)
+                    Err(ChannelTargetError::Unavailable)
                 }
             }
         }
@@ -56,10 +56,7 @@ fn is_local_target(host: &Host<&str>) -> bool {
     }
 }
 
-pub(crate) fn validate_ip(
-    address: IpAddr,
-    allow_loopback: bool,
-) -> Result<(), ProviderTargetError> {
+pub(crate) fn validate_ip(address: IpAddr, allow_loopback: bool) -> Result<(), ChannelTargetError> {
     let allowed = match address {
         IpAddr::V4(address) => {
             (!address.is_loopback() || allow_loopback)
@@ -84,7 +81,7 @@ pub(crate) fn validate_ip(
     if allowed {
         Ok(())
     } else {
-        Err(ProviderTargetError::Rejected)
+        Err(ChannelTargetError::Rejected)
     }
 }
 
@@ -96,11 +93,11 @@ mod tests {
     fn resolved_metadata_and_loopback_addresses_are_rejected() {
         assert_eq!(
             validate_ip("169.254.169.254".parse().expect("valid IP"), false),
-            Err(ProviderTargetError::Rejected)
+            Err(ChannelTargetError::Rejected)
         );
         assert_eq!(
             validate_ip("127.0.0.1".parse().expect("valid IP"), false),
-            Err(ProviderTargetError::Rejected)
+            Err(ChannelTargetError::Rejected)
         );
         assert_eq!(
             validate_ip("127.0.0.1".parse().expect("valid IP"), true),
@@ -109,7 +106,7 @@ mod tests {
         for address in ["100.100.100.200", "fd00:ec2::254"] {
             assert_eq!(
                 validate_ip(address.parse().expect("valid IP"), false),
-                Err(ProviderTargetError::Rejected),
+                Err(ChannelTargetError::Rejected),
                 "DNS result must not bypass the metadata policy: {address}"
             );
         }
@@ -119,7 +116,7 @@ mod tests {
     fn ipv4_mapped_loopback_cannot_bypass_the_policy() {
         assert_eq!(
             validate_ip("::ffff:127.0.0.1".parse().expect("valid IP"), false),
-            Err(ProviderTargetError::Rejected)
+            Err(ChannelTargetError::Rejected)
         );
     }
 }

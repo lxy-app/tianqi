@@ -3,7 +3,7 @@ import type { AssetKind, AssetStatus } from './types';
 export const assetKindConfigs: Record<
   AssetKind,
   {
-    path: 'models' | 'providers' | 'routes';
+    path: 'models' | 'providers' | 'channels' | 'routes';
     title: string;
     pluralTitle: string;
     createLabel: string;
@@ -21,6 +21,12 @@ export const assetKindConfigs: Record<
     pluralTitle: 'Provider 资产',
     createLabel: '登记 Provider',
   },
+  channel: {
+    path: 'channels',
+    title: '渠道',
+    pluralTitle: '渠道资产',
+    createLabel: '登记渠道',
+  },
   route: {
     path: 'routes',
     title: '路由',
@@ -30,7 +36,12 @@ export const assetKindConfigs: Record<
 };
 
 export function isAssetKind(value: string): value is AssetKind {
-  return value === 'model' || value === 'provider' || value === 'route';
+  return (
+    value === 'model' ||
+    value === 'provider' ||
+    value === 'channel' ||
+    value === 'route'
+  );
 }
 
 export const assetStatusLabels: Record<AssetStatus, string> = {

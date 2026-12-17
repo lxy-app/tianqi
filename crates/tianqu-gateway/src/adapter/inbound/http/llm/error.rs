@@ -1,0 +1,133 @@
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+
+use super::dto::{AnthropicErrorBody, AnthropicErrorResponse};
+use crate::application::llm::LlmError;
+
+pub(crate) struct MessagesError {
+    status: StatusCode,
+    kind: &'static str,
+    message: &'static str,
+}
+
+impl MessagesError {
+    pub(crate) const fn new(status: StatusCode, kind: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            kind,
+            message,
+        }
+    }
+
+    pub(crate) const fn invalid_body() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "The request body is not a supported Anthropic Messages request.",
+        )
+    }
+
+    pub(crate) const fn body_too_large() -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request_error",
+            "The request body exceeds the gateway size limit.",
+        )
+    }
+
+    pub(crate) const fn unauthenticated() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "A valid gateway API key or OIDC access token is required.",
+        )
+    }
+
+    pub(crate) const fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    pub(crate) const fn message(&self) -> &'static str {
+        self.message
+    }
+}
+
+impl From<LlmError> for MessagesError {
+    fn from(error: LlmError) -> Self {
+        match error {
+            LlmError::Unauthenticated => Self::new(
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "A valid gateway API key or OIDC access token is required.",
+            ),
+            LlmError::Forbidden => Self::new(
+                StatusCode::FORBIDDEN,
+                "permission_error",
+                "The principal is not authorized for this logical model.",
+            ),
+            LlmError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "not_found_error",
+                "The logical model was not found.",
+            ),
+            LlmError::InvalidRequest | LlmError::ApiKeyCreationDisabled | LlmError::Conflict => {
+                Self::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "The Messages request is invalid for the selected logical model.",
+                )
+            }
+            LlmError::QuotaExceeded => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "The cumulative token balance is insufficient.",
+            ),
+            LlmError::RateLimited | LlmError::UpstreamRateLimited => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "The request rate or concurrency limit was exceeded.",
+            ),
+            LlmError::SnapshotUnavailable
+            | LlmError::RouteUnavailable
+            | LlmError::UnsupportedProtocol
+            | LlmError::CredentialUnavailable
+            | LlmError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "overloaded_error",
+                "The model route is temporarily unavailable.",
+            ),
+            LlmError::UpstreamTimeout => Self::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "api_error",
+                "The upstream model request timed out.",
+            ),
+            LlmError::UpstreamUnauthorized
+            | LlmError::UpstreamRejected
+            | LlmError::UpstreamUnavailable
+            | LlmError::InvalidUpstreamResponse => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                "The upstream model request did not complete successfully.",
+            ),
+        }
+    }
+}
+
+impl IntoResponse for MessagesError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(AnthropicErrorResponse {
+                kind: "error",
+                error: AnthropicErrorBody {
+                    kind: self.kind,
+                    message: self.message,
+                },
+            }),
+        )
+            .into_response()
+    }
+}

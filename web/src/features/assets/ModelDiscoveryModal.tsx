@@ -14,30 +14,34 @@ import {
   Typography,
 } from 'antd';
 import { getErrorMessage } from '../../shared/api/errors';
-import type { ProviderModelFormValue } from './providerModelCatalogForm';
-import type { ModelDiscoveryItem, ModelDiscoveryResponse } from './types';
+import type {
+  InputModality,
+  ModelDiscoveryItem,
+  ModelDiscoveryResponse,
+  ReasoningLevel,
+} from './types';
+
+export interface DiscoveryCurrentModel {
+  upstream_model: string;
+  display_name?: string | null;
+  max_context_tokens?: number | null;
+  max_output_tokens?: number | null;
+  input_modalities?: InputModality[];
+  reasoning_levels?: readonly { level: ReasoningLevel }[];
+}
 
 export interface ModelDiscoveryModalProps {
   open: boolean;
   loading: boolean;
   result: ModelDiscoveryResponse | null;
   error: unknown | null;
-  currentModels: ProviderModelFormValue[];
+  currentModels: DiscoveryCurrentModel[];
   onRetry: () => void;
   onCancel: () => void;
   onApply: (selected: Set<string>) => void;
 }
 
-type ModelSummaryValue = Pick<
-  ModelDiscoveryItem,
-  | 'display_name'
-  | 'max_context_tokens'
-  | 'max_output_tokens'
-  | 'input_modalities'
-  | 'reasoning_levels'
->;
-
-function selectedBaseline(currentModels: ProviderModelFormValue[]) {
+function selectedBaseline(currentModels: DiscoveryCurrentModel[]) {
   return new Set(currentModels.map((model) => model.upstream_model));
 }
 
@@ -50,7 +54,13 @@ function uniqueByUpstream<T extends { upstream_model: string }>(items: T[]) {
   });
 }
 
-function modelSummary(model: ModelSummaryValue) {
+function modelSummary(model: DiscoveryCurrentModel) {
+  const hasMetadata =
+    'max_context_tokens' in model ||
+    'max_output_tokens' in model ||
+    'input_modalities' in model ||
+    'reasoning_levels' in model;
+  if (!hasMetadata) return '';
   const context =
     model.max_context_tokens == null
       ? '上下文未知'
@@ -60,13 +70,13 @@ function modelSummary(model: ModelSummaryValue) {
       ? '最大输出未知'
       : `最大输出 ${model.max_output_tokens.toLocaleString('zh-CN')}`;
   const modalities =
-    model.input_modalities.length > 0
+    model.input_modalities && model.input_modalities.length > 0
       ? model.input_modalities
           .map((modality) => (modality === 'text' ? '文本' : '图片'))
           .join(' + ')
       : '输入类型未知';
   const reasoning =
-    model.reasoning_levels.length > 0
+    model.reasoning_levels && model.reasoning_levels.length > 0
       ? `推理 ${model.reasoning_levels.map((item) => item.level).join(' / ')}`
       : null;
   return [context, output, modalities, reasoning].filter(Boolean).join(' · ');
@@ -111,7 +121,7 @@ function ModelChoiceRow({
 }
 
 interface MissingModelChoiceRowProps {
-  model: ProviderModelFormValue;
+  model: DiscoveryCurrentModel;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }
@@ -136,9 +146,13 @@ function MissingModelChoiceRow({
           ) : null}
         </Space>
       </Checkbox>
-      <div>
-        <Typography.Text type="secondary">{modelSummary(model)}</Typography.Text>
-      </div>
+      {modelSummary(model) ? (
+        <div>
+          <Typography.Text type="secondary">
+            {modelSummary(model)}
+          </Typography.Text>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -346,7 +360,7 @@ function OpenedModelDiscoveryModal({
             将移除 {removedCount} 个已有模型
           </Typography.Text>
           <Typography.Text type="secondary">
-            更新目录只修改当前本地表单，保存 Provider 后才会提交变更。
+            更新目录只修改当前本地表单，保存后才会提交变更。
           </Typography.Text>
         </Space>
       ) : (

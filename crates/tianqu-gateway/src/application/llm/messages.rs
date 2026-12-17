@@ -1,0 +1,1095 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use futures_util::StreamExt as _;
+use time::OffsetDateTime;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use uuid::Uuid;
+
+use super::{
+    AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, DataPlanePrincipal,
+    FinishMessage, LlmError, MessageCommand, MessageCredentialResolver, MessageEvent,
+    MessageResult, MessageStore, MessageTarget, MessageTerminalStatus, MessagesTimeouts,
+    ProviderError, ProviderErrorKind,
+};
+use crate::{
+    application::asset::{AssetSnapshotService, SnapshotUseError},
+    domain::{
+        asset::ProviderProtocol,
+        quota::TokenUsage,
+        snapshot::{ModelTarget, RouteSelection},
+    },
+};
+
+const STREAM_QUEUE_EVENTS: usize = 16;
+
+struct FinishTiming {
+    first_byte_at: Option<OffsetDateTime>,
+    started: Instant,
+    ttft_ms: Option<u64>,
+}
+
+pub(crate) enum MessageInvocation {
+    Complete(MessageResult),
+    Stream {
+        logical_model: String,
+        events: mpsc::Receiver<Result<MessageEvent, LlmError>>,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct MessagesService {
+    snapshot: Arc<AssetSnapshotService>,
+    store: Arc<dyn MessageStore>,
+    credentials: Arc<dyn MessageCredentialResolver>,
+    provider: Arc<dyn AnthropicProvider>,
+    route_counter: Arc<AtomicU64>,
+    concurrency: Arc<Semaphore>,
+    timeouts: MessagesTimeouts,
+}
+
+impl MessagesService {
+    pub(crate) fn new(
+        snapshot: Arc<AssetSnapshotService>,
+        store: Arc<dyn MessageStore>,
+        credentials: Arc<dyn MessageCredentialResolver>,
+        provider: Arc<dyn AnthropicProvider>,
+        max_concurrency: usize,
+        timeouts: MessagesTimeouts,
+    ) -> Self {
+        Self {
+            snapshot,
+            store,
+            credentials,
+            provider,
+            route_counter: Arc::new(AtomicU64::new(0)),
+            concurrency: Arc::new(Semaphore::new(max_concurrency.max(1))),
+            timeouts,
+        }
+    }
+
+    pub(crate) async fn invoke(
+        &self,
+        principal: DataPlanePrincipal,
+        request_id: String,
+        command: MessageCommand,
+    ) -> Result<MessageInvocation, LlmError> {
+        let permit = self
+            .concurrency
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| LlmError::RateLimited)?;
+        let snapshot = self.snapshot.current().map_err(map_snapshot_error)?;
+        let model = snapshot
+            .model_target(&command.logical_model)
+            .ok_or(LlmError::NotFound)?;
+        validate_command(&command, model)?;
+        let reserved_tokens = i64::from(command.max_tokens);
+        let call_id = self
+            .store
+            .begin_message(BeginMessage {
+                request_id,
+                user_id: principal.user.id,
+                auth_method: principal.method,
+                api_key_id: principal.api_key_id,
+                model_id: model.id,
+                logical_model: command.logical_model.clone(),
+                reserved_tokens,
+                created_at: OffsetDateTime::now_utc(),
+            })
+            .await?;
+        let started = Instant::now();
+        let prepared = self.prepare(&snapshot, &command, model, call_id).await;
+        let (target, credential) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.finish(
+                    call_id,
+                    MessageTerminalStatus::Failed,
+                    Some(error.as_str()),
+                    TokenUsage::default(),
+                    FinishTiming {
+                        first_byte_at: None,
+                        started,
+                        ttft_ms: None,
+                    },
+                )
+                .await?;
+                return Err(error);
+            }
+        };
+        let response = self
+            .provider
+            .execute(AnthropicRequest {
+                target: &target,
+                logical_model: &command.logical_model,
+                credential: &credential.api_key,
+                messages: &command.messages,
+                system: command.system.as_deref(),
+                max_tokens: command.max_tokens,
+                stream: command.stream,
+            })
+            .await;
+        match response {
+            Ok(AnthropicResponse::Complete(mut result)) if !command.stream => {
+                result.logical_model.clone_from(&command.logical_model);
+                self.finish(
+                    call_id,
+                    MessageTerminalStatus::Succeeded,
+                    None,
+                    result.usage,
+                    FinishTiming {
+                        first_byte_at: None,
+                        started,
+                        ttft_ms: None,
+                    },
+                )
+                .await?;
+                Ok(MessageInvocation::Complete(result))
+            }
+            Ok(AnthropicResponse::Stream(stream)) if command.stream => {
+                let (sender, receiver) = mpsc::channel(STREAM_QUEUE_EVENTS);
+                let this = self.clone();
+                let logical_model = command.logical_model.clone();
+                tokio::spawn(async move {
+                    this.run_stream(call_id, stream, sender, permit, started)
+                        .await;
+                });
+                Ok(MessageInvocation::Stream {
+                    logical_model,
+                    events: receiver,
+                })
+            }
+            Ok(_) => {
+                drop(permit);
+                self.finish(
+                    call_id,
+                    MessageTerminalStatus::Unknown,
+                    Some(LlmError::InvalidUpstreamResponse.as_str()),
+                    TokenUsage::default(),
+                    FinishTiming {
+                        first_byte_at: None,
+                        started,
+                        ttft_ms: None,
+                    },
+                )
+                .await?;
+                Err(LlmError::InvalidUpstreamResponse)
+            }
+            Err(error) => {
+                drop(permit);
+                let mapped = map_provider_error(error);
+                let status = if error.before_send
+                    || matches!(
+                        error.kind,
+                        ProviderErrorKind::Unauthorized
+                            | ProviderErrorKind::RateLimited
+                            | ProviderErrorKind::Rejected
+                    ) {
+                    MessageTerminalStatus::Failed
+                } else {
+                    MessageTerminalStatus::Unknown
+                };
+                self.finish(
+                    call_id,
+                    status,
+                    Some(mapped.as_str()),
+                    TokenUsage::default(),
+                    FinishTiming {
+                        first_byte_at: None,
+                        started,
+                        ttft_ms: None,
+                    },
+                )
+                .await?;
+                Err(mapped)
+            }
+        }
+    }
+
+    async fn prepare(
+        &self,
+        snapshot: &crate::domain::snapshot::AssetSnapshot,
+        command: &MessageCommand,
+        model: ModelTarget,
+        call_id: Uuid,
+    ) -> Result<(RouteSelection, super::ResolvedMessageCredential), LlmError> {
+        let ticket = self.route_counter.fetch_add(1, Ordering::Relaxed);
+        let target = snapshot
+            .select_route(&command.logical_model, ticket)
+            .map_err(|_| LlmError::RouteUnavailable)?;
+        if target.protocol != ProviderProtocol::AnthropicMessages {
+            return Err(LlmError::UnsupportedProtocol);
+        }
+        if command.max_tokens > target.max_output_tokens
+            || command.max_tokens >= target.max_context_tokens
+            || command.max_tokens >= model.max_context_tokens
+        {
+            return Err(LlmError::InvalidRequest);
+        }
+        let credential = self.credentials.resolve_message(&target).await?;
+        self.store
+            .attach_message_target(MessageTarget {
+                call_id,
+                route_id: target.route_id,
+                snapshot_revision: snapshot.revision(),
+                channel_id: target.channel_id,
+                channel_model_id: target.channel_model_id,
+                credential_id: credential.credential_id,
+                upstream_started_at: OffsetDateTime::now_utc(),
+            })
+            .await?;
+        Ok((target, credential))
+    }
+
+    async fn run_stream(
+        self,
+        call_id: Uuid,
+        stream: super::AnthropicStream,
+        sender: mpsc::Sender<Result<MessageEvent, LlmError>>,
+        permit: OwnedSemaphorePermit,
+        started: Instant,
+    ) {
+        let _permit = permit;
+        let mut stream = stream;
+        let mut usage = TokenUsage::default();
+        let mut first_byte_at = None;
+        let mut ttft_ms = None;
+        let mut stopped = false;
+        let mut failure = None;
+        let mut client_disconnected = false;
+        let execution = async {
+            loop {
+                let next = tokio::select! {
+                    () = sender.closed() => {
+                        client_disconnected = true;
+                        failure = Some(LlmError::UpstreamUnavailable);
+                        break;
+                    }
+                    next = tokio::time::timeout(self.timeouts.idle, stream.next()) => {
+                        match next {
+                            Ok(next) => next,
+                            Err(_) => {
+                                failure = Some(LlmError::UpstreamTimeout);
+                                break;
+                            }
+                        }
+                    }
+                };
+                match next {
+                    Some(Ok(item)) => {
+                        if first_byte_at.is_none() {
+                            first_byte_at = Some(OffsetDateTime::now_utc());
+                        }
+                        let event = item.event;
+                        match &event {
+                            MessageEvent::MessageStart { usage: new, .. }
+                            | MessageEvent::MessageDelta { usage: new, .. } => usage.merge(*new),
+                            _ => {}
+                        }
+                        if ttft_ms.is_none()
+                            && matches!(
+                                &event,
+                                MessageEvent::ContentBlockDelta { text, .. } if !text.is_empty()
+                            )
+                        {
+                            ttft_ms = Some(duration_ms(started.elapsed()));
+                        }
+                        if matches!(event, MessageEvent::MessageStop) {
+                            stopped = true;
+                            break;
+                        }
+                        if sender.send(Ok(event)).await.is_err() {
+                            client_disconnected = true;
+                            failure = Some(LlmError::UpstreamUnavailable);
+                            break;
+                        }
+                    }
+                    Some(Err(error)) => {
+                        failure = Some(map_provider_error(error));
+                        break;
+                    }
+                    None => {
+                        failure = Some(LlmError::InvalidUpstreamResponse);
+                        break;
+                    }
+                }
+            }
+        };
+        if tokio::time::timeout(self.timeouts.total, execution)
+            .await
+            .is_err()
+        {
+            failure = Some(LlmError::UpstreamTimeout);
+        }
+        drop(stream);
+
+        let status = if stopped && failure.is_none() {
+            MessageTerminalStatus::Succeeded
+        } else if client_disconnected || first_byte_at.is_some() {
+            MessageTerminalStatus::Incomplete
+        } else {
+            MessageTerminalStatus::Unknown
+        };
+        let error_code = failure.as_ref().map(|error| error.as_str());
+        let finish_result = self
+            .finish(
+                call_id,
+                status,
+                error_code,
+                usage,
+                FinishTiming {
+                    first_byte_at,
+                    started,
+                    ttft_ms,
+                },
+            )
+            .await;
+        if let Err(error) = finish_result {
+            let _ = tokio::time::timeout(self.timeouts.idle, sender.send(Err(error))).await;
+        } else if stopped && failure.is_none() {
+            let _ = tokio::time::timeout(
+                self.timeouts.idle,
+                sender.send(Ok(MessageEvent::MessageStop)),
+            )
+            .await;
+        } else if !client_disconnected {
+            let _ = tokio::time::timeout(
+                self.timeouts.idle,
+                sender.send(Err(failure.unwrap_or(LlmError::InvalidUpstreamResponse))),
+            )
+            .await;
+        }
+    }
+
+    async fn finish(
+        &self,
+        call_id: Uuid,
+        status: MessageTerminalStatus,
+        error_code: Option<&'static str>,
+        usage: TokenUsage,
+        timing: FinishTiming,
+    ) -> Result<(), LlmError> {
+        let ended_at = OffsetDateTime::now_utc();
+        let elapsed = timing.started.elapsed();
+        self.store
+            .finish_message(FinishMessage {
+                call_id,
+                status,
+                error_code,
+                usage,
+                first_byte_at: timing.first_byte_at,
+                ended_at,
+                ttft_ms: timing.ttft_ms,
+                duration_ms: Some(duration_ms(elapsed)),
+            })
+            .await
+    }
+}
+
+fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), LlmError> {
+    if command.logical_model.is_empty()
+        || command.messages.is_empty()
+        || command.max_tokens == 0
+        || command.max_tokens >= model.max_context_tokens
+        || command.request_bytes > model.max_request_bytes as usize
+        || command
+            .messages
+            .iter()
+            .any(|message| message.text.is_empty())
+        || command.system.as_ref().is_some_and(String::is_empty)
+    {
+        return Err(LlmError::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn map_snapshot_error(error: SnapshotUseError) -> LlmError {
+    match error {
+        SnapshotUseError::Unavailable | SnapshotUseError::Stale => LlmError::SnapshotUnavailable,
+        SnapshotUseError::NoRoute => LlmError::RouteUnavailable,
+    }
+}
+
+fn map_provider_error(error: ProviderError) -> LlmError {
+    match error.kind {
+        ProviderErrorKind::Unauthorized => LlmError::UpstreamUnauthorized,
+        ProviderErrorKind::RateLimited => LlmError::UpstreamRateLimited,
+        ProviderErrorKind::Rejected => LlmError::UpstreamRejected,
+        ProviderErrorKind::Timeout => LlmError::UpstreamTimeout,
+        ProviderErrorKind::Unavailable => LlmError::UpstreamUnavailable,
+        ProviderErrorKind::InvalidResponse => LlmError::InvalidUpstreamResponse,
+    }
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeSet,
+        future::pending,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize},
+        },
+    };
+
+    use async_trait::async_trait;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::{
+        application::{
+            asset::{
+                AssetApplicationError, AssetSnapshotStore, ChannelApiKey, ChannelTargetError,
+                ChannelTargetValidator,
+            },
+            llm::{
+                AnthropicStream, AnthropicStreamItem, DataPlaneAuthMethod, MessageRole,
+                ResolvedMessageCredential, TextMessage,
+            },
+        },
+        domain::{
+            asset::{
+                AssetDefinition, AssetKind, ChannelDefinition, ChannelModelDefinition,
+                InputModality, ModelCapability, ModelDefinition, ProviderBaseUrl,
+                ProviderDefinition, ProviderModelDefinition, ProviderProtocol, RouteCandidate,
+                RouteDefinition,
+            },
+            identity::{User, UserStatus},
+            snapshot::{SnapshotAsset, SnapshotData},
+        },
+    };
+
+    struct FakeSnapshotStore(SnapshotData);
+
+    #[async_trait]
+    impl AssetSnapshotStore for FakeSnapshotStore {
+        async fn load_snapshot(&self) -> Result<SnapshotData, AssetApplicationError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct AllowTargets;
+
+    #[async_trait]
+    impl ChannelTargetValidator for AllowTargets {
+        async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
+            Ok(())
+        }
+    }
+
+    struct FakeMessageStore {
+        call_id: Uuid,
+        begin_error: Option<LlmError>,
+        begins: Mutex<Vec<BeginMessage>>,
+        targets: Mutex<Vec<MessageTarget>>,
+        finishes: Mutex<Vec<FinishMessage>>,
+        finished: AtomicBool,
+        finish_notification: Notify,
+    }
+
+    impl FakeMessageStore {
+        fn new(begin_error: Option<LlmError>) -> Self {
+            Self {
+                call_id: Uuid::new_v4(),
+                begin_error,
+                begins: Mutex::new(Vec::new()),
+                targets: Mutex::new(Vec::new()),
+                finishes: Mutex::new(Vec::new()),
+                finished: AtomicBool::new(false),
+                finish_notification: Notify::new(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MessageStore for FakeMessageStore {
+        async fn begin_message(&self, begin: BeginMessage) -> Result<Uuid, LlmError> {
+            self.begins.lock().expect("begins").push(begin);
+            if let Some(error) = self.begin_error {
+                return Err(error);
+            }
+            Ok(self.call_id)
+        }
+
+        async fn attach_message_target(&self, target: MessageTarget) -> Result<(), LlmError> {
+            self.targets.lock().expect("targets").push(target);
+            Ok(())
+        }
+
+        async fn finish_message(&self, finish: FinishMessage) -> Result<(), LlmError> {
+            self.finishes.lock().expect("finishes").push(finish);
+            self.finished.store(true, Ordering::Release);
+            self.finish_notification.notify_one();
+            Ok(())
+        }
+    }
+
+    struct FakeCredentials {
+        calls: AtomicUsize,
+        error: Option<LlmError>,
+    }
+
+    #[async_trait]
+    impl MessageCredentialResolver for FakeCredentials {
+        async fn resolve_message(
+            &self,
+            _: &RouteSelection,
+        ) -> Result<ResolvedMessageCredential, LlmError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = self.error {
+                return Err(error);
+            }
+            Ok(ResolvedMessageCredential {
+                credential_id: Uuid::new_v4(),
+                api_key: ChannelApiKey::new("test-key".to_owned()),
+            })
+        }
+    }
+
+    enum ProviderReply {
+        Complete(MessageResult),
+        Stream(AnthropicStream),
+        Error(ProviderError),
+    }
+
+    struct FakeProvider {
+        reply: Mutex<Option<ProviderReply>>,
+        calls: AtomicUsize,
+        models: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeProvider {
+        fn new(reply: ProviderReply) -> Self {
+            Self {
+                reply: Mutex::new(Some(reply)),
+                calls: AtomicUsize::new(0),
+                models: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl AnthropicProvider for FakeProvider {
+        async fn execute(
+            &self,
+            request: AnthropicRequest<'_>,
+        ) -> Result<AnthropicResponse, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(request.credential.as_str(), "test-key");
+            self.models.lock().expect("models").push((
+                request.target.upstream_model.clone(),
+                request.logical_model.to_owned(),
+            ));
+            match self
+                .reply
+                .lock()
+                .expect("provider reply")
+                .take()
+                .expect("exactly one provider call")
+            {
+                ProviderReply::Complete(result) => Ok(AnthropicResponse::Complete(result)),
+                ProviderReply::Stream(stream) => Ok(AnthropicResponse::Stream(stream)),
+                ProviderReply::Error(error) => Err(error),
+            }
+        }
+    }
+
+    struct Fixture {
+        service: MessagesService,
+        store: Arc<FakeMessageStore>,
+        credentials: Arc<FakeCredentials>,
+        provider: Arc<FakeProvider>,
+    }
+
+    impl Fixture {
+        async fn invoke(&self, stream: bool) -> Result<MessageInvocation, LlmError> {
+            self.service
+                .invoke(principal(), "request-test".to_owned(), command(stream))
+                .await
+        }
+    }
+
+    async fn fixture(
+        data: SnapshotData,
+        begin_error: Option<LlmError>,
+        credential_error: Option<LlmError>,
+        reply: ProviderReply,
+    ) -> Fixture {
+        let snapshot = Arc::new(AssetSnapshotService::new(
+            Arc::new(FakeSnapshotStore(data)),
+            Arc::new(AllowTargets),
+            Duration::from_secs(60),
+        ));
+        snapshot.refresh().await.expect("valid test snapshot");
+        let store = Arc::new(FakeMessageStore::new(begin_error));
+        let credentials = Arc::new(FakeCredentials {
+            calls: AtomicUsize::new(0),
+            error: credential_error,
+        });
+        let provider = Arc::new(FakeProvider::new(reply));
+        let service = MessagesService::new(
+            snapshot,
+            store.clone(),
+            credentials.clone(),
+            provider.clone(),
+            4,
+            MessagesTimeouts {
+                idle: Duration::from_secs(5),
+                total: Duration::from_secs(5),
+            },
+        );
+        Fixture {
+            service,
+            store,
+            credentials,
+            provider,
+        }
+    }
+
+    async fn routed_fixture(reply: ProviderReply) -> Fixture {
+        fixture(snapshot_data(true), None, None, reply).await
+    }
+
+    fn snapshot_data(with_route: bool) -> SnapshotData {
+        let model_id = Uuid::new_v4();
+        let provider_id = Uuid::new_v4();
+        let provider_model_id = Uuid::new_v4();
+        let channel_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
+        let mut assets = vec![
+            asset(
+                model_id,
+                AssetKind::Model,
+                "chat-default",
+                AssetDefinition::Model(ModelDefinition {
+                    capabilities: BTreeSet::from([ModelCapability::TextChat]),
+                    max_context_tokens: 32_000,
+                    max_request_bytes: 4096,
+                }),
+            ),
+            asset(
+                provider_id,
+                AssetKind::Provider,
+                "provider",
+                AssetDefinition::Provider(ProviderDefinition {
+                    display_name: None,
+                    protocol: ProviderProtocol::AnthropicMessages,
+                    base_url: ProviderBaseUrl::parse("https://provider.example.com")
+                        .expect("valid test URL"),
+                    models: vec![ProviderModelDefinition {
+                        provider_model_id,
+                        upstream_model: "upstream-chat".to_owned(),
+                        display_name: None,
+                        max_context_tokens: 32_000,
+                        max_output_tokens: 8_000,
+                        input_modalities: BTreeSet::from([InputModality::Text]),
+                        reasoning: None,
+                        position: 0,
+                    }],
+                }),
+            ),
+            asset(
+                channel_id,
+                AssetKind::Channel,
+                "channel",
+                AssetDefinition::Channel(ChannelDefinition {
+                    provider_id,
+                    account_label: None,
+                    plan_label: None,
+                    models: vec![ChannelModelDefinition {
+                        channel_model_id,
+                        provider_model_id,
+                        upstream_model: "upstream-chat".to_owned(),
+                        disabled: false,
+                        position: 0,
+                    }],
+                }),
+            ),
+        ];
+        if with_route {
+            assets.push(asset(
+                Uuid::new_v4(),
+                AssetKind::Route,
+                "route",
+                AssetDefinition::Route(RouteDefinition {
+                    model_id,
+                    candidates: vec![RouteCandidate {
+                        channel_id,
+                        channel_model_id: Some(channel_model_id),
+                        weight: 1,
+                    }],
+                }),
+            ));
+        }
+        SnapshotData {
+            revision: 7,
+            assets,
+        }
+    }
+
+    fn asset(id: Uuid, kind: AssetKind, name: &str, definition: AssetDefinition) -> SnapshotAsset {
+        SnapshotAsset {
+            id,
+            tenant: "default".to_owned(),
+            kind,
+            name: name.to_owned(),
+            disabled: false,
+            definition,
+        }
+    }
+
+    fn principal() -> DataPlanePrincipal {
+        DataPlanePrincipal {
+            user: User {
+                id: Uuid::new_v4(),
+                issuer: "https://identity.example.com".to_owned(),
+                subject: "subject".to_owned(),
+                email: None,
+                display_name: "Test User".to_owned(),
+                source: "oidc".to_owned(),
+                tenant: "default".to_owned(),
+                status: UserStatus::Active,
+                roles: BTreeSet::new(),
+                groups: Vec::new(),
+                last_login_at: None,
+                session_count: 0,
+            },
+            method: DataPlaneAuthMethod::Oidc,
+            api_key_id: None,
+        }
+    }
+
+    fn command(stream: bool) -> MessageCommand {
+        MessageCommand {
+            logical_model: "chat-default".to_owned(),
+            messages: vec![TextMessage {
+                role: MessageRole::User,
+                text: "hello".to_owned(),
+            }],
+            system: None,
+            max_tokens: 32,
+            stream,
+            request_bytes: 64,
+        }
+    }
+
+    fn complete_reply() -> ProviderReply {
+        ProviderReply::Complete(MessageResult {
+            id: "message-1".to_owned(),
+            logical_model: "upstream-chat".to_owned(),
+            text: "done".to_owned(),
+            stop_reason: Some("end_turn".to_owned()),
+            stop_sequence: None,
+            usage: TokenUsage {
+                input: Some(10),
+                output: Some(4),
+                cache_creation_input: Some(2),
+                cache_read_input: Some(1),
+            },
+        })
+    }
+
+    fn stream_reply(events: Vec<MessageEvent>) -> ProviderReply {
+        let items = events
+            .into_iter()
+            .map(|event| Ok(AnthropicStreamItem { event }))
+            .collect::<Vec<Result<_, ProviderError>>>();
+        ProviderReply::Stream(Box::pin(futures_util::stream::iter(items)))
+    }
+
+    fn message_start(usage: TokenUsage) -> MessageEvent {
+        MessageEvent::MessageStart {
+            id: "message-1".to_owned(),
+            usage,
+        }
+    }
+
+    async fn wait_for(notification: &Notify) {
+        tokio::time::timeout(Duration::from_secs(1), notification.notified())
+            .await
+            .expect("notification before timeout");
+    }
+
+    #[tokio::test]
+    async fn authorization_and_quota_begin_failures_do_not_resolve_or_call_or_finish() {
+        for error in [LlmError::Forbidden, LlmError::QuotaExceeded] {
+            let fixture = fixture(snapshot_data(true), Some(error), None, complete_reply()).await;
+            assert_eq!(fixture.invoke(false).await.err(), Some(error));
+            assert_eq!(fixture.credentials.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+            assert!(fixture.store.finishes.lock().expect("finishes").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_success_uses_the_upstream_target_and_persists_logical_model_usage() {
+        let fixture = routed_fixture(complete_reply()).await;
+        let MessageInvocation::Complete(result) =
+            fixture.invoke(false).await.expect("complete invocation")
+        else {
+            panic!("expected non-streaming result");
+        };
+        assert_eq!(result.logical_model, "chat-default");
+        assert_eq!(result.text, "done");
+        assert_eq!(
+            fixture.provider.models.lock().expect("models").as_slice(),
+            &[("upstream-chat".to_owned(), "chat-default".to_owned())]
+        );
+        let begins = fixture.store.begins.lock().expect("begins");
+        assert_eq!(begins.len(), 1);
+        assert_eq!(begins[0].reserved_tokens, 32);
+        drop(begins);
+        assert_eq!(fixture.store.targets.lock().expect("targets").len(), 1);
+        let finishes = fixture.store.finishes.lock().expect("finishes");
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, MessageTerminalStatus::Succeeded);
+        assert_eq!(finishes[0].error_code, None);
+        assert_eq!(finishes[0].usage, result.usage);
+    }
+
+    #[tokio::test]
+    async fn prepare_failures_finish_failed_and_after_send_timeout_is_unknown_without_retry() {
+        for (with_route, credential_error, expected, credential_calls) in [
+            (false, None, LlmError::RouteUnavailable, 0),
+            (
+                true,
+                Some(LlmError::CredentialUnavailable),
+                LlmError::CredentialUnavailable,
+                1,
+            ),
+        ] {
+            let fixture = fixture(
+                snapshot_data(with_route),
+                None,
+                credential_error,
+                complete_reply(),
+            )
+            .await;
+            assert_eq!(fixture.invoke(false).await.err(), Some(expected));
+            assert_eq!(
+                fixture.credentials.calls.load(Ordering::SeqCst),
+                credential_calls
+            );
+            assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+            let finishes = fixture.store.finishes.lock().expect("finishes");
+            assert_eq!(finishes.len(), 1);
+            assert_eq!(finishes[0].status, MessageTerminalStatus::Failed);
+            assert_eq!(finishes[0].error_code, Some(expected.as_str()));
+            assert_eq!(finishes[0].usage, TokenUsage::default());
+        }
+
+        let fixture = routed_fixture(ProviderReply::Error(ProviderError::after_send(
+            ProviderErrorKind::Timeout,
+        )))
+        .await;
+        assert_eq!(
+            fixture.invoke(false).await.err(),
+            Some(LlmError::UpstreamTimeout)
+        );
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        let finishes = fixture.store.finishes.lock().expect("finishes");
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, MessageTerminalStatus::Unknown);
+        assert_eq!(finishes[0].error_code, Some("upstream_timeout"));
+    }
+
+    #[tokio::test]
+    async fn stream_forwards_bounded_events_merges_usage_and_stops_after_successful_finish() {
+        let initial = TokenUsage {
+            input: Some(10),
+            output: None,
+            cache_creation_input: Some(2),
+            cache_read_input: None,
+        };
+        let delta = TokenUsage {
+            input: Some(11),
+            output: Some(7),
+            cache_creation_input: None,
+            cache_read_input: Some(3),
+        };
+        let fixture = routed_fixture(stream_reply(vec![
+            message_start(initial),
+            MessageEvent::ContentBlockStart { index: 0 },
+            MessageEvent::ContentBlockDelta {
+                index: 0,
+                text: "hello".to_owned(),
+            },
+            MessageEvent::MessageDelta {
+                stop_reason: Some("end_turn".to_owned()),
+                stop_sequence: None,
+                usage: delta,
+            },
+            MessageEvent::MessageStop,
+        ]))
+        .await;
+        let MessageInvocation::Stream {
+            logical_model,
+            mut events,
+        } = fixture.invoke(true).await.expect("stream invocation")
+        else {
+            panic!("expected streaming result");
+        };
+        assert_eq!(logical_model, "chat-default");
+        assert_eq!(events.max_capacity(), STREAM_QUEUE_EVENTS);
+
+        let mut forwarded = Vec::new();
+        let mut stop_after_finish = false;
+        while let Some(item) = events.recv().await {
+            if matches!(item, Ok(MessageEvent::MessageStop)) {
+                stop_after_finish = fixture.store.finished.load(Ordering::Acquire);
+            }
+            forwarded.push(item);
+        }
+        assert!(stop_after_finish);
+        assert_eq!(forwarded.len(), 5);
+        assert!(matches!(
+            &forwarded[0],
+            Ok(MessageEvent::MessageStart { usage, .. }) if *usage == initial
+        ));
+        assert!(matches!(
+            &forwarded[1],
+            Ok(MessageEvent::ContentBlockStart { index: 0 })
+        ));
+        assert!(matches!(
+            &forwarded[2],
+            Ok(MessageEvent::ContentBlockDelta { text, .. }) if text == "hello"
+        ));
+        assert!(matches!(
+            &forwarded[3],
+            Ok(MessageEvent::MessageDelta { usage, .. }) if *usage == delta
+        ));
+        assert!(matches!(&forwarded[4], Ok(MessageEvent::MessageStop)));
+
+        let finishes = fixture.store.finishes.lock().expect("finishes");
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, MessageTerminalStatus::Succeeded);
+        assert_eq!(
+            finishes[0].usage,
+            TokenUsage {
+                input: Some(11),
+                output: Some(7),
+                cache_creation_input: Some(2),
+                cache_read_input: Some(3),
+            }
+        );
+        assert!(finishes[0].first_byte_at.is_some());
+        assert!(finishes[0].ttft_ms.is_some());
+    }
+
+    struct NotifyOnDrop(Arc<Notify>);
+
+    impl Drop for NotifyOnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_receiver_cancels_pending_upstream_and_finishes_incomplete_with_usage() {
+        let entered = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        let usage = TokenUsage {
+            input: Some(10),
+            output: Some(2),
+            cache_creation_input: None,
+            cache_read_input: Some(1),
+        };
+        let stream = {
+            let entered = entered.clone();
+            let dropped = dropped.clone();
+            async_stream::stream! {
+                let _on_drop = NotifyOnDrop(dropped);
+                yield Ok(AnthropicStreamItem {
+                    event: message_start(usage),
+                });
+                entered.notify_one();
+                pending::<()>().await;
+            }
+        };
+        let fixture = routed_fixture(ProviderReply::Stream(Box::pin(stream))).await;
+        let MessageInvocation::Stream { mut events, .. } =
+            fixture.invoke(true).await.expect("stream invocation")
+        else {
+            panic!("expected streaming result");
+        };
+        assert!(matches!(
+            events.recv().await,
+            Some(Ok(MessageEvent::MessageStart { .. }))
+        ));
+        wait_for(&entered).await;
+        drop(events);
+        wait_for(&dropped).await;
+        wait_for(&fixture.store.finish_notification).await;
+
+        let finishes = fixture.store.finishes.lock().expect("finishes");
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, MessageTerminalStatus::Incomplete);
+        assert_eq!(finishes[0].error_code, Some("upstream_unavailable"));
+        assert_eq!(finishes[0].usage, usage);
+        assert!(finishes[0].first_byte_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn upstream_eof_without_message_stop_finishes_by_progress_and_returns_controlled_error() {
+        for (has_output, expected_status) in [
+            (false, MessageTerminalStatus::Unknown),
+            (true, MessageTerminalStatus::Incomplete),
+        ] {
+            let usage = TokenUsage {
+                input: Some(9),
+                output: None,
+                cache_creation_input: None,
+                cache_read_input: None,
+            };
+            let upstream = if has_output {
+                vec![message_start(usage)]
+            } else {
+                Vec::new()
+            };
+            let fixture = routed_fixture(stream_reply(upstream)).await;
+            let MessageInvocation::Stream { mut events, .. } =
+                fixture.invoke(true).await.expect("stream invocation")
+            else {
+                panic!("expected streaming result");
+            };
+            let mut received = Vec::new();
+            while let Some(item) = events.recv().await {
+                received.push(item);
+            }
+            assert_eq!(received.len(), if has_output { 2 } else { 1 });
+            if has_output {
+                assert!(matches!(
+                    &received[0],
+                    Ok(MessageEvent::MessageStart { .. })
+                ));
+            }
+            assert!(matches!(
+                received.last(),
+                Some(Err(LlmError::InvalidUpstreamResponse))
+            ));
+            let finishes = fixture.store.finishes.lock().expect("finishes");
+            assert_eq!(finishes.len(), 1);
+            assert_eq!(finishes[0].status, expected_status);
+            assert_eq!(finishes[0].error_code, Some("invalid_upstream_response"));
+            assert_eq!(
+                finishes[0].usage,
+                if has_output {
+                    usage
+                } else {
+                    TokenUsage::default()
+                }
+            );
+            assert_eq!(finishes[0].first_byte_at.is_some(), has_output);
+        }
+    }
+}

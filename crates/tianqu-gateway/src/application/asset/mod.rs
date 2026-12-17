@@ -7,26 +7,28 @@ mod service;
 mod snapshot;
 
 pub(crate) use credential::{
-    CredentialCipherError, EncryptedProviderCredential, ProviderCredentialCipher,
-    ProviderCredentialStatus, StoredProviderCredential, provider_origin, validate_provider_api_key,
+    CHANNEL_LABEL_AAD_VERSION, ChannelCredentialCipher, ChannelCredentialStatus,
+    CredentialCipherError, EncryptedChannelCredential, StoredChannelCredential, channel_origin,
+    validate_channel_api_key, validate_credential_label,
 };
 pub(crate) use discovery::{
-    CredentialResolver, DiscoverProviderModels, DiscoveredModel, DiscoveredModels,
-    DiscoveredReasoningLevel, DiscoveryAudit, DiscoveryAuditStore, DiscoveryError, ProviderApiKey,
-    ProviderConnection, ProviderDiscoveryResult, ProviderModelDiscovery,
+    ChannelApiKey, ChannelConnection, ChannelDiscoveryResult, ChannelModelDiscovery,
+    CredentialResolver, DiscoverChannelModels, DiscoveredModel, DiscoveredModels,
+    DiscoveredReasoningLevel, DiscoveryAudit, DiscoveryAuditStore, DiscoveryError,
 };
 pub(crate) use error::AssetApplicationError;
 pub(crate) use model::{
     AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter, AssetSummary, AuditContext,
+    ChannelCredentialMutation,
 };
 pub(crate) use port::{
-    AssetChangeNotifier, AssetSnapshotStore, AssetStore, AssetWriteTransaction, NotificationError,
-    ProviderTargetError, ProviderTargetValidator,
+    AssetChangeNotifier, AssetSnapshotStore, AssetStore, AssetWriteTransaction, ChannelTargetError,
+    ChannelTargetValidator, NotificationError,
 };
 pub(crate) use service::AssetService;
 pub(crate) use snapshot::{
     AssetSnapshotService, LocalAssetChangeNotifier, SnapshotFailure, SnapshotHealth,
-    SnapshotStatusView, run_snapshot_worker,
+    SnapshotStatusView, SnapshotUseError, run_snapshot_worker,
 };
 
 fn validate_page(page: u64, page_size: u64) -> Result<(), AssetApplicationError> {

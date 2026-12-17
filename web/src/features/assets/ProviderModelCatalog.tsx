@@ -95,18 +95,12 @@ interface ProviderModelCatalogProps {
   models: ProviderModelFormValue[];
   errors: ProviderModelFormErrors;
   onChange: (models: ProviderModelFormValue[]) => void;
-  onDiscover?: () => void;
-  discoveryDisabledReason?: string;
-  discoveryPending?: boolean;
 }
 
 export function ProviderModelCatalog({
   models,
   errors,
   onChange,
-  onDiscover,
-  discoveryDisabledReason,
-  discoveryPending = false,
 }: ProviderModelCatalogProps) {
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
     () => new Set(models.map((model) => model.key)),
@@ -209,33 +203,17 @@ export function ProviderModelCatalog({
             已选 {models.length} 个
           </Typography.Text>
         </div>
-        <Space wrap>
-          <Button
-            aria-label="添加模型"
-            icon={<PlusOutlined />}
-            disabled={models.length >= MAX_PROVIDER_MODELS}
-            onClick={addModel}
-          >
-            添加模型
-          </Button>
-          <Tooltip
-            title={
-              discoveryDisabledReason ??
-              '从当前已连接 Provider 发现模型；选择后只更新本地目录。'
-            }
-          >
-            <Button
-              loading={discoveryPending}
-              disabled={!onDiscover || Boolean(discoveryDisabledReason) || discoveryPending}
-              onClick={onDiscover}
-            >
-              获取可用模型
-            </Button>
-          </Tooltip>
-        </Space>
+        <Button
+          aria-label="添加模型"
+          icon={<PlusOutlined />}
+          disabled={models.length >= MAX_PROVIDER_MODELS}
+          onClick={addModel}
+        >
+          添加模型
+        </Button>
       </Flex>
       <Typography.Text type="secondary">
-        未加入目录的上游模型不会被路由使用。模型目录随 Provider 定义一起保存。
+        未加入目录的上游模型不会被渠道模型绑定或路由使用。模型目录随 Provider 定义一起保存。
       </Typography.Text>
 
       {models.length === 0 ? (
@@ -243,7 +221,7 @@ export function ProviderModelCatalog({
           type="info"
           showIcon
           title="尚未选择上游模型"
-          description="可手动添加模型，或在连接保存并生效后获取可用模型。"
+          description="可手动添加模型；协议和固定 Base URL 由 Provider 统一配置，API Key 由 Channel 凭证单独管理。"
         />
       ) : (
         <Space orientation="vertical" size="middle" className="full-width">

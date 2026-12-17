@@ -13,15 +13,16 @@ use super::{
 use crate::{
     application::asset::{
         AssetApplicationError, AssetListQuery, AssetPage, AssetSnapshotStore, AssetStatusFilter,
-        AssetStore, AssetSummary, AssetWriteTransaction, AuditContext, EncryptedProviderCredential,
-        StoredProviderCredential,
+        AssetStore, AssetSummary, AssetWriteTransaction, AuditContext, CHANNEL_LABEL_AAD_VERSION,
+        EncryptedChannelCredential, StoredChannelCredential,
     },
     domain::{
         asset::{
-            Asset, AssetDefinition, AssetError, AssetKind, DisablePlan, InputModality,
-            ModelCapability, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
-            ProviderModelDefinition, ProviderReasoning, ReasoningLevel, ReasoningLevelKey,
-            RouteCandidate, RouteDefinition, UpdatePlan, validate_asset_name,
+            Asset, AssetDefinition, AssetError, AssetKind, ChannelDefinition,
+            ChannelModelDefinition, DisablePlan, InputModality, ModelCapability, ModelDefinition,
+            ProviderBaseUrl, ProviderDefinition, ProviderModelDefinition, ProviderReasoning,
+            ReasoningLevel, ReasoningLevelKey, RouteCandidate, RouteDefinition, UpdatePlan,
+            validate_asset_name,
         },
         snapshot::{SnapshotAsset, SnapshotData},
     },
@@ -33,6 +34,7 @@ const ASSET_LIST_FROM: &str = r#"
 FROM assets a
 JOIN tenants t ON t.id = a.tenant_id
 LEFT JOIN provider_assets provider ON provider.asset_id = a.id
+LEFT JOIN channel_assets channel ON channel.asset_id = a.id
 "#;
 
 #[derive(FromRow)]
@@ -72,10 +74,33 @@ struct ProviderDefinitionRow {
 }
 
 #[derive(FromRow)]
-struct ProviderCredentialRow {
+struct ChannelDefinitionRow {
+    provider_asset_id: Uuid,
+    account_label: Option<String>,
+    plan_label: Option<String>,
+}
+
+#[derive(FromRow)]
+struct ChannelModelRow {
+    channel_model_id: Uuid,
+    provider_asset_id: Uuid,
+    provider_model_id: Uuid,
+    upstream_model: String,
+    disabled: bool,
+    position: i32,
+}
+
+#[derive(FromRow)]
+struct ChannelCredentialRow {
+    id: Uuid,
+    channel_asset_id: Uuid,
+    label: String,
     origin: String,
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
+    aad_version: i16,
+    disabled_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
 }
 
@@ -106,8 +131,8 @@ struct RouteDefinitionRow {
 
 #[derive(FromRow)]
 struct RouteCandidateRow {
-    provider_asset_id: Uuid,
-    provider_model_id: Option<Uuid>,
+    channel_asset_id: Uuid,
+    channel_model_id: Option<Uuid>,
     position: i32,
     weight: i32,
 }
@@ -235,7 +260,6 @@ async fn load_definition(
                 .ok_or(AssetApplicationError::StoreUnavailable)?;
             let base_url = ProviderBaseUrl::parse(&row.base_url)
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-
             let model_rows = sqlx::query_as::<_, ProviderModelRow>(
                 "SELECT catalog.provider_model_id, model.upstream_model,
                         catalog.display_name, catalog.max_context_tokens,
@@ -333,9 +357,54 @@ async fn load_definition(
             }
 
             Ok(AssetDefinition::Provider(ProviderDefinition {
+                display_name: row.display_name,
                 protocol,
                 base_url,
-                display_name: row.display_name,
+                models,
+            }))
+        }
+        AssetKind::Channel => {
+            let row = sqlx::query_as::<_, ChannelDefinitionRow>(
+                "SELECT provider_asset_id, account_label, plan_label
+                 FROM channel_assets
+                 WHERE asset_id = $1",
+            )
+            .bind(asset_id)
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+            let provider_asset_id = row.provider_asset_id;
+            let rows = sqlx::query_as::<_, ChannelModelRow>(
+                "SELECT channel_model_id, provider_asset_id, provider_model_id,
+                        upstream_model, disabled, position
+                 FROM channel_models
+                 WHERE channel_asset_id = $1
+                 ORDER BY position",
+            )
+            .bind(asset_id)
+            .fetch_all(&mut **transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+            let mut models = Vec::with_capacity(rows.len());
+            for (index, row) in rows.into_iter().enumerate() {
+                let position = usize::try_from(row.position)
+                    .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+                if position != index || row.provider_asset_id != provider_asset_id {
+                    return unavailable();
+                }
+                models.push(ChannelModelDefinition {
+                    channel_model_id: row.channel_model_id,
+                    provider_model_id: row.provider_model_id,
+                    upstream_model: row.upstream_model,
+                    disabled: row.disabled,
+                    position: u32::try_from(index)
+                        .map_err(|_| AssetApplicationError::StoreUnavailable)?,
+                });
+            }
+            Ok(AssetDefinition::Channel(ChannelDefinition {
+                provider_id: provider_asset_id,
+                account_label: row.account_label,
+                plan_label: row.plan_label,
                 models,
             }))
         }
@@ -350,7 +419,7 @@ async fn load_definition(
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
             let rows = sqlx::query_as::<_, RouteCandidateRow>(
-                "SELECT provider_asset_id, provider_model_id, position, weight
+                "SELECT channel_asset_id, channel_model_id, position, weight
                  FROM route_candidates
                  WHERE asset_id = $1
                  ORDER BY position",
@@ -367,8 +436,8 @@ async fn load_definition(
                     return unavailable();
                 }
                 candidates.push(RouteCandidate {
-                    provider_id: row.provider_asset_id,
-                    provider_model_id: row.provider_model_id,
+                    channel_id: row.channel_asset_id,
+                    channel_model_id: row.channel_model_id,
                     weight: u32::try_from(row.weight)
                         .map_err(|_| AssetApplicationError::StoreUnavailable)?,
                 });
@@ -472,6 +541,30 @@ async fn insert_definition(
             )?;
             insert_provider_catalog(transaction, asset_id, provider).await?;
         }
+        AssetDefinition::Channel(channel) => {
+            require_one_row(
+                sqlx::query(
+                    "INSERT INTO channel_assets (
+                        asset_id, provider_asset_id, account_label, plan_label
+                     ) VALUES ($1, $2, $3, $4)",
+                )
+                .bind(asset_id)
+                .bind(channel.provider_id)
+                .bind(&channel.account_label)
+                .bind(&channel.plan_label)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| {
+                    if is_foreign_key_violation(&error) {
+                        AssetApplicationError::Conflict
+                    } else {
+                        AssetApplicationError::StoreUnavailable
+                    }
+                })?
+                .rows_affected(),
+            )?;
+            insert_channel_models(transaction, asset_id, channel).await?;
+        }
         AssetDefinition::Route(route) => {
             require_one_row(
                 sqlx::query(
@@ -489,6 +582,58 @@ async fn insert_definition(
         }
     }
     Ok(())
+}
+
+async fn insert_channel_models(
+    transaction: &mut PgTransaction,
+    asset_id: Uuid,
+    channel: &ChannelDefinition,
+) -> AssetResult<()> {
+    for (index, model) in channel.models.iter().enumerate() {
+        let position = i32::try_from(index).map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        upsert_channel_model(transaction, asset_id, channel.provider_id, model, position).await?;
+    }
+    Ok(())
+}
+
+async fn upsert_channel_model(
+    transaction: &mut PgTransaction,
+    asset_id: Uuid,
+    provider_id: Uuid,
+    model: &ChannelModelDefinition,
+    position: i32,
+) -> AssetResult<()> {
+    let rows_affected = sqlx::query(
+        "INSERT INTO channel_models (
+            channel_model_id, channel_asset_id, provider_asset_id,
+            provider_model_id, upstream_model, disabled, position
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (channel_model_id) DO UPDATE
+         SET provider_asset_id = EXCLUDED.provider_asset_id,
+             provider_model_id = EXCLUDED.provider_model_id,
+             upstream_model = EXCLUDED.upstream_model,
+             disabled = EXCLUDED.disabled,
+             position = EXCLUDED.position
+         WHERE channel_models.channel_asset_id = EXCLUDED.channel_asset_id",
+    )
+    .bind(model.channel_model_id)
+    .bind(asset_id)
+    .bind(provider_id)
+    .bind(model.provider_model_id)
+    .bind(&model.upstream_model)
+    .bind(model.disabled)
+    .bind(position)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| {
+        if is_unique_violation(&error) || is_foreign_key_violation(&error) {
+            AssetApplicationError::Conflict
+        } else {
+            AssetApplicationError::StoreUnavailable
+        }
+    })?
+    .rows_affected();
+    require_one_row(rows_affected)
 }
 
 async fn ensure_provider_model(
@@ -617,12 +762,12 @@ async fn insert_route_candidates(
         require_one_row(
             sqlx::query(
                 "INSERT INTO route_candidates (
-                    asset_id, provider_asset_id, provider_model_id, position, weight
+                    asset_id, channel_asset_id, channel_model_id, position, weight
                  ) VALUES ($1, $2, $3, $4, $5)",
             )
             .bind(asset_id)
-            .bind(candidate.provider_id)
-            .bind(candidate.provider_model_id)
+            .bind(candidate.channel_id)
+            .bind(candidate.channel_model_id)
             .bind(position)
             .bind(weight)
             .execute(&mut **transaction)
@@ -686,6 +831,80 @@ async fn update_definition(
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?;
             insert_provider_catalog(transaction, asset_id, provider).await?;
         }
+        AssetDefinition::Channel(channel) => {
+            require_one_row(
+                sqlx::query(
+                    "UPDATE channel_assets
+                     SET provider_asset_id = $2, account_label = $3, plan_label = $4
+                     WHERE asset_id = $1",
+                )
+                .bind(asset_id)
+                .bind(channel.provider_id)
+                .bind(&channel.account_label)
+                .bind(&channel.plan_label)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| {
+                    if is_foreign_key_violation(&error) {
+                        AssetApplicationError::Conflict
+                    } else {
+                        AssetApplicationError::StoreUnavailable
+                    }
+                })?
+                .rows_affected(),
+            )?;
+            sqlx::query(
+                "UPDATE channel_models
+                 SET position = position + 100000,
+                     upstream_model = '__tianqu_tmp__' || channel_model_id::text
+                 WHERE channel_asset_id = $1",
+            )
+            .bind(asset_id)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+            for (index, model) in channel.models.iter().enumerate() {
+                let position =
+                    i32::try_from(index).map_err(|_| AssetApplicationError::StoreUnavailable)?;
+                upsert_channel_model(transaction, asset_id, channel.provider_id, model, position)
+                    .await?;
+            }
+            if channel.models.is_empty() {
+                sqlx::query("DELETE FROM channel_models WHERE channel_asset_id = $1")
+                    .bind(asset_id)
+                    .execute(&mut **transaction)
+                    .await
+                    .map_err(|error| {
+                        if is_foreign_key_violation(&error) {
+                            AssetApplicationError::Conflict
+                        } else {
+                            AssetApplicationError::StoreUnavailable
+                        }
+                    })?;
+            } else {
+                let keep = channel
+                    .models
+                    .iter()
+                    .map(|model| model.channel_model_id)
+                    .collect::<Vec<_>>();
+                sqlx::query(
+                    "DELETE FROM channel_models
+                     WHERE channel_asset_id = $1
+                       AND NOT (channel_model_id = ANY($2))",
+                )
+                .bind(asset_id)
+                .bind(keep)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| {
+                    if is_foreign_key_violation(&error) {
+                        AssetApplicationError::Conflict
+                    } else {
+                        AssetApplicationError::StoreUnavailable
+                    }
+                })?;
+            }
+        }
         AssetDefinition::Route(route) => {
             require_one_row(
                 sqlx::query(
@@ -748,6 +967,52 @@ async fn record_audit(
     .map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
+async fn load_channel_credential(
+    transaction: &mut PgTransaction,
+    channel_id: Uuid,
+    credential_id: Uuid,
+) -> AssetResult<Option<StoredChannelCredential>> {
+    let row = sqlx::query_as::<_, ChannelCredentialRow>(
+        "SELECT id, channel_asset_id, label, origin, nonce, ciphertext,
+                aad_version, disabled_at, created_at, updated_at
+         FROM channel_credentials
+         WHERE channel_asset_id = $1 AND id = $2",
+    )
+    .bind(channel_id)
+    .bind(credential_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+    row.map(stored_channel_credential).transpose()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_credential_audit(
+    transaction: &mut PgTransaction,
+    event_type: &'static str,
+    context: &AuditContext,
+    occurred_at: OffsetDateTime,
+    channel_id: Uuid,
+    credential_id: Uuid,
+    label: &str,
+    origin: &str,
+    action: &str,
+) -> AssetResult<()> {
+    let details = BTreeMap::from([
+        (
+            "actor_user_id".to_owned(),
+            context.actor_user_id.to_string().into(),
+        ),
+        ("request_id".to_owned(), context.request_id.clone().into()),
+        ("channel_id".to_owned(), channel_id.to_string().into()),
+        ("credential_id".to_owned(), credential_id.to_string().into()),
+        ("label".to_owned(), label.to_owned().into()),
+        ("origin".to_owned(), origin.to_owned().into()),
+        ("action".to_owned(), action.to_owned().into()),
+    ]);
+    record_audit(transaction, event_type, context, occurred_at, details).await
+}
+
 impl PostgresAssetWriteTransaction {
     fn target_matches(&self, definition: &AssetDefinition) -> AssetResult<()> {
         if definition.kind() == self.kind {
@@ -807,7 +1072,9 @@ impl AssetStore for PostgresStore {
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
 
         let mut items = QueryBuilder::<Postgres>::new(
-            "SELECT a.id, a.kind, a.name, provider.display_name, a.disabled_at,
+            "SELECT a.id, a.kind, a.name,
+                    COALESCE(provider.display_name, channel.account_label) AS display_name,
+                    a.disabled_at,
                     a.created_at, a.updated_at ",
         );
         items.push(ASSET_LIST_FROM);
@@ -881,28 +1148,56 @@ impl AssetStore for PostgresStore {
         }))
     }
 
-    async fn provider_credential(
+    async fn channel_credentials(
         &self,
-        provider_id: Uuid,
-    ) -> AssetResult<Option<StoredProviderCredential>> {
-        let row = sqlx::query_as::<_, ProviderCredentialRow>(
-            "SELECT origin, nonce, ciphertext, updated_at
-             FROM provider_credentials
-             WHERE provider_id = $1",
+        channel_id: Uuid,
+    ) -> AssetResult<Vec<StoredChannelCredential>> {
+        let rows = sqlx::query_as::<_, ChannelCredentialRow>(
+            "SELECT id, channel_asset_id, label, origin, nonce, ciphertext,
+                    aad_version, disabled_at, created_at, updated_at
+             FROM channel_credentials
+             WHERE channel_asset_id = $1
+             ORDER BY created_at, id",
         )
-        .bind(provider_id)
+        .bind(channel_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        rows.into_iter().map(stored_channel_credential).collect()
+    }
+
+    async fn channel_credential(
+        &self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> AssetResult<Option<StoredChannelCredential>> {
+        let row = sqlx::query_as::<_, ChannelCredentialRow>(
+            "SELECT id, channel_asset_id, label, origin, nonce, ciphertext,
+                    aad_version, disabled_at, created_at, updated_at
+             FROM channel_credentials
+             WHERE channel_asset_id = $1 AND id = $2",
+        )
+        .bind(channel_id)
+        .bind(credential_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        Ok(row.map(stored_credential))
+        row.map(stored_channel_credential).transpose()
     }
 }
 
-fn stored_credential(row: ProviderCredentialRow) -> StoredProviderCredential {
-    StoredProviderCredential {
-        credential: EncryptedProviderCredential::new(row.ciphertext, row.nonce, row.origin),
+fn stored_channel_credential(row: ChannelCredentialRow) -> AssetResult<StoredChannelCredential> {
+    Ok(StoredChannelCredential {
+        id: row.id,
+        channel_id: row.channel_asset_id,
+        label: row.label,
+        disabled_at: row.disabled_at,
+        aad_version: u16::try_from(row.aad_version)
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?,
+        credential: EncryptedChannelCredential::new(row.ciphertext, row.nonce, row.origin),
+        created_at: row.created_at,
         updated_at: row.updated_at,
-    }
+    })
 }
 
 #[async_trait]
@@ -1042,14 +1337,9 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
 
     async fn provider_models_in_use(&mut self, provider_id: Uuid) -> AssetResult<Vec<Uuid>> {
         sqlx::query_scalar::<_, Uuid>(
-            "SELECT DISTINCT candidate.provider_model_id
-             FROM route_candidates candidate
-             JOIN assets route
-               ON route.id = candidate.asset_id
-              AND route.kind = 'route'
-              AND route.disabled_at IS NULL
-             WHERE candidate.provider_asset_id = $1
-               AND candidate.provider_model_id IS NOT NULL",
+            "SELECT DISTINCT provider_model_id
+             FROM channel_models
+             WHERE provider_asset_id = $1",
         )
         .bind(provider_id)
         .fetch_all(&mut *self.transaction)
@@ -1057,82 +1347,211 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         .map_err(|_| AssetApplicationError::StoreUnavailable)
     }
 
-    async fn provider_credential(
-        &mut self,
-        provider_id: Uuid,
-    ) -> AssetResult<Option<StoredProviderCredential>> {
-        let row = sqlx::query_as::<_, ProviderCredentialRow>(
-            "SELECT origin, nonce, ciphertext, updated_at
-             FROM provider_credentials
-             WHERE provider_id = $1",
+    async fn channel_models_in_use(&mut self, channel_id: Uuid) -> AssetResult<Vec<Uuid>> {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT candidate.channel_model_id
+             FROM route_candidates candidate
+             JOIN assets route
+               ON route.id = candidate.asset_id
+              AND route.kind = 'route'
+              AND route.disabled_at IS NULL
+             WHERE candidate.channel_asset_id = $1
+               AND candidate.channel_model_id IS NOT NULL",
         )
-        .bind(provider_id)
-        .fetch_optional(&mut *self.transaction)
+        .bind(channel_id)
+        .fetch_all(&mut *self.transaction)
         .await
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        Ok(row.map(stored_credential))
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
     }
 
-    async fn set_provider_credential(
-        &mut self,
-        context: AuditContext,
-        provider_id: Uuid,
-        credential: EncryptedProviderCredential,
-    ) -> AssetResult<()> {
-        if self.kind != AssetKind::Provider || provider_id != self.asset_id {
-            return unavailable();
-        }
-        let now = OffsetDateTime::now_utc();
-        let exists = sqlx::query_scalar::<_, bool>(
+    async fn channel_has_enabled_credentials(&mut self, channel_id: Uuid) -> AssetResult<bool> {
+        sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
-                SELECT 1 FROM assets WHERE id = $1 AND kind = 'provider'
+                SELECT 1 FROM channel_credentials
+                WHERE channel_asset_id = $1 AND disabled_at IS NULL
+             )",
+        )
+        .bind(channel_id)
+        .fetch_one(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn provider_has_enabled_credentials(&mut self, provider_id: Uuid) -> AssetResult<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM channel_credentials credential
+                JOIN channel_assets channel
+                  ON channel.asset_id = credential.channel_asset_id
+                WHERE channel.provider_asset_id = $1
+                  AND credential.disabled_at IS NULL
              )",
         )
         .bind(provider_id)
         .fetch_one(&mut *self.transaction)
         .await
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        if !exists {
-            return Err(AssetApplicationError::NotFound);
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn channel_credential(
+        &mut self,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> AssetResult<Option<StoredChannelCredential>> {
+        load_channel_credential(&mut self.transaction, channel_id, credential_id).await
+    }
+
+    async fn insert_channel_credential(
+        &mut self,
+        context: AuditContext,
+        channel_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> AssetResult<StoredChannelCredential> {
+        if self.kind != AssetKind::Channel || channel_id != self.asset_id {
+            return unavailable();
         }
-        sqlx::query(
-            "INSERT INTO provider_credentials (
-                provider_id, origin, nonce, ciphertext, updated_by, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (provider_id) DO UPDATE
-             SET origin = EXCLUDED.origin,
-                 nonce = EXCLUDED.nonce,
-                 ciphertext = EXCLUDED.ciphertext,
-                 updated_by = EXCLUDED.updated_by,
-                 updated_at = EXCLUDED.updated_at",
+        let now = OffsetDateTime::now_utc();
+        let aad_version = i16::try_from(CHANNEL_LABEL_AAD_VERSION)
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        let credential_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO channel_credentials (
+                channel_asset_id, label, origin, nonce, ciphertext, aad_version,
+                updated_by, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id",
         )
-        .bind(provider_id)
+        .bind(channel_id)
+        .bind(&label)
         .bind(credential.origin())
         .bind(credential.nonce())
         .bind(credential.ciphertext())
+        .bind(aad_version)
         .bind(context.actor_user_id)
         .bind(now)
-        .execute(&mut *self.transaction)
+        .fetch_one(&mut *self.transaction)
         .await
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        let details = BTreeMap::from([
-            (
-                "actor_user_id".to_owned(),
-                context.actor_user_id.to_string().into(),
-            ),
-            ("request_id".to_owned(), context.request_id.clone().into()),
-            ("provider_id".to_owned(), provider_id.to_string().into()),
-            ("origin".to_owned(), credential.origin().to_owned().into()),
-            ("configured".to_owned(), true.into()),
-        ]);
-        record_audit(
+        .map_err(|error| {
+            if is_unique_violation(&error) {
+                AssetApplicationError::CredentialLabelConflict
+            } else {
+                AssetApplicationError::StoreUnavailable
+            }
+        })?;
+        self.advance_change().await?;
+        record_credential_audit(
             &mut self.transaction,
-            "provider.credential.update",
+            "channel.credential.create",
             &context,
             now,
-            details,
+            channel_id,
+            credential_id,
+            &label,
+            credential.origin(),
+            "create",
         )
-        .await
+        .await?;
+        load_channel_credential(&mut self.transaction, channel_id, credential_id)
+            .await?
+            .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn rotate_channel_credential(
+        &mut self,
+        context: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+        label: String,
+        credential: EncryptedChannelCredential,
+    ) -> AssetResult<StoredChannelCredential> {
+        if self.kind != AssetKind::Channel || channel_id != self.asset_id {
+            return unavailable();
+        }
+        let now = OffsetDateTime::now_utc();
+        let aad_version = i16::try_from(CHANNEL_LABEL_AAD_VERSION)
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        require_one_row(
+            sqlx::query(
+                "UPDATE channel_credentials
+                 SET origin = $3, nonce = $4, ciphertext = $5,
+                     aad_version = $6, updated_by = $7, updated_at = $8
+                 WHERE channel_asset_id = $1 AND id = $2",
+            )
+            .bind(channel_id)
+            .bind(credential_id)
+            .bind(credential.origin())
+            .bind(credential.nonce())
+            .bind(credential.ciphertext())
+            .bind(aad_version)
+            .bind(context.actor_user_id)
+            .bind(now)
+            .execute(&mut *self.transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .rows_affected(),
+        )?;
+        self.advance_change().await?;
+        record_credential_audit(
+            &mut self.transaction,
+            "channel.credential.rotate",
+            &context,
+            now,
+            channel_id,
+            credential_id,
+            &label,
+            credential.origin(),
+            "rotate",
+        )
+        .await?;
+        load_channel_credential(&mut self.transaction, channel_id, credential_id)
+            .await?
+            .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn disable_channel_credential(
+        &mut self,
+        context: AuditContext,
+        channel_id: Uuid,
+        credential_id: Uuid,
+    ) -> AssetResult<StoredChannelCredential> {
+        if self.kind != AssetKind::Channel || channel_id != self.asset_id {
+            return unavailable();
+        }
+        let now = OffsetDateTime::now_utc();
+        require_one_row(
+            sqlx::query(
+                "UPDATE channel_credentials
+                 SET disabled_at = $3, updated_by = $4, updated_at = $3
+                 WHERE channel_asset_id = $1 AND id = $2
+                   AND disabled_at IS NULL",
+            )
+            .bind(channel_id)
+            .bind(credential_id)
+            .bind(now)
+            .bind(context.actor_user_id)
+            .execute(&mut *self.transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .rows_affected(),
+        )?;
+        self.advance_change().await?;
+        let stored = load_channel_credential(&mut self.transaction, channel_id, credential_id)
+            .await?
+            .ok_or(AssetApplicationError::StoreUnavailable)?;
+        record_credential_audit(
+            &mut self.transaction,
+            "channel.credential.disable",
+            &context,
+            now,
+            channel_id,
+            credential_id,
+            &stored.label,
+            stored.credential.origin(),
+            "disable",
+        )
+        .await?;
+        Ok(stored)
     }
 
     async fn apply_disable(
@@ -1248,9 +1667,9 @@ mod tests {
     use super::*;
     use crate::{
         application::asset::{
-            AssetChangeNotifier, AssetService, CredentialCipherError, EncryptedProviderCredential,
-            NotificationError, ProviderCredentialCipher, ProviderTargetError,
-            ProviderTargetValidator,
+            AssetChangeNotifier, AssetService, ChannelCredentialCipher, ChannelTargetError,
+            ChannelTargetValidator, CredentialCipherError, EncryptedChannelCredential,
+            NotificationError,
         },
         domain::{
             identity::{ManagementRole, Principal},
@@ -1338,8 +1757,8 @@ mod tests {
     struct AllowTargets;
 
     #[async_trait]
-    impl ProviderTargetValidator for AllowTargets {
-        async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ProviderTargetError> {
+    impl ChannelTargetValidator for AllowTargets {
+        async fn validate(&self, _: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
             Ok(())
         }
     }
@@ -1368,15 +1787,18 @@ mod tests {
 
     struct TestCipher;
 
-    impl ProviderCredentialCipher for TestCipher {
+    impl ChannelCredentialCipher for TestCipher {
         fn seal(
             &self,
             _: &str,
+            _: &str,
             origin: &str,
             api_key: &str,
-        ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
-            Ok(EncryptedProviderCredential::new(
-                api_key.as_bytes().to_vec(),
+        ) -> Result<EncryptedChannelCredential, CredentialCipherError> {
+            let mut ciphertext = b"tianqu-test-key:".to_vec();
+            ciphertext.extend_from_slice(api_key.as_bytes());
+            Ok(EncryptedChannelCredential::new(
+                ciphertext,
                 vec![0; 12],
                 origin.to_owned(),
             ))
@@ -1385,10 +1807,17 @@ mod tests {
         fn open(
             &self,
             _: &str,
+            _: Option<&str>,
             _: &str,
-            credential: &EncryptedProviderCredential,
+            credential: &EncryptedChannelCredential,
         ) -> Result<String, CredentialCipherError> {
-            Ok(String::from_utf8_lossy(credential.ciphertext()).into_owned())
+            Ok(String::from_utf8_lossy(
+                credential
+                    .ciphertext()
+                    .strip_prefix(b"tianqu-test-key:")
+                    .unwrap_or_default(),
+            )
+            .into_owned())
         }
     }
 
@@ -1404,10 +1833,10 @@ mod tests {
         let provider_model_id = Uuid::new_v4();
         (
             AssetDefinition::Provider(ProviderDefinition {
+                display_name: Some("Primary Provider".to_owned()),
                 protocol: crate::domain::asset::ProviderProtocol::AnthropicMessages,
                 base_url: ProviderBaseUrl::parse("https://provider.example.com")
                     .expect("valid URL"),
-                display_name: Some("Primary Provider".to_owned()),
                 models: vec![ProviderModelDefinition {
                     provider_model_id,
                     upstream_model: "upstream-chat".to_owned(),
@@ -1423,6 +1852,21 @@ mod tests {
         )
     }
 
+    fn channel_definition(provider_id: Uuid, provider_model_id: Uuid) -> AssetDefinition {
+        AssetDefinition::Channel(ChannelDefinition {
+            provider_id,
+            account_label: Some("default".to_owned()),
+            plan_label: None,
+            models: vec![ChannelModelDefinition {
+                channel_model_id: Uuid::nil(),
+                provider_model_id,
+                upstream_model: "upstream-chat".to_owned(),
+                disabled: false,
+                position: 0,
+            }],
+        })
+    }
+
     async fn create(
         service: &AssetService,
         principal: &Principal,
@@ -1436,7 +1880,6 @@ mod tests {
                 kind,
                 name.to_owned(),
                 definition,
-                None,
                 "req-create".to_owned(),
             )
             .await
@@ -1464,14 +1907,14 @@ mod tests {
 
     fn route_definition(
         model_id: Uuid,
-        provider_id: Uuid,
-        provider_model_id: Uuid,
+        channel_id: Uuid,
+        channel_model_id: Uuid,
     ) -> AssetDefinition {
         AssetDefinition::Route(RouteDefinition {
             model_id,
             candidates: vec![RouteCandidate {
-                provider_id,
-                provider_model_id: Some(provider_model_id),
+                channel_id,
+                channel_model_id: Some(channel_model_id),
                 weight: 1,
             }],
         })
@@ -1501,26 +1944,36 @@ mod tests {
             provider_definition_value,
         )
         .await;
+        let channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "primary-channel",
+            channel_definition(provider.id, provider_model_id),
+        )
+        .await;
+        let channel_model_id = match &channel.definition {
+            AssetDefinition::Channel(definition) => definition.models[0].channel_model_id,
+            _ => panic!("channel definition"),
+        };
         let route = create(
             &service,
             &principal,
             AssetKind::Route,
             "chat-route",
-            route_definition(model.id, provider.id, provider_model_id),
+            route_definition(model.id, channel.id, channel_model_id),
         )
         .await;
 
         let data = database.store.load_snapshot().await.expect("load snapshot");
-        assert_eq!(data.revision, 3);
+        assert_eq!(data.revision, 4);
         let snapshot = AssetSnapshot::build(data).expect("valid snapshot");
-        assert_eq!(
-            snapshot
-                .select_route("chat-default", 0)
-                .expect("route")
-                .provider_id,
-            provider.id
-        );
-        assert_eq!(audit_count(&database, "asset.create").await, 3);
+        let selection = snapshot.select_route("chat-default", 0).expect("route");
+        assert_eq!(selection.provider_id, provider.id);
+        assert_eq!(selection.channel_id, channel.id);
+        assert_eq!(selection.channel_model_id, channel_model_id);
+        assert_eq!(selection.upstream_model, "upstream-chat");
+        assert_eq!(audit_count(&database, "asset.create").await, 4);
         let audit_details_text = sqlx::query_scalar::<_, String>(
             "SELECT details::text FROM audit_events
              WHERE event_type = 'asset.create' AND request_id = 'req-create'
@@ -1546,7 +1999,6 @@ mod tests {
                 AssetKind::Model,
                 model.id,
                 model_definition(64_000),
-                None,
                 "req-update".to_owned(),
             )
             .await
@@ -1557,7 +2009,7 @@ mod tests {
         };
         assert_eq!(definition.max_context_tokens, 64_000);
         assert_eq!(audit_count(&database, "asset.update").await, 1);
-        assert_eq!(revision(&database).await, 4);
+        assert_eq!(revision(&database).await, 5);
 
         service
             .disable(
@@ -1573,7 +2025,7 @@ mod tests {
             .load_snapshot()
             .await
             .expect("load disabled snapshot");
-        assert_eq!(disabled_data.revision, 5);
+        assert_eq!(disabled_data.revision, 6);
         let disabled_snapshot =
             AssetSnapshot::build(disabled_data).expect("valid disabled snapshot");
         assert_eq!(
@@ -1588,7 +2040,6 @@ mod tests {
                 AssetKind::Provider,
                 provider.id,
                 provider.definition.clone(),
-                None,
                 "req-reenable".to_owned(),
             )
             .await
@@ -1598,7 +2049,7 @@ mod tests {
             .load_snapshot()
             .await
             .expect("load re-enabled snapshot");
-        assert_eq!(enabled_data.revision, 6);
+        assert_eq!(enabled_data.revision, 7);
         let enabled_snapshot = AssetSnapshot::build(enabled_data).expect("valid snapshot");
         assert_eq!(
             enabled_snapshot
@@ -1608,7 +2059,7 @@ mod tests {
             provider.id
         );
         assert_eq!(audit_count(&database, "asset.update").await, 2);
-        assert_eq!(*notifier.calls.lock().expect("notifications"), 6);
+        assert_eq!(*notifier.calls.lock().expect("notifications"), 7);
         assert_eq!(
             route.id,
             enabled_snapshot
@@ -1621,7 +2072,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn provider_model_removal_ignores_disabled_routes() {
+    async fn channel_model_removal_ignores_disabled_routes() {
         let database = TestDatabase::new().await;
         let principal = database.actor().await;
         let notifier = Arc::new(RecordingNotifier::default());
@@ -1643,12 +2094,24 @@ mod tests {
             provider_definition_value,
         )
         .await;
+        let channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "provider-a-channel",
+            channel_definition(provider.id, provider_model_id),
+        )
+        .await;
+        let channel_model_id = match &channel.definition {
+            AssetDefinition::Channel(definition) => definition.models[0].channel_model_id,
+            _ => panic!("channel definition"),
+        };
         let route = create(
             &service,
             &principal,
             AssetKind::Route,
             "chat-route",
-            route_definition(model.id, provider.id, provider_model_id),
+            route_definition(model.id, channel.id, channel_model_id),
         )
         .await;
         service
@@ -1661,21 +2124,20 @@ mod tests {
             .await
             .expect("disable route");
 
-        let AssetDefinition::Provider(mut provider_def) = provider.definition.clone() else {
-            panic!("provider definition");
+        let AssetDefinition::Channel(mut channel_def) = channel.definition.clone() else {
+            panic!("channel definition");
         };
-        provider_def.models.clear();
+        channel_def.models.clear();
         service
             .update_asset(
                 &principal,
-                AssetKind::Provider,
-                provider.id,
-                AssetDefinition::Provider(provider_def),
-                None,
-                "req-empty-provider".to_owned(),
+                AssetKind::Channel,
+                channel.id,
+                AssetDefinition::Channel(channel_def),
+                "req-empty-channel".to_owned(),
             )
             .await
-            .expect("disabled routes do not block catalog changes");
+            .expect("disabled routes do not block channel catalog changes");
 
         let data = database.store.load_snapshot().await.expect("load snapshot");
         let snapshot = AssetSnapshot::build(data).expect("valid snapshot");
@@ -1716,7 +2178,6 @@ mod tests {
                         AssetKind::Model,
                         model.id,
                         model_definition(64_000),
-                        None,
                         "req-first".to_owned(),
                     )
                     .await
@@ -1734,7 +2195,6 @@ mod tests {
                         AssetKind::Model,
                         model.id,
                         model_definition(64_000),
-                        None,
                         "req-second".to_owned(),
                     )
                     .await
@@ -1749,6 +2209,365 @@ mod tests {
         assert_eq!(revision(&database).await, 2);
         assert_eq!(audit_count(&database, "asset.update").await, 1);
         assert_eq!(*notifier.calls.lock().expect("notifications"), 2);
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
+    async fn channel_provider_switch_checks_origin_and_rebinds_retained_route_model() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        let service = service(database.store.clone(), notifier);
+        let model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-default",
+            model_definition(32_000),
+        )
+        .await;
+        let (first_definition, first_provider_model_id) = provider_definition();
+        let first_provider = create(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "provider-a",
+            first_definition,
+        )
+        .await;
+        let (mut second_definition, second_provider_model_id) = provider_definition();
+        let AssetDefinition::Provider(second_provider_definition) = &mut second_definition else {
+            panic!("provider definition");
+        };
+        second_provider_definition.protocol =
+            crate::domain::asset::ProviderProtocol::OpenAiCompatible;
+        second_provider_definition.base_url =
+            ProviderBaseUrl::parse("https://secondary.example.com").expect("valid URL");
+        let second_provider = create(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "provider-b",
+            second_definition,
+        )
+        .await;
+        let channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "shared-channel",
+            channel_definition(first_provider.id, first_provider_model_id),
+        )
+        .await;
+        let AssetDefinition::Channel(channel_definition) = &channel.definition else {
+            panic!("channel definition");
+        };
+        let channel_model_id = channel_definition.models[0].channel_model_id;
+        create(
+            &service,
+            &principal,
+            AssetKind::Route,
+            "chat-route",
+            route_definition(model.id, channel.id, channel_model_id),
+        )
+        .await;
+
+        let AssetDefinition::Channel(mut changed) = channel.definition.clone() else {
+            panic!("channel definition");
+        };
+        changed.provider_id = second_provider.id;
+        changed.models[0].provider_model_id = second_provider_model_id;
+        let credential = service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "switch-key".to_owned(),
+                "sk-switch-origin".to_owned(),
+                "req-switch-credential".to_owned(),
+            )
+            .await
+            .expect("create origin-bound credential");
+        assert_eq!(
+            service
+                .update_asset(
+                    &principal,
+                    AssetKind::Channel,
+                    channel.id,
+                    AssetDefinition::Channel(changed.clone()),
+                    "req-switch-origin-blocked".to_owned(),
+                )
+                .await
+                .err(),
+            Some(AssetApplicationError::CredentialRequiredForOriginChange)
+        );
+        service
+            .disable_channel_credential(
+                &principal,
+                channel.id,
+                credential.credential.id,
+                "req-switch-credential-disable".to_owned(),
+            )
+            .await
+            .expect("allow the provider switch only after disabling the old-origin credential");
+        let updated = service
+            .update_asset(
+                &principal,
+                AssetKind::Channel,
+                channel.id,
+                AssetDefinition::Channel(changed),
+                "req-switch-provider".to_owned(),
+            )
+            .await
+            .expect("switch provider while retaining the channel model identity");
+        let AssetDefinition::Channel(updated_definition) = &updated.asset.definition else {
+            panic!("channel definition");
+        };
+        assert_eq!(updated_definition.provider_id, second_provider.id);
+        assert_eq!(
+            updated_definition.models[0].channel_model_id,
+            channel_model_id
+        );
+        assert_eq!(
+            updated_definition.models[0].provider_model_id,
+            second_provider_model_id
+        );
+
+        let stored = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT provider_asset_id, provider_model_id
+             FROM channel_models WHERE channel_model_id = $1",
+        )
+        .bind(channel_model_id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("load rebound channel model");
+        assert_eq!(stored, (second_provider.id, second_provider_model_id));
+        let routed_channel_model = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT channel_model_id FROM route_candidates
+             WHERE channel_asset_id = $1",
+        )
+        .bind(channel.id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("load retained route binding");
+        assert_eq!(routed_channel_model, Some(channel_model_id));
+
+        let snapshot =
+            AssetSnapshot::build(database.store.load_snapshot().await.expect("load snapshot"))
+                .expect("valid snapshot after provider switch");
+        let selection = snapshot.select_route("chat-default", 0).expect("route");
+        assert_eq!(selection.provider_id, second_provider.id);
+        assert_eq!(selection.channel_id, channel.id);
+        assert_eq!(selection.channel_model_id, channel_model_id);
+        assert_eq!(
+            selection.protocol,
+            crate::domain::asset::ProviderProtocol::OpenAiCompatible
+        );
+        assert_eq!(
+            selection.base_url.as_str(),
+            "https://secondary.example.com/"
+        );
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
+    async fn channel_credentials_are_rotated_and_provider_origin_bound_across_channels() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        let service = service(database.store.clone(), notifier);
+        let (provider_definition_value, provider_model_id) = provider_definition();
+        let provider = create(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "primary",
+            provider_definition_value,
+        )
+        .await;
+        let channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "primary-channel",
+            channel_definition(provider.id, provider_model_id),
+        )
+        .await;
+        let secondary_channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "secondary-channel",
+            channel_definition(provider.id, provider_model_id),
+        )
+        .await;
+
+        let created = service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "seat-01".to_owned(),
+                "sk-test-123".to_owned(),
+                "req-credential-create".to_owned(),
+            )
+            .await
+            .expect("create credential");
+        assert!(created.changed);
+        assert!(created.credential.disabled_at.is_none());
+        assert_eq!(created.credential.origin, "https://provider.example.com");
+        let credential_id = created.credential.id;
+        let secondary = service
+            .create_channel_credential(
+                &principal,
+                secondary_channel.id,
+                "seat-01".to_owned(),
+                "sk-secondary-789".to_owned(),
+                "req-secondary-credential-create".to_owned(),
+            )
+            .await
+            .expect("create credential on a sibling channel");
+        let secondary_credential_id = secondary.credential.id;
+
+        let duplicate = service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "seat-01".to_owned(),
+                "sk-test-123".to_owned(),
+                "req-credential-duplicate".to_owned(),
+            )
+            .await;
+        assert_eq!(
+            duplicate.err(),
+            Some(AssetApplicationError::CredentialLabelConflict)
+        );
+
+        let rotated = service
+            .rotate_channel_credential(
+                &principal,
+                channel.id,
+                credential_id,
+                "sk-rotated-456".to_owned(),
+                "req-credential-rotate".to_owned(),
+            )
+            .await
+            .expect("rotate credential");
+        assert!(rotated.changed);
+        assert_eq!(rotated.credential.label, "seat-01");
+        let stored = database
+            .store
+            .channel_credentials(channel.id)
+            .await
+            .expect("load credentials");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].aad_version,
+            crate::application::asset::CHANNEL_LABEL_AAD_VERSION
+        );
+
+        let AssetDefinition::Provider(mut changed) = provider.definition.clone() else {
+            panic!("provider definition");
+        };
+        changed.base_url = ProviderBaseUrl::parse("https://other.example.com")
+            .expect("valid changed provider URL");
+        assert_eq!(
+            service
+                .update_asset(
+                    &principal,
+                    AssetKind::Provider,
+                    provider.id,
+                    AssetDefinition::Provider(changed.clone()),
+                    "req-origin-blocked".to_owned(),
+                )
+                .await
+                .err(),
+            Some(AssetApplicationError::CredentialRequiredForOriginChange)
+        );
+
+        let disabled = service
+            .disable_channel_credential(
+                &principal,
+                channel.id,
+                credential_id,
+                "req-credential-disable".to_owned(),
+            )
+            .await
+            .expect("disable credential");
+        assert!(disabled.changed);
+        let disabled_again = service
+            .disable_channel_credential(
+                &principal,
+                channel.id,
+                credential_id,
+                "req-credential-disable-again".to_owned(),
+            )
+            .await
+            .expect("idempotent credential disable");
+        assert!(!disabled_again.changed);
+
+        assert_eq!(
+            service
+                .update_asset(
+                    &principal,
+                    AssetKind::Provider,
+                    provider.id,
+                    AssetDefinition::Provider(changed.clone()),
+                    "req-origin-still-blocked".to_owned(),
+                )
+                .await
+                .err(),
+            Some(AssetApplicationError::CredentialRequiredForOriginChange),
+            "an enabled credential on any sibling channel must block the origin change"
+        );
+        service
+            .disable_channel_credential(
+                &principal,
+                secondary_channel.id,
+                secondary_credential_id,
+                "req-secondary-credential-disable".to_owned(),
+            )
+            .await
+            .expect("disable the final enabled sibling credential");
+
+        service
+            .update_asset(
+                &principal,
+                AssetKind::Provider,
+                provider.id,
+                AssetDefinition::Provider(changed),
+                "req-origin-change".to_owned(),
+            )
+            .await
+            .expect("origin change is allowed after all credentials are disabled");
+        let replacement = service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "seat-02".to_owned(),
+                "sk-new-origin".to_owned(),
+                "req-credential-replacement".to_owned(),
+            )
+            .await
+            .expect("create credential for new origin");
+        assert_eq!(replacement.credential.origin, "https://other.example.com");
+        assert_eq!(audit_count(&database, "channel.credential.create").await, 3);
+        assert_eq!(audit_count(&database, "channel.credential.rotate").await, 1);
+        assert_eq!(
+            audit_count(&database, "channel.credential.disable").await,
+            2
+        );
+        let leaked_secrets = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events
+             WHERE details::text LIKE '%sk-test-123%'
+                OR details::text LIKE '%sk-rotated-456%'
+                OR details::text LIKE '%sk-secondary-789%'
+                OR details::text LIKE '%sk-new-origin%'",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("credential audit leak check");
+        assert_eq!(leaked_secrets, 0);
         database.cleanup().await;
     }
 }

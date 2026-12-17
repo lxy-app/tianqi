@@ -11,3 +11,4 @@ target/
 coverage/
 .pnpm-store/
 dev
+.vscode/

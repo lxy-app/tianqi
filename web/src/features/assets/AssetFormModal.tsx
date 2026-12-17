@@ -1,3 +1,4 @@
+import { PlusOutlined } from '@ant-design/icons';
 import { useId, useRef, useState } from 'react';
 import {
   Alert,
@@ -9,15 +10,27 @@ import {
   Modal,
   Select,
   Space,
+  Tooltip,
   Typography,
 } from 'antd';
 import { ApiError, getErrorMessage } from '../../shared/api/errors';
-import { DateTimeText } from '../../shared/components/DateTimeText';
-import { createAsset, discoverProviderModels, updateAsset } from './api';
+import { createAsset, discoverChannelModels, updateAsset } from './api';
+import { ChannelModelEditor } from './ChannelModelEditor';
 import { ModelDiscoveryModal } from './ModelDiscoveryModal';
 import { ProviderModelCatalog } from './ProviderModelCatalog';
 import {
-  mergeDiscoveredProviderModels,
+  MAX_CHANNEL_MODELS,
+  channelModelsFromDefinition,
+  channelModelsToRequest,
+  emptyChannelModel,
+  mergeDiscoveredChannelModels,
+  validateChannelModels,
+} from './channelModelForm';
+import type {
+  ChannelModelFormErrors,
+  ChannelModelFormValue,
+} from './channelModelForm';
+import {
   providerModelsFromDefinition,
   providerModelsToRequest,
   validateProviderModels,
@@ -27,7 +40,12 @@ import type {
   ProviderModelFormValue,
 } from './providerModelCatalogForm';
 import { assetKindConfigs } from './config';
-import { useAssetQuery, useEnabledAssetsQuery } from './queries';
+import {
+  useAssetQuery,
+  useEnabledAssetsQuery,
+  useEnabledChannelOptionsQuery,
+} from './queries';
+import type { EnabledChannelOption } from './queries';
 import type {
   Asset,
   AssetKind,
@@ -35,10 +53,12 @@ import type {
   AssetSummary,
   CreateAssetRequest,
   ModelDiscoveryResponse,
+  ProviderModel,
   ProviderProtocol,
   UpdateAssetRequest,
 } from './types';
 import {
+  isChannelDefinition,
   isModelDefinition,
   isProviderDefinition,
   isRouteDefinition,
@@ -59,7 +79,8 @@ export interface AssetFormModalProps {
 interface CandidateFormValue {
   key: string;
   provider_id: string;
-  provider_model_id: string;
+  channel_id: string;
+  channel_model_id: string;
   weight: number | null;
 }
 
@@ -68,17 +89,21 @@ interface AssetFormValues {
   display_name: string;
   max_context_tokens: number | null;
   max_request_bytes: number | null;
+  provider_id: string;
   protocol: ProviderProtocol;
   base_url: string;
-  api_key: string;
+  account_label: string;
+  plan_label: string;
   providerModels: ProviderModelFormValue[];
+  channelModels: ChannelModelFormValue[];
   model_id: string;
   candidates: CandidateFormValue[];
 }
 
 interface CandidateFormError {
   provider_id?: string;
-  provider_model_id?: string;
+  channel_id?: string;
+  channel_model_id?: string;
   weight?: string;
 }
 
@@ -87,12 +112,20 @@ interface AssetFormErrors {
   display_name?: string;
   max_context_tokens?: string;
   max_request_bytes?: string;
+  provider_id?: string;
   base_url?: string;
-  api_key?: string;
+  account_label?: string;
+  plan_label?: string;
   model_id?: string;
   form?: string;
   providerModels: ProviderModelFormErrors;
+  channelModels: ChannelModelFormErrors;
   candidates: Record<string, CandidateFormError>;
+}
+
+interface FormValidationContext {
+  channelProviderModels?: ProviderModel[];
+  routeChannels?: EnabledChannelOption[];
 }
 
 interface InitialFormState {
@@ -101,7 +134,13 @@ interface InitialFormState {
 }
 
 function emptyCandidate(key = 'candidate-0'): CandidateFormValue {
-  return { key, provider_id: '', provider_model_id: '', weight: null };
+  return {
+    key,
+    provider_id: '',
+    channel_id: '',
+    channel_model_id: '',
+    weight: null,
+  };
 }
 
 function emptyValues(): AssetFormValues {
@@ -110,10 +149,13 @@ function emptyValues(): AssetFormValues {
     display_name: '',
     max_context_tokens: null,
     max_request_bytes: null,
+    provider_id: '',
     protocol: 'openai_compatible',
     base_url: '',
-    api_key: '',
+    account_label: '',
+    plan_label: '',
     providerModels: [],
+    channelModels: [],
     model_id: '',
     candidates: [emptyCandidate()],
   };
@@ -135,17 +177,22 @@ function initialFormState(
     values.max_context_tokens = definition.max_context_tokens;
     values.max_request_bytes = definition.max_request_bytes;
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
+    values.display_name = definition.display_name ?? '';
     values.protocol = definition.protocol;
     values.base_url = definition.base_url;
-    values.api_key = '';
-    values.display_name = definition.display_name ?? '';
     values.providerModels = providerModelsFromDefinition(definition.models);
+  } else if (kind === 'channel' && isChannelDefinition(definition)) {
+    values.provider_id = definition.provider_id;
+    values.account_label = definition.account_label ?? '';
+    values.plan_label = definition.plan_label ?? '';
+    values.channelModels = channelModelsFromDefinition(definition.models);
   } else if (kind === 'route' && isRouteDefinition(definition)) {
     values.model_id = definition.model_id;
     values.candidates = definition.candidates.map((candidate, index) => ({
       key: `candidate-${index}`,
-      provider_id: candidate.provider_id,
-      provider_model_id: candidate.provider_model_id ?? '',
+      provider_id: '',
+      channel_id: candidate.channel_id,
+      channel_model_id: candidate.channel_model_id ?? '',
       weight: candidate.weight,
     }));
     if (values.candidates.length === 0) values.candidates = [emptyCandidate()];
@@ -166,9 +213,14 @@ function validateForm(
   kind: AssetKind,
   mode: 'create' | 'edit',
   values: AssetFormValues,
-  asset?: Asset,
+  asset: Asset | undefined,
+  context: FormValidationContext = {},
 ): AssetFormErrors {
-  const errors: AssetFormErrors = { candidates: {}, providerModels: {} };
+  const errors: AssetFormErrors = {
+    candidates: {},
+    providerModels: {},
+    channelModels: {},
+  };
 
   if (mode === 'create' && !values.name.trim()) errors.name = '请输入名称。';
 
@@ -194,16 +246,6 @@ function validateForm(
       errors.display_name = '显示名称不能超过 100 个字符。';
     }
     if (!values.base_url.trim()) errors.base_url = '请输入固定 Base URL。';
-    if (mode === 'create' && !values.api_key.trim()) {
-      errors.api_key = '请输入 API Key。';
-    }
-    if (
-      mode === 'edit' &&
-      !values.api_key.trim() &&
-      providerCredentialRequiredForOriginChange(asset, values)
-    ) {
-      errors.api_key = 'Base URL Origin 已修改，请重新输入 API Key。';
-    }
     if (values.providerModels.length > 500) {
       errors.form = '上游模型目录最多 500 个，请减少选择后再保存。';
     }
@@ -213,38 +255,100 @@ function validateForm(
     }
   }
 
+  if (kind === 'channel') {
+    const savedChannel =
+      mode === 'edit' && asset && isChannelDefinition(asset.definition)
+        ? asset.definition
+        : undefined;
+    if (!values.provider_id) {
+      errors.provider_id = '请选择 Provider。';
+    }
+    const providerChanged =
+      savedChannel !== undefined &&
+      values.provider_id !== savedChannel.provider_id;
+    if (values.account_label.trim().length > 100) {
+      errors.account_label = '账号标签不能超过 100 个字符。';
+    }
+    if (values.plan_label.trim().length > 100) {
+      errors.plan_label = '套餐标签不能超过 100 个字符。';
+    }
+    if (values.channelModels.length > MAX_CHANNEL_MODELS) {
+      errors.form = '渠道模型最多 500 个，请减少选择后再保存。';
+    }
+    errors.channelModels = validateChannelModels(
+      values.channelModels,
+      context.channelProviderModels,
+      savedChannel?.models,
+      providerChanged,
+    );
+    if (Object.keys(errors.channelModels).length > 0 && !errors.form) {
+      errors.form = '请完善渠道模型中的必填配置。';
+    }
+  }
+
   if (kind === 'route') {
     if (!values.model_id) errors.model_id = '请选择已启用的 Model。';
     if (values.candidates.length === 0) {
-      errors.form = '路由至少需要一个候选 Provider。';
+      errors.form = '路由至少需要一个候选渠道。';
     } else if (values.candidates.length > MAX_ROUTE_CANDIDATES) {
-      errors.form = '候选 Provider 最多 32 行。';
+      errors.form = '候选渠道最多 32 行。';
     }
 
-    const providerCounts = new Map<string, number>();
+    const channelCounts = new Map<string, number>();
     for (const candidate of values.candidates) {
-      if (candidate.provider_id) {
-        providerCounts.set(
-          candidate.provider_id,
-          (providerCounts.get(candidate.provider_id) ?? 0) + 1,
+      if (candidate.channel_id) {
+        channelCounts.set(
+          candidate.channel_id,
+          (channelCounts.get(candidate.channel_id) ?? 0) + 1,
         );
       }
     }
+    const channelMap = context.routeChannels
+      ? new Map(context.routeChannels.map((channel) => [channel.id, channel] as const))
+      : undefined;
 
     for (const candidate of values.candidates) {
       const candidateError: CandidateFormError = {};
-      if (!candidate.provider_id) {
+      if (!candidate.provider_id && !candidate.channel_id) {
         candidateError.provider_id = '请选择 Provider。';
-      } else if ((providerCounts.get(candidate.provider_id) ?? 0) > 1) {
-        candidateError.provider_id = '候选 Provider 不能重复。';
       }
-      if (!candidate.provider_model_id) {
-        candidateError.provider_model_id = '请选择上游模型。';
+      const selectedChannel =
+        channelMap && candidate.channel_id
+          ? channelMap.get(candidate.channel_id)
+          : undefined;
+      if (!candidate.channel_id) {
+        candidateError.channel_id = '请选择渠道。';
+      } else if (channelMap && !selectedChannel) {
+        candidateError.channel_id = '所选渠道不可用，请重新选择。';
+      } else if (
+        selectedChannel &&
+        candidate.provider_id &&
+        selectedChannel.provider_id !== candidate.provider_id
+      ) {
+        candidateError.channel_id = '所选渠道不属于该 Provider，请重新选择。';
+      }
+      if (
+        candidate.channel_id &&
+        (channelCounts.get(candidate.channel_id) ?? 0) > 1
+      ) {
+        candidateError.channel_id = '候选渠道不能重复。';
+      }
+      if (!candidate.channel_model_id) {
+        candidateError.channel_model_id = '请选择渠道模型。';
+      } else if (selectedChannel) {
+        const selectedModel = selectedChannel.models.find(
+          (model) => model.channel_model_id === candidate.channel_model_id,
+        );
+        if (!selectedModel || selectedModel.disabled) {
+          candidateError.channel_model_id =
+            '所选渠道模型不可用，请重新选择。';
+        }
       }
       candidateError.weight = positiveIntegerError(candidate.weight, '权重');
       if (
         candidateError.provider_id ||
-        candidateError.provider_model_id ||
+        candidateError.channel_id ||
+        candidateError.channel_model_id ||
         candidateError.weight
       ) {
         errors.candidates[candidate.key] = candidateError;
@@ -255,28 +359,18 @@ function validateForm(
   return errors;
 }
 
-function providerCredentialRequiredForOriginChange(
-  asset: Asset | undefined,
-  values: AssetFormValues,
-) {
-  if (!asset?.credential?.configured || !asset.credential.origin) return false;
-  try {
-    return new URL(values.base_url.trim()).origin !== asset.credential.origin;
-  } catch {
-    return false;
-  }
-}
-
 function hasValidationErrors(errors: AssetFormErrors) {
   return (
     Object.entries(errors).some(
       ([key, message]) =>
         key !== 'candidates' &&
         key !== 'providerModels' &&
+        key !== 'channelModels' &&
         Boolean(message),
     ) ||
     Object.keys(errors.candidates).length > 0 ||
-    Object.keys(errors.providerModels).length > 0
+    Object.keys(errors.providerModels).length > 0 ||
+    Object.keys(errors.channelModels).length > 0
   );
 }
 
@@ -290,84 +384,31 @@ function enabledOptions(items: AssetSummary[] | undefined, kind: AssetKind) {
     .map((asset) => ({ value: asset.id, label: asset.name }));
 }
 
-interface ProviderModelOptionsProps {
-  index: number;
-  providerId: string;
-  value: string;
-  error?: string;
-  onChange: (providerModelId: string) => void;
-}
-
-function ProviderModelOptions({
-  index,
-  providerId,
-  value,
-  error,
-  onChange,
-}: ProviderModelOptionsProps) {
-  const providerQuery = useAssetQuery('provider', providerId);
-  const provider = providerQuery.data;
-  const definition = provider?.definition;
-  const models =
-    definition && isProviderDefinition(definition) ? definition.models : [];
-  const loading = providerQuery.isPending || providerQuery.isFetching;
-  const missing = Boolean(
-    value && !loading && !models.some((model) => model.provider_model_id === value),
-  );
-
-  return (
-    <Form.Item
-      label="上游模型"
-      required
-      validateStatus={error || missing ? 'error' : undefined}
-      help={
-        error ??
-        (missing
-          ? '所选上游模型不在该 Provider 的当前目录，请重新选择。'
-          : providerQuery.isError
-            ? `无法加载上游模型：${getErrorMessage(providerQuery.error)}`
-            : undefined)
-      }
-      style={{ flex: '1 1 280px', minWidth: 220 }}
-    >
-      <Select
-        aria-label={`候选上游模型 ${index + 1}`}
-        placeholder={
-          !providerId
-            ? '先选择 Provider'
-            : loading
-              ? '正在加载上游模型'
-              : models.length === 0
-                ? '该 Provider 暂无上游模型'
-                : '选择上游模型'
-        }
-        showSearch
-        optionFilterProp="label"
-        value={value || undefined}
-        disabled={!providerId || loading}
-        loading={loading}
-        options={models.map((model) => ({
-          value: model.provider_model_id,
-          label: model.display_name
-            ? `${model.display_name}（${model.upstream_model}）`
-            : model.upstream_model,
-        }))}
-        onChange={onChange}
-      />
-    </Form.Item>
-  );
-}
-
 interface RouteFieldsProps {
   values: AssetFormValues;
   errors: AssetFormErrors;
   onChange: (values: AssetFormValues) => void;
+  channelOptions: EnabledChannelOption[];
+  channelOptionsPending: boolean;
+  channelOptionsError: unknown;
+  onRetryChannelOptions: () => void;
 }
 
-function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
+function RouteFields({
+  values,
+  errors,
+  onChange,
+  channelOptions,
+  channelOptionsPending,
+  channelOptionsError,
+  onRetryChannelOptions,
+}: RouteFieldsProps) {
   const modelsQuery = useEnabledAssetsQuery('model');
   const providersQuery = useEnabledAssetsQuery('provider');
   const nextCandidateKey = useRef(values.candidates.length);
+  const channelLookup = new Map(
+    channelOptions.map((channel) => [channel.id, channel] as const),
+  );
 
   const updateCandidate = (
     key: string,
@@ -437,18 +478,44 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
           }
         />
       ) : null}
+      {channelOptionsError ? (
+        <Alert
+          type="error"
+          showIcon
+          title="无法加载渠道选项"
+          description={getErrorMessage(channelOptionsError)}
+          action={
+            <Button size="small" onClick={onRetryChannelOptions}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
-      <Typography.Text strong>候选 Provider（按顺序排列）</Typography.Text>
+      <Typography.Text strong>候选渠道（按顺序排列）</Typography.Text>
       <Typography.Text type="secondary">
-        权重为正整数且 Provider 不重复；服务端校验仍是最终边界。
+        权重为正整数且渠道不重复；渠道必须属于所选 Provider，已禁用的渠道或渠道模型不可选。服务端校验仍是最终边界。
       </Typography.Text>
       {values.candidates.map((candidate, index) => {
         const candidateError = errors.candidates[candidate.key];
+        const selectedChannel = candidate.channel_id
+          ? channelLookup.get(candidate.channel_id)
+          : undefined;
+        const resolvedProviderId =
+          candidate.provider_id || selectedChannel?.provider_id || '';
+        const providerChannels = resolvedProviderId
+          ? channelOptions.filter(
+              (channel) => channel.provider_id === resolvedProviderId,
+            )
+          : [];
+        const channelModels = selectedChannel
+          ? selectedChannel.models.filter((model) => !model.disabled)
+          : [];
         return (
           <div
             key={candidate.key}
             role="group"
-            aria-label={`候选 Provider 第 ${index + 1} 行`}
+            aria-label={`候选渠道第 ${index + 1} 行`}
             style={{ borderBottom: '1px solid #f0f0f0', paddingBottom: 12 }}
           >
             <Flex gap="small" align="flex-start" wrap>
@@ -459,51 +526,115 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
                   candidateError?.provider_id ? 'error' : undefined
                 }
                 help={candidateError?.provider_id}
-                style={{ flex: '1 1 280px', minWidth: 220 }}
+                style={{ flex: '1 1 220px', minWidth: 200 }}
               >
                 <Select
                   aria-label={`候选 Provider ${index + 1}`}
                   placeholder="选择已启用的 Provider"
                   showSearch
                   optionFilterProp="label"
-                  value={candidate.provider_id || undefined}
+                  value={resolvedProviderId || undefined}
                   loading={providersQuery.isPending || providersQuery.isFetching}
                   options={enabledOptions(providersQuery.data?.items, 'provider')}
                   onChange={(provider_id) =>
                     updateCandidate(candidate.key, {
                       provider_id,
-                      provider_model_id: '',
+                      channel_id: '',
+                      channel_model_id: '',
                     })
                   }
                 />
               </Form.Item>
-              <ProviderModelOptions
-                index={index}
-                providerId={candidate.provider_id}
-                value={candidate.provider_model_id}
-                error={candidateError?.provider_model_id}
-                onChange={(provider_model_id) =>
-                  updateCandidate(candidate.key, { provider_model_id })
+              <Form.Item
+                label={`渠道 ${index + 1}`}
+                required
+                validateStatus={
+                  candidateError?.channel_id ? 'error' : undefined
                 }
-              />
+                help={candidateError?.channel_id}
+                style={{ flex: '1 1 220px', minWidth: 200 }}
+              >
+                <Select
+                  aria-label={`候选渠道 ${index + 1}`}
+                  placeholder={
+                    !resolvedProviderId
+                      ? '先选择 Provider'
+                      : channelOptionsPending
+                        ? '正在加载渠道'
+                        : '选择已启用的渠道'
+                  }
+                  showSearch
+                  optionFilterProp="label"
+                  value={candidate.channel_id || undefined}
+                  disabled={!resolvedProviderId || channelOptionsPending}
+                  loading={channelOptionsPending}
+                  options={providerChannels.map((channel) => ({
+                    value: channel.id,
+                    label: channel.name,
+                  }))}
+                  onChange={(channel_id) =>
+                    updateCandidate(candidate.key, {
+                      provider_id: resolvedProviderId,
+                      channel_id,
+                      channel_model_id: '',
+                    })
+                  }
+                />
+              </Form.Item>
+              <Form.Item
+                label={`渠道模型 ${index + 1}`}
+                required
+                validateStatus={
+                  candidateError?.channel_model_id ? 'error' : undefined
+                }
+                help={candidateError?.channel_model_id}
+                style={{ flex: '1 1 220px', minWidth: 200 }}
+              >
+                <Select
+                  aria-label={`候选渠道模型 ${index + 1}`}
+                  placeholder={
+                    !candidate.channel_id
+                      ? '先选择渠道'
+                      : channelOptionsPending
+                        ? '正在加载渠道模型'
+                        : channelModels.length === 0
+                          ? '该渠道暂无可用渠道模型'
+                          : '选择渠道模型'
+                  }
+                  showSearch
+                  optionFilterProp="label"
+                  value={candidate.channel_model_id || undefined}
+                  disabled={!selectedChannel || channelOptionsPending}
+                  loading={channelOptionsPending}
+                  options={channelModels.map((model) => ({
+                    value: model.channel_model_id,
+                    label: model.upstream_model,
+                  }))}
+                  onChange={(channel_model_id) =>
+                    updateCandidate(candidate.key, { channel_model_id })
+                  }
+                />
+              </Form.Item>
               <Form.Item
                 label="权重"
                 required
                 validateStatus={candidateError?.weight ? 'error' : undefined}
                 help={candidateError?.weight}
-                style={{ width: 150 }}
+                style={{ width: 130 }}
               >
                 <InputNumber
                   aria-label={`候选权重 ${index + 1}`}
                   value={candidate.weight}
-                  onChange={(weight) => updateCandidate(candidate.key, { weight })}
+                  onChange={(weight) =>
+                    updateCandidate(candidate.key, { weight })
+                  }
                   style={{ width: '100%' }}
                 />
               </Form.Item>
               <Space size={4} style={{ paddingTop: 30 }}>
                 <Button
                   size="small"
-                  aria-label={`上移候选 Provider ${index + 1}`}
+                  aria-label={`上移候选渠道 ${index + 1}`}
                   disabled={index === 0}
                   onClick={() => moveCandidate(index, -1)}
                 >
@@ -511,7 +642,7 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
                 </Button>
                 <Button
                   size="small"
-                  aria-label={`下移候选 Provider ${index + 1}`}
+                  aria-label={`下移候选渠道 ${index + 1}`}
                   disabled={index === values.candidates.length - 1}
                   onClick={() => moveCandidate(index, 1)}
                 >
@@ -520,7 +651,7 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
                 <Button
                   size="small"
                   danger
-                  aria-label={`删除候选 Provider ${index + 1}`}
+                  aria-label={`删除候选渠道 ${index + 1}`}
                   disabled={values.candidates.length === 1}
                   onClick={() =>
                     onChange({
@@ -539,7 +670,7 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
         );
       })}
       <Button
-        aria-label="添加候选 Provider"
+        aria-label="添加候选渠道"
         disabled={values.candidates.length >= MAX_ROUTE_CANDIDATES}
         onClick={() => {
           const key = `candidate-${nextCandidateKey.current}`;
@@ -550,7 +681,7 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
           });
         }}
       >
-        添加候选 Provider
+        添加候选渠道
       </Button>
     </>
   );
@@ -560,6 +691,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const { kind, open, mode, asset, onClose, onSuccess } = props;
   const [initial] = useState(() => initialFormState(kind, mode, asset));
   const [values, setValues] = useState<AssetFormValues>(initial.values);
+  const [channelProviderTouched, setChannelProviderTouched] = useState(false);
   const [validated, setValidated] = useState(false);
   const [mutationError, setMutationError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
@@ -576,34 +708,88 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const discoveryRequest = useRef(0);
   const openedAssetId = useRef(asset?.id);
   const formId = useId();
+
+  const providerDetailQuery = useAssetQuery(
+    'provider',
+    kind === 'channel' ? values.provider_id : '',
+  );
+  const enabledProvidersQuery = useEnabledAssetsQuery(
+    'provider',
+    kind === 'channel',
+  );
+  const enabledChannelsQuery = useEnabledChannelOptionsQuery(kind === 'route');
+
+  const providerDetail = providerDetailQuery.data;
+  const channelProviderDefinition =
+    providerDetail && isProviderDefinition(providerDetail.definition)
+      ? providerDetail.definition
+      : undefined;
+  const channelProviderModels = channelProviderDefinition?.models;
+  const channelProviderLabel = providerDetail
+    ? channelProviderDefinition?.display_name ?? providerDetail.name
+    : values.provider_id;
+  const providerModelsPending =
+    kind === 'channel' &&
+    Boolean(values.provider_id) &&
+    (providerDetailQuery.isPending || providerDetailQuery.isFetching);
+  const providerModelsError =
+    kind === 'channel' && values.provider_id && providerDetailQuery.isError
+      ? providerDetailQuery.error
+      : undefined;
+
   const errors: AssetFormErrors = validated
-    ? validateForm(kind, mode, values, asset)
-    : { candidates: {}, providerModels: {} };
+    ? validateForm(kind, mode, values, asset, {
+        channelProviderModels,
+        routeChannels: enabledChannelsQuery.data,
+      })
+    : { candidates: {}, providerModels: {}, channelModels: {} };
   const config = assetKindConfigs[kind];
   const unknownMutationOutcome =
     mutationError != null &&
     (!(mutationError instanceof ApiError) || mutationError.status === 503);
   const title = mode === 'create' ? config.createLabel : `编辑${config.title}`;
-  const providerDefinition =
-    kind === 'provider' && asset && isProviderDefinition(asset.definition)
+  const channelDefinition =
+    kind === 'channel' && asset && isChannelDefinition(asset.definition)
       ? asset.definition
       : undefined;
+  const channelProviderChanged =
+    mode === 'edit' &&
+    channelDefinition !== undefined &&
+    values.provider_id !== channelDefinition.provider_id;
+  const allowChannelModelRebind = mode === 'edit' && channelProviderTouched;
+  const channelProviderOptions = enabledOptions(
+    enabledProvidersQuery.data?.items,
+    'provider',
+  );
+  if (
+    values.provider_id &&
+    !channelProviderOptions.some(
+      (option) => option.value === values.provider_id,
+    )
+  ) {
+    channelProviderOptions.unshift({
+      value: values.provider_id,
+      label: channelProviderLabel,
+    });
+  }
   const discoveryDisabledReason = (() => {
-    if (kind !== 'provider') return undefined;
-    if (pending) return '正在保存 Provider，请稍候。';
-    if (mode === 'create' || !asset || !providerDefinition) {
-      return '请先保存并生效 Provider 连接，再从编辑表单发现模型。';
+    if (kind !== 'channel') return undefined;
+    if (pending) return '正在保存渠道，请稍候。';
+    if (mode === 'create' || !asset || !channelDefinition) {
+      return '请先保存并生效渠道，再从编辑表单发现模型。';
     }
-    if (asset.disabled_at) return 'Provider 已禁用，请先保存并启用后再发现模型。';
-    if (
-      values.protocol !== providerDefinition.protocol ||
-      values.base_url.trim() !== providerDefinition.base_url ||
-      values.api_key.trim() !== ''
-    ) {
-      return '连接信息已修改，请先保存并生效，再按新连接发现模型。';
+    if (asset.disabled_at) return '渠道已禁用，请先保存并启用后再发现模型。';
+    if (values.provider_id !== channelDefinition.provider_id) {
+      return 'Provider 已修改，请先保存并生效，再发现模型。';
     }
-    if (asset.credential && !asset.credential.configured) {
-      return '请先填写并保存 API Key，再发现模型。';
+    if (providerDetailQuery.isError) {
+      return '无法加载 Provider 模型目录，请稍后重试。';
+    }
+    if (providerDetailQuery.isPending || providerDetailQuery.isFetching) {
+      return '正在加载 Provider 模型目录，请稍候。';
+    }
+    if (!channelProviderModels) {
+      return '无法加载 Provider 模型目录，请稍后重试。';
     }
     return undefined;
   })();
@@ -616,11 +802,12 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 
   const startDiscovery = async () => {
     if (
-      kind !== 'provider' ||
+      kind !== 'channel' ||
       discoveryDisabledReason ||
       discoveryPending ||
       !asset ||
-      !providerDefinition
+      !channelDefinition ||
+      !channelProviderModels
     ) {
       return;
     }
@@ -631,9 +818,9 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     setDiscoveryResult(null);
     setDiscoveryError(null);
     try {
-      const result = await discoverProviderModels(asset.id);
-      if (result.provider_id !== asset.id) {
-        throw new Error('发现结果与当前 Provider 不一致，请重试。');
+      const result = await discoverChannelModels(asset.id);
+      if (result.channel_id !== asset.id) {
+        throw new Error('发现结果与当前渠道不一致，请重试。');
       }
       if (discoveryRequest.current === request) setDiscoveryResult(result);
     } catch (error) {
@@ -653,21 +840,32 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 
   const applyDiscovery = (selected: Set<string>) => {
     if (!discoveryResult) return;
-    if (!asset || discoveryResult.provider_id !== asset.id) {
+    if (
+      !asset ||
+      !channelDefinition ||
+      !channelProviderModels ||
+      discoveryResult.channel_id !== asset.id ||
+      values.provider_id !== channelDefinition.provider_id
+    ) {
       closeDiscovery();
-      setMutationError(new Error('Provider 连接已变化，请重新打开表单并发现模型。'));
+      setMutationError(
+        new Error('渠道 Provider 已变化，请重新打开表单并发现模型。'),
+      );
       return;
     }
-    const merged = mergeDiscoveredProviderModels(
-      values.providerModels,
+    const merged = mergeDiscoveredChannelModels(
+      values.channelModels,
       discoveryResult.items,
       selected,
+      channelProviderModels,
     );
-    updateValues({ ...values, providerModels: merged.models });
+    updateValues({ ...values, channelModels: merged.models });
     setCatalogSummary({
       message: `目录已更新：新增 ${merged.added} 个、保留 ${merged.retained} 个、移除 ${merged.removed} 个。${
-        merged.skipped > 0 ? `因 500 个上限未加入 ${merged.skipped} 个。` : ''
-      }请点击“保存并生效”保存到 Provider。`,
+        merged.skipped > 0
+          ? `有 ${merged.skipped} 个发现项未加入：Provider 目录中没有匹配的模型或已绑定同一 Provider 模型，请先在 Provider 目录登记后再手动添加。`
+          : ''
+      }请点击“保存并生效”保存到渠道。`,
       warning: merged.skipped > 0,
     });
     closeDiscovery();
@@ -676,7 +874,16 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const submit = async () => {
     if (pendingRef.current || initial.error) return;
     setValidated(true);
-    if (hasValidationErrors(validateForm(kind, mode, values, asset))) return;
+    if (
+      hasValidationErrors(
+        validateForm(kind, mode, values, asset, {
+          channelProviderModels,
+          routeChannels: enabledChannelsQuery.data,
+        }),
+      )
+    ) {
+      return;
+    }
 
     const assetId = openedAssetId.current;
     if (mode === 'edit' && !assetId) {
@@ -704,16 +911,23 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             display_name: values.display_name.trim() || null,
             protocol: values.protocol,
             base_url: values.base_url.trim(),
-            api_key: values.api_key.trim(),
             models: providerModelsToRequest(values.providerModels),
+          };
+        } else if (kind === 'channel') {
+          body = {
+            name: values.name.trim(),
+            provider_id: values.provider_id,
+            account_label: values.account_label.trim() || null,
+            plan_label: values.plan_label.trim() || null,
+            models: channelModelsToRequest(values.channelModels),
           };
         } else {
           body = {
             name: values.name.trim(),
             model_id: values.model_id,
             candidates: values.candidates.map((candidate) => ({
-              provider_id: candidate.provider_id,
-              provider_model_id: candidate.provider_model_id || null,
+              channel_id: candidate.channel_id,
+              channel_model_id: candidate.channel_model_id || null,
               weight: candidate.weight as number,
             })),
           };
@@ -732,15 +946,21 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             display_name: values.display_name.trim() || null,
             protocol: values.protocol,
             base_url: values.base_url.trim(),
-            api_key: values.api_key.trim() || undefined,
             models: providerModelsToRequest(values.providerModels),
+          };
+        } else if (kind === 'channel') {
+          body = {
+            provider_id: values.provider_id,
+            account_label: values.account_label.trim() || null,
+            plan_label: values.plan_label.trim() || null,
+            models: channelModelsToRequest(values.channelModels),
           };
         } else {
           body = {
             model_id: values.model_id,
             candidates: values.candidates.map((candidate) => ({
-              provider_id: candidate.provider_id,
-              provider_model_id: candidate.provider_model_id || null,
+              channel_id: candidate.channel_id,
+              channel_model_id: candidate.channel_model_id || null,
               weight: candidate.weight as number,
             })),
           };
@@ -763,7 +983,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     <Modal
       open={open}
       title={title}
-      width={kind === 'provider' ? 960 : 760}
+      width={kind === 'provider' || kind === 'channel' ? 960 : 760}
       keyboard
       destroyOnHidden
       mask={{ closable: !pending }}
@@ -903,7 +1123,11 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   }
                 />
               </Form.Item>
-              <Form.Item label="协议" required>
+              <Form.Item
+                label="协议"
+                required
+                help="该 Provider 下所有 Channel 共用同一协议，保存后立即生效。"
+              >
                 <Select<ProviderProtocol>
                   aria-label="协议"
                   value={values.protocol}
@@ -917,14 +1141,19 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                       label: 'OpenAI Compatible',
                     },
                   ]}
-                  onChange={(protocol) => updateValues({ ...values, protocol })}
+                  onChange={(protocol) =>
+                    updateValues({ ...values, protocol })
+                  }
                 />
               </Form.Item>
               <Form.Item
                 label="固定 Base URL"
                 required
                 validateStatus={errors.base_url ? 'error' : undefined}
-                help={errors.base_url}
+                help={
+                  errors.base_url ??
+                  '该 Provider 下所有 Channel 共用此地址；修改 Origin 前，必须先禁用相关 Channel 的启用凭证。'
+                }
               >
                 <Input
                   aria-label="固定 Base URL"
@@ -935,49 +1164,133 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   }
                 />
               </Form.Item>
-              <Form.Item
-                label="API Key"
-                required={
-                  mode === 'create' ||
-                  providerCredentialRequiredForOriginChange(asset, values)
+              <ProviderModelCatalog
+                models={values.providerModels}
+                errors={errors.providerModels}
+                onChange={(providerModels) =>
+                  updateValues({ ...values, providerModels })
                 }
-                validateStatus={errors.api_key ? 'error' : undefined}
-                help={errors.api_key}
+              />
+            </>
+          ) : null}
+
+          {kind === 'channel' ? (
+            <>
+              <Form.Item
+                label="Provider"
+                required
+                validateStatus={errors.provider_id ? 'error' : undefined}
+                help={
+                  errors.provider_id ??
+                  (mode === 'edit'
+                    ? '可切换 Provider；所有渠道模型需重选新 Provider 的模型，channel_model_id 保持不变。'
+                    : '仅显示已启用的 Provider。')
+                }
               >
-                <Input.Password
-                  aria-label="API Key"
-                  value={values.api_key}
-                  autoComplete="new-password"
-                  placeholder={
-                    mode === 'edit' && asset?.credential?.configured
-                      ? '留空则保持现有 API Key'
-                      : '输入 Provider API Key'
+                <Select
+                  aria-label="Provider"
+                  placeholder="选择已启用的 Provider"
+                  showSearch
+                  optionFilterProp="label"
+                  value={values.provider_id || undefined}
+                  loading={
+                    enabledProvidersQuery.isPending ||
+                    enabledProvidersQuery.isFetching
                   }
-                  onChange={(event) =>
+                  options={channelProviderOptions}
+                  onChange={(provider_id) => {
+                    setChannelProviderTouched(true);
                     updateValues({
                       ...values,
-                      api_key: event.target.value,
-                    })
+                      provider_id,
+                      channelModels: values.channelModels.map((model) => ({
+                        ...model,
+                        provider_model_id: '',
+                        upstream_model: '',
+                      })),
+                    });
+                  }}
+                 />
+              </Form.Item>
+              {enabledProvidersQuery.isError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="无法加载 Provider 选项"
+                  description={getErrorMessage(enabledProvidersQuery.error)}
+                  action={
+                    <Button
+                      size="small"
+                      onClick={() => void enabledProvidersQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  }
+                />
+              ) : null}
+              {channelProviderChanged ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="切换 Provider 会改变现有路由的实际上游"
+                  description="所有 channel_model_id、禁用状态和排序都会保留，请逐行重选新 Provider 的模型。保存后，引用这些渠道模型的路由将使用新 Provider 的协议、Base URL 和实际上游模型；若 Origin 不同，必须先禁用当前 Channel 的启用凭证。"
+                />
+              ) : null}
+              <Form.Item
+                label="账号标签"
+                validateStatus={errors.account_label ? 'error' : undefined}
+                help={errors.account_label}
+              >
+                <Input
+                  aria-label="账号标签"
+                  value={values.account_label}
+                  maxLength={100}
+                  autoComplete="off"
+                  placeholder="例如 team-a（仅用于展示与审计）"
+                  onChange={(event) =>
+                    updateValues({ ...values, account_label: event.target.value })
                   }
                 />
               </Form.Item>
-              {kind === 'provider' ? (
-                <Typography.Text type="secondary">
-                  {mode === 'edit' && asset?.credential?.configured ? (
-                    <>
-                      API Key 已配置
-                      {asset.credential.updated_at ? (
-                        <>
-                          （更新于{' '}
-                          <DateTimeText value={asset.credential.updated_at} />）
-                        </>
-                      ) : null}
-                      ，填写新值即可轮换，留空保持不变。
-                    </>
-                  ) : (
-                    '保存后 API Key 会加密存入服务端数据库，不会在页面或接口响应中回显。'
-                  )}
-                </Typography.Text>
+              <Form.Item
+                label="套餐标签"
+                validateStatus={errors.plan_label ? 'error' : undefined}
+                help={errors.plan_label}
+              >
+                <Input
+                  aria-label="套餐标签"
+                  value={values.plan_label}
+                  maxLength={100}
+                  autoComplete="off"
+                  placeholder="例如 coding-plan（仅用于展示与审计）"
+                  onChange={(event) =>
+                    updateValues({ ...values, plan_label: event.target.value })
+                  }
+                />
+              </Form.Item>
+              {providerDetail?.disabled_at != null ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="当前绑定的 Provider 已禁用"
+                  description="Provider 禁用时无法保存渠道；请先启用该 Provider。"
+                />
+              ) : null}
+              {providerDetailQuery.isError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="无法加载 Provider 模型目录"
+                  description={getErrorMessage(providerDetailQuery.error)}
+                  action={
+                    <Button
+                      size="small"
+                      onClick={() => void providerDetailQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  }
+                />
               ) : null}
               {catalogSummary ? (
                 <Alert
@@ -986,22 +1299,93 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   title={catalogSummary.message}
                 />
               ) : null}
-              <ProviderModelCatalog
-                models={values.providerModels}
-                errors={errors.providerModels}
-                onChange={(providerModels) =>
-                  updateValues({ ...values, providerModels })
-                }
-                onDiscover={() => void startDiscovery()}
-                discoveryDisabledReason={discoveryDisabledReason}
-                discoveryPending={discoveryPending}
-              />
+              <div className="provider-model-catalog">
+                <Flex
+                  className="provider-catalog-toolbar"
+                  align="center"
+                  justify="space-between"
+                  wrap
+                  gap="small"
+                >
+                  <div>
+                    <Typography.Text strong>渠道模型</Typography.Text>
+                    <Typography.Text
+                      type="secondary"
+                      className="provider-catalog-count"
+                    >
+                      已选 {values.channelModels.length} 个
+                    </Typography.Text>
+                  </div>
+                  <Space wrap>
+                    <Button
+                      aria-label="添加渠道模型"
+                      icon={<PlusOutlined />}
+                      disabled={
+                        values.channelModels.length >= MAX_CHANNEL_MODELS
+                      }
+                      onClick={() =>
+                        updateValues({
+                          ...values,
+                          channelModels: [
+                            ...values.channelModels,
+                            emptyChannelModel(),
+                          ],
+                        })
+                      }
+                    >
+                      添加渠道模型
+                    </Button>
+                    <Tooltip
+                      title={
+                        discoveryDisabledReason ??
+                        '从当前已保存渠道发现模型；选择后只更新本地渠道模型。'
+                      }
+                    >
+                      <Button
+                        loading={discoveryPending}
+                        disabled={
+                          Boolean(discoveryDisabledReason) || discoveryPending
+                        }
+                        onClick={() => void startDiscovery()}
+                      >
+                        获取可用模型
+                      </Button>
+                    </Tooltip>
+                  </Space>
+                </Flex>
+                <Typography.Text type="secondary">
+                  渠道模型只能绑定当前 Provider 目录中的 Provider 模型；实际上游模型填写在每行。模型发现使用已保存且启用的 Channel、其当前 Provider 的协议/Base URL，以及与当前 Origin 匹配的启用凭证，不会发送未保存的 Provider 切换或 API Key；结果只更新本表单，保存后才生效。
+                </Typography.Text>
+                {values.channelModels.length === 0 ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    title="尚未配置渠道模型"
+                    description="可手动添加渠道模型，或在渠道保存并配置与当前 Provider Origin 匹配的启用凭证后获取可用模型。"
+                />
+                ) : (
+                  <ChannelModelEditor
+                    models={values.channelModels}
+                    errors={errors.channelModels}
+                    providerSelected={Boolean(values.provider_id)}
+                    providerModels={channelProviderModels}
+                    providerModelsPending={providerModelsPending}
+                    providerModelsError={providerModelsError}
+                    allowSavedModelRebind={allowChannelModelRebind}
+                    onChange={(channelModels) =>
+                      updateValues({ ...values, channelModels })
+                    }
+                  />
+                )}
+              </div>
               <ModelDiscoveryModal
                 open={discoveryOpen}
                 loading={discoveryPending}
                 result={discoveryResult}
                 error={discoveryError}
-                currentModels={values.providerModels}
+                currentModels={values.channelModels.filter(
+                  (model) => model.upstream_model !== '',
+                )}
                 onRetry={() => void startDiscovery()}
                 onCancel={closeDiscovery}
                 onApply={applyDiscovery}
@@ -1014,6 +1398,15 @@ function AssetFormModalSession(props: AssetFormModalProps) {
               values={values}
               errors={errors}
               onChange={updateValues}
+              channelOptions={enabledChannelsQuery.data ?? []}
+              channelOptionsPending={
+                enabledChannelsQuery.isPending ||
+                enabledChannelsQuery.isFetching
+              }
+              channelOptionsError={
+                enabledChannelsQuery.isError ? enabledChannelsQuery.error : null
+              }
+              onRetryChannelOptions={() => void enabledChannelsQuery.refetch()}
             />
           ) : null}
         </Form>
