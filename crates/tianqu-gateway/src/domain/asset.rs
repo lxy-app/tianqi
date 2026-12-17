@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
 };
 
@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 const MAX_ASSET_NAME_BYTES: usize = 100;
 const MAX_MODEL_NAME_BYTES: usize = 64;
-const MAX_CREDENTIAL_REF_BYTES: usize = 200;
 const MAX_PROVIDER_BASE_URL_BYTES: usize = 2048;
 const MAX_PROVIDER_MODELS: usize = 500;
 const MAX_PROVIDER_MODEL_ID_BYTES: usize = 256;
@@ -43,37 +42,8 @@ impl AssetKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ReviewState {
-    Draft,
-    Published,
-}
-
-impl ReviewState {
-    pub(crate) const ALL: [Self; 2] = [Self::Draft, Self::Published];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Draft => "draft",
-            Self::Published => "published",
-        }
-    }
-
-    pub(crate) fn from_str(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.as_str() == value)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ModelCapability {
     TextChat,
-}
-
-impl ModelCapability {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::TextChat => "text_chat",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -388,14 +358,12 @@ fn is_ipv6_metadata(address: Ipv6Addr) -> bool {
 pub(crate) struct ProviderDefinition {
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: ProviderBaseUrl,
-    pub(crate) credential_ref: String,
     pub(crate) display_name: Option<String>,
     pub(crate) models: Vec<ProviderModelDefinition>,
 }
 
 impl ProviderDefinition {
     pub(crate) fn validate(&self) -> Result<(), AssetError> {
-        validate_credential_ref(&self.credential_ref)?;
         if let Some(display_name) = &self.display_name {
             validate_provider_display_name(display_name)?;
         }
@@ -428,19 +396,6 @@ impl ProviderDefinition {
             .iter()
             .find(|model| model.provider_model_id == provider_model_id)
     }
-}
-
-fn validate_credential_ref(value: &str) -> Result<(), AssetError> {
-    if value.trim().is_empty() {
-        return Err(AssetError::EmptyCredentialRef);
-    }
-    if value.len() > MAX_CREDENTIAL_REF_BYTES {
-        return Err(AssetError::CredentialRefTooLong);
-    }
-    if !value.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(AssetError::InvalidCredentialRefCharacters);
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -513,81 +468,18 @@ impl AssetDefinition {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AssetVersion {
-    pub(crate) version: u64,
-    pub(crate) state: ReviewState,
-    pub(crate) definition: AssetDefinition,
-    pub(crate) submitted_by: Option<Uuid>,
-    pub(crate) submitted_at: Option<OffsetDateTime>,
-    pub(crate) reviewed_by: Option<Uuid>,
-    pub(crate) reviewed_at: Option<OffsetDateTime>,
-    pub(crate) published_by: Option<Uuid>,
-    pub(crate) published_at: Option<OffsetDateTime>,
-}
-
-impl AssetVersion {
-    pub(crate) fn new_draft(version: u64, definition: AssetDefinition) -> Result<Self, AssetError> {
-        let draft = Self {
-            version,
-            state: ReviewState::Draft,
-            definition,
-            submitted_by: None,
-            submitted_at: None,
-            reviewed_by: None,
-            reviewed_at: None,
-            published_by: None,
-            published_at: None,
-        };
-        draft.validate()?;
-        Ok(draft)
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), AssetError> {
-        if self.version == 0 {
-            return Err(AssetError::InvalidAssetVersion { version: 0 });
-        }
-        self.definition.validate()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Asset {
     pub(crate) id: Uuid,
     pub(crate) tenant: String,
     pub(crate) kind: AssetKind,
     pub(crate) name: String,
     pub(crate) disabled_at: Option<OffsetDateTime>,
-    pub(crate) current_version: Option<u64>,
-    pub(crate) versions: BTreeMap<u64, AssetVersion>,
+    pub(crate) definition: AssetDefinition,
     pub(crate) created_at: OffsetDateTime,
     pub(crate) updated_at: OffsetDateTime,
 }
 
 impl Asset {
-    pub(crate) fn new(
-        id: Uuid,
-        tenant: String,
-        kind: AssetKind,
-        name: String,
-        now: OffsetDateTime,
-    ) -> Result<Self, AssetError> {
-        if tenant.trim().is_empty() {
-            return Err(AssetError::EmptyTenant);
-        }
-        validate_asset_name(kind, &name)?;
-        Ok(Self {
-            id,
-            tenant,
-            kind,
-            name,
-            disabled_at: None,
-            current_version: None,
-            versions: BTreeMap::new(),
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
     pub(crate) fn create(
         id: Uuid,
         tenant: String,
@@ -595,290 +487,80 @@ impl Asset {
         name: String,
         definition: AssetDefinition,
         now: OffsetDateTime,
-    ) -> Result<(Self, DraftPlan), AssetError> {
-        let mut asset = Self::new(id, tenant, kind, name, now)?;
-        let plan = asset.prepare_draft(None, definition, now)?;
-        Ok((asset, plan))
+    ) -> Result<Self, AssetError> {
+        if tenant.trim().is_empty() {
+            return Err(AssetError::EmptyTenant);
+        }
+        validate_asset_name(kind, &name)?;
+        if definition.kind() != kind {
+            return Err(AssetError::DefinitionKindMismatch {
+                expected: kind,
+                actual: definition.kind(),
+            });
+        }
+        definition.validate()?;
+        Ok(Self {
+            id,
+            tenant,
+            kind,
+            name,
+            disabled_at: None,
+            definition,
+            created_at: now,
+            updated_at: now,
+        })
     }
 
-    pub(crate) const fn current_version_number(&self) -> Option<u64> {
-        self.current_version
-    }
-
-    pub(crate) fn version(&self, version: u64) -> Option<&AssetVersion> {
-        self.versions.get(&version)
-    }
-
-    pub(crate) fn current_version(&self) -> Option<&AssetVersion> {
-        self.current_version
-            .and_then(|version| self.versions.get(&version))
-    }
-
-    pub(crate) fn current_definition(&self) -> Option<&AssetDefinition> {
-        self.current_version().map(|version| &version.definition)
-    }
-
-    pub(crate) fn open_version(&self) -> Option<&AssetVersion> {
-        self.versions
-            .values()
-            .find(|version| version.state != ReviewState::Published)
-    }
-
-    pub(crate) fn max_version(&self) -> Option<u64> {
-        self.versions.keys().next_back().copied()
-    }
-
-    pub(crate) fn prepare_draft(
+    pub(crate) fn update(
         &mut self,
-        expected_open_version: Option<u64>,
         definition: AssetDefinition,
         now: OffsetDateTime,
-    ) -> Result<DraftPlan, AssetError> {
-        self.ensure_definition_kind(&definition)?;
-        definition.validate()?;
-
-        let open = self
-            .open_version()
-            .map(|version| (version.version, version.state));
-        let (version_number, new_version) = match (expected_open_version, open) {
-            (Some(expected), Some((actual, _))) if expected != actual => {
-                return Err(AssetError::VersionConflict {
-                    expected: Some(expected),
-                    actual: Some(actual),
-                });
-            }
-            (Some(expected), None) => {
-                return Err(AssetError::VersionConflict {
-                    expected: Some(expected),
-                    actual: None,
-                });
-            }
-            (Some(_), Some((version, ReviewState::Draft))) => (version, false),
-            (Some(_), Some((version, state))) => {
-                return Err(AssetError::InvalidVersionState {
-                    version,
-                    expected: ReviewState::Draft,
-                    actual: state,
-                });
-            }
-            (None, Some((actual, _))) => {
-                return Err(AssetError::VersionConflict {
-                    expected: None,
-                    actual: Some(actual),
-                });
-            }
-            (None, None) => {
-                let next = self
-                    .max_version()
-                    .map_or(Some(1), |version| version.checked_add(1))
-                    .ok_or(AssetError::VersionOverflow)?;
-                (next, true)
-            }
-        };
-
-        let diff = AssetDiff::between(
-            self.current_version,
-            self.current_definition(),
-            version_number,
-            &definition,
-        )?;
-        let changed = new_version
-            || self
-                .versions
-                .get(&version_number)
-                .is_none_or(|version| version.definition != definition);
-
-        if new_version {
-            self.versions.insert(
-                version_number,
-                AssetVersion::new_draft(version_number, definition.clone())?,
-            );
-        } else if changed {
-            let draft =
-                self.versions
-                    .get_mut(&version_number)
-                    .ok_or(AssetError::VersionNotFound {
-                        version: version_number,
-                    })?;
-            draft.definition = definition.clone();
-        }
-        if changed {
-            self.updated_at = now;
-        }
-
-        Ok(DraftPlan {
-            version: version_number,
-            definition,
-            diff,
-            new_version,
-            changed,
-        })
-    }
-
-    pub(crate) fn prepare_publish(
-        &mut self,
-        version: u64,
-        actor: Uuid,
-        now: OffsetDateTime,
-    ) -> Result<PublishPlan, AssetError> {
-        if self.current_version == Some(version) {
-            let published = self
-                .versions
-                .get(&version)
-                .ok_or(AssetError::VersionNotFound { version })?;
-            if published.state != ReviewState::Published {
-                return Err(AssetError::InvalidVersionState {
-                    version,
-                    expected: ReviewState::Published,
-                    actual: published.state,
-                });
-            }
-            return Ok(PublishPlan {
-                version,
-                definition: published.definition.clone(),
-                diff: AssetDiff {
-                    from_version: Some(version),
-                    to_version: version,
-                    changes: Vec::new(),
-                },
-                published_by: published
-                    .published_by
-                    .ok_or(AssetError::MissingPublicationMetadata { version })?,
-                published_at: published
-                    .published_at
-                    .ok_or(AssetError::MissingPublicationMetadata { version })?,
-                changed: false,
-            });
-        }
-
-        self.ensure_open_target(version)?;
-        self.versions
-            .get(&version)
-            .ok_or(AssetError::VersionNotFound { version })?
-            .validate()?;
-        let state = self
-            .versions
-            .get(&version)
-            .map(|asset_version| asset_version.state)
-            .ok_or(AssetError::VersionNotFound { version })?;
-        if state != ReviewState::Draft {
-            return Err(AssetError::InvalidVersionState {
-                version,
-                expected: ReviewState::Draft,
-                actual: state,
-            });
-        }
-
-        let previous_version = self.current_version;
-        let diff = {
-            let target = self
-                .versions
-                .get(&version)
-                .ok_or(AssetError::VersionNotFound { version })?;
-            AssetDiff::between(
-                previous_version,
-                self.current_definition(),
-                version,
-                &target.definition,
-            )?
-        };
-        let target = self
-            .versions
-            .get_mut(&version)
-            .ok_or(AssetError::VersionNotFound { version })?;
-        target.state = ReviewState::Published;
-        target.published_by = Some(actor);
-        target.published_at = Some(now);
-        self.current_version = Some(version);
-        self.updated_at = now;
-
-        Ok(PublishPlan {
-            version,
-            definition: target.definition.clone(),
-            diff,
-            published_by: actor,
-            published_at: now,
-            changed: true,
-        })
-    }
-
-    pub(crate) fn prepare_disable(
-        &mut self,
-        expected_current_version: u64,
-        now: OffsetDateTime,
-    ) -> Result<DisablePlan, AssetError> {
-        if self.current_version != Some(expected_current_version) {
-            return Err(AssetError::VersionConflict {
-                expected: Some(expected_current_version),
-                actual: self.current_version,
-            });
-        }
-        if let Some(disabled_at) = self.disabled_at {
-            return Ok(DisablePlan {
-                version: expected_current_version,
-                disabled_at,
-                changed: false,
-            });
-        }
-
-        self.disabled_at = Some(now);
-        self.updated_at = now;
-        Ok(DisablePlan {
-            version: expected_current_version,
-            disabled_at: now,
-            changed: true,
-        })
-    }
-
-    pub(crate) fn diff(
-        &self,
-        from_version: Option<u64>,
-        to_version: u64,
-    ) -> Result<AssetDiff, AssetError> {
-        let from = from_version
-            .map(|version| {
-                self.versions
-                    .get(&version)
-                    .ok_or(AssetError::VersionNotFound { version })
-            })
-            .transpose()?;
-        let to = self
-            .versions
-            .get(&to_version)
-            .ok_or(AssetError::VersionNotFound {
-                version: to_version,
-            })?;
-        AssetDiff::between(
-            from_version,
-            from.map(|version| &version.definition),
-            to_version,
-            &to.definition,
-        )
-    }
-
-    fn ensure_definition_kind(&self, definition: &AssetDefinition) -> Result<(), AssetError> {
+    ) -> Result<UpdatePlan, AssetError> {
         if definition.kind() != self.kind {
             return Err(AssetError::DefinitionKindMismatch {
                 expected: self.kind,
                 actual: definition.kind(),
             });
         }
-        Ok(())
+        definition.validate()?;
+        let changed = self.definition != definition || self.disabled_at.is_some();
+        if changed {
+            self.definition = definition.clone();
+            self.disabled_at = None;
+            self.updated_at = now;
+        }
+        Ok(UpdatePlan {
+            definition,
+            changed,
+        })
     }
 
-    fn ensure_open_target(&self, version: u64) -> Result<(), AssetError> {
-        if !self.versions.contains_key(&version) {
-            return Err(AssetError::VersionNotFound { version });
+    pub(crate) fn disable(&mut self, now: OffsetDateTime) -> DisablePlan {
+        if let Some(disabled_at) = self.disabled_at {
+            return DisablePlan {
+                disabled_at,
+                changed: false,
+            };
         }
-        let open = self.open_version().map(|open| open.version);
-        if open != Some(version) {
-            return Err(AssetError::VersionConflict {
-                expected: Some(version),
-                actual: open,
-            });
+        self.disabled_at = Some(now);
+        self.updated_at = now;
+        DisablePlan {
+            disabled_at: now,
+            changed: true,
         }
-        Ok(())
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UpdatePlan {
+    pub(crate) definition: AssetDefinition,
+    pub(crate) changed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DisablePlan {
+    pub(crate) disabled_at: OffsetDateTime,
+    pub(crate) changed: bool,
 }
 
 pub(crate) fn validate_asset_name(kind: AssetKind, name: &str) -> Result<(), AssetError> {
@@ -912,256 +594,7 @@ pub(crate) fn validate_asset_name(kind: AssetKind, name: &str) -> Result<(), Ass
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DraftPlan {
-    pub(crate) version: u64,
-    pub(crate) definition: AssetDefinition,
-    pub(crate) diff: AssetDiff,
-    pub(crate) new_version: bool,
-    pub(crate) changed: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PublishPlan {
-    pub(crate) version: u64,
-    pub(crate) definition: AssetDefinition,
-    pub(crate) diff: AssetDiff,
-    pub(crate) published_by: Uuid,
-    pub(crate) published_at: OffsetDateTime,
-    pub(crate) changed: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DisablePlan {
-    pub(crate) version: u64,
-    pub(crate) disabled_at: OffsetDateTime,
-    pub(crate) changed: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AssetDiff {
-    pub(crate) from_version: Option<u64>,
-    pub(crate) to_version: u64,
-    pub(crate) changes: Vec<AssetFieldChange>,
-}
-
-impl AssetDiff {
-    fn between(
-        from_version: Option<u64>,
-        from: Option<&AssetDefinition>,
-        to_version: u64,
-        to: &AssetDefinition,
-    ) -> Result<Self, AssetError> {
-        if from.is_some_and(|definition| definition.kind() != to.kind()) {
-            return Err(AssetError::DiffKindMismatch {
-                from: from.map(AssetDefinition::kind).unwrap_or_else(|| to.kind()),
-                to: to.kind(),
-            });
-        }
-
-        let mut changes = Vec::new();
-        match (from, to) {
-            (None, AssetDefinition::Model(model)) => push_model_changes(&mut changes, None, model),
-            (Some(AssetDefinition::Model(before)), AssetDefinition::Model(after)) => {
-                push_model_changes(&mut changes, Some(before), after);
-            }
-            (None, AssetDefinition::Provider(provider)) => {
-                push_provider_changes(&mut changes, None, provider);
-            }
-            (Some(AssetDefinition::Provider(before)), AssetDefinition::Provider(after)) => {
-                push_provider_changes(&mut changes, Some(before), after);
-            }
-            (None, AssetDefinition::Route(route)) => push_route_changes(&mut changes, None, route),
-            (Some(AssetDefinition::Route(before)), AssetDefinition::Route(after)) => {
-                push_route_changes(&mut changes, Some(before), after);
-            }
-            (Some(_), _) => {
-                return Err(AssetError::DiffKindMismatch {
-                    from: from.map(AssetDefinition::kind).unwrap_or_else(|| to.kind()),
-                    to: to.kind(),
-                });
-            }
-        }
-        Ok(Self {
-            from_version,
-            to_version,
-            changes,
-        })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AssetFieldChange {
-    pub(crate) field: String,
-    pub(crate) before: Option<String>,
-    pub(crate) after: Option<String>,
-}
-
-fn push_field_change(
-    changes: &mut Vec<AssetFieldChange>,
-    field: &str,
-    before: Option<String>,
-    after: String,
-) {
-    if before.as_ref() != Some(&after) {
-        changes.push(AssetFieldChange {
-            field: field.to_owned(),
-            before,
-            after: Some(after),
-        });
-    }
-}
-
-fn push_model_changes(
-    changes: &mut Vec<AssetFieldChange>,
-    before: Option<&ModelDefinition>,
-    after: &ModelDefinition,
-) {
-    let capabilities = |definition: &ModelDefinition| {
-        definition
-            .capabilities
-            .iter()
-            .map(|capability| capability.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    push_field_change(
-        changes,
-        "capabilities",
-        before.map(capabilities),
-        capabilities(after),
-    );
-    push_field_change(
-        changes,
-        "max_context_tokens",
-        before.map(|definition| definition.max_context_tokens.to_string()),
-        after.max_context_tokens.to_string(),
-    );
-    push_field_change(
-        changes,
-        "max_request_bytes",
-        before.map(|definition| definition.max_request_bytes.to_string()),
-        after.max_request_bytes.to_string(),
-    );
-}
-
-fn push_provider_changes(
-    changes: &mut Vec<AssetFieldChange>,
-    before: Option<&ProviderDefinition>,
-    after: &ProviderDefinition,
-) {
-    push_field_change(
-        changes,
-        "protocol",
-        before.map(|definition| definition.protocol.as_str().to_owned()),
-        after.protocol.as_str().to_owned(),
-    );
-    push_field_change(
-        changes,
-        "base_url",
-        before.map(|definition| definition.base_url.as_str().to_owned()),
-        after.base_url.as_str().to_owned(),
-    );
-    push_field_change(
-        changes,
-        "credential_ref",
-        before.map(|definition| definition.credential_ref.clone()),
-        after.credential_ref.clone(),
-    );
-    push_field_change(
-        changes,
-        "display_name",
-        before.map(|definition| definition.display_name.clone().unwrap_or_default()),
-        after.display_name.clone().unwrap_or_default(),
-    );
-    let provider_models = |definition: &ProviderDefinition| {
-        definition
-            .models
-            .iter()
-            .map(|model| {
-                let modalities = model
-                    .input_modalities
-                    .iter()
-                    .map(|modality| modality.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let reasoning = model.reasoning.as_ref().map_or_else(
-                    || "off".to_owned(),
-                    |reasoning| {
-                        reasoning
-                            .levels
-                            .iter()
-                            .map(|level| {
-                                format!(
-                                    "{}={}",
-                                    level.level.as_str(),
-                                    level.api_value.as_deref().unwrap_or("")
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    },
-                );
-                format!(
-                    "{}:{}:{}:{}:{}:{}:{}",
-                    model.provider_model_id,
-                    model.upstream_model,
-                    model.display_name.as_deref().unwrap_or(""),
-                    model.max_context_tokens,
-                    model.max_output_tokens,
-                    modalities,
-                    reasoning
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-    push_field_change(
-        changes,
-        "models",
-        before.map(provider_models),
-        provider_models(after),
-    );
-}
-
-fn push_route_changes(
-    changes: &mut Vec<AssetFieldChange>,
-    before: Option<&RouteDefinition>,
-    after: &RouteDefinition,
-) {
-    let candidates = |definition: &RouteDefinition| {
-        definition
-            .candidates
-            .iter()
-            .map(|candidate| {
-                format!(
-                    "{}:{}:{}",
-                    candidate.provider_id,
-                    candidate
-                        .provider_model_id
-                        .map(|id| id.to_string())
-                        .unwrap_or_else(|| "unbound".to_owned()),
-                    candidate.weight
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    push_field_change(
-        changes,
-        "model_id",
-        before.map(|definition| definition.model_id.to_string()),
-        after.model_id.to_string(),
-    );
-    push_field_change(
-        changes,
-        "candidates",
-        before.map(candidates),
-        candidates(after),
-    );
-}
-
-pub(crate) fn validate_route_publication(
+pub(crate) fn validate_route_definition(
     expected_tenant: &str,
     route: &Asset,
     model: Option<&Asset>,
@@ -1178,20 +611,10 @@ pub(crate) fn validate_route_publication(
             actual: route.kind,
         });
     }
-    let open = route
-        .open_version()
-        .ok_or(AssetError::NoOpenAssetVersion { asset_id: route.id })?;
-    if open.state != ReviewState::Draft {
-        return Err(AssetError::InvalidVersionState {
-            version: open.version,
-            expected: ReviewState::Draft,
-            actual: open.state,
-        });
-    }
-    let AssetDefinition::Route(definition) = &open.definition else {
+    let AssetDefinition::Route(definition) = &route.definition else {
         return Err(AssetError::DefinitionKindMismatch {
             expected: AssetKind::Route,
-            actual: open.definition.kind(),
+            actual: route.definition.kind(),
         });
     };
     definition.validate()?;
@@ -1206,13 +629,11 @@ pub(crate) fn validate_route_publication(
             actual: model.id,
         });
     }
-    validate_published_reference(expected_tenant, AssetKind::Model, model)?;
-    let Some(AssetDefinition::Model(model_definition)) = model.current_definition() else {
+    validate_enabled_reference(expected_tenant, AssetKind::Model, model)?;
+    let AssetDefinition::Model(model_definition) = &model.definition else {
         return Err(AssetError::DefinitionKindMismatch {
             expected: AssetKind::Model,
-            actual: model
-                .current_definition()
-                .map_or(model.kind, AssetDefinition::kind),
+            actual: model.definition.kind(),
         });
     };
     model_definition.validate()?;
@@ -1243,22 +664,25 @@ pub(crate) fn validate_route_publication(
                 actual: provider.id,
             });
         }
-        validate_published_reference(expected_tenant, AssetKind::Provider, provider)?;
-        if let Some(AssetDefinition::Provider(provider_definition)) = provider.current_definition()
-        {
-            provider_definition.validate()?;
-            let provider_model_id =
-                candidate
-                    .provider_model_id
-                    .ok_or(AssetError::MissingProviderModelBinding {
-                        provider_id: candidate.provider_id,
-                    })?;
-            if provider_definition.model(provider_model_id).is_none() {
-                return Err(AssetError::ProviderModelNotInCatalog {
+        validate_enabled_reference(expected_tenant, AssetKind::Provider, provider)?;
+        let AssetDefinition::Provider(provider_definition) = &provider.definition else {
+            return Err(AssetError::DefinitionKindMismatch {
+                expected: AssetKind::Provider,
+                actual: provider.definition.kind(),
+            });
+        };
+        provider_definition.validate()?;
+        let provider_model_id =
+            candidate
+                .provider_model_id
+                .ok_or(AssetError::MissingProviderModelBinding {
                     provider_id: candidate.provider_id,
-                    provider_model_id,
-                });
-            }
+                })?;
+        if provider_definition.model(provider_model_id).is_none() {
+            return Err(AssetError::ProviderModelNotInCatalog {
+                provider_id: candidate.provider_id,
+                provider_model_id,
+            });
         }
     }
 
@@ -1270,7 +694,7 @@ pub(crate) fn validate_route_publication(
     Ok(())
 }
 
-fn validate_published_reference(
+fn validate_enabled_reference(
     expected_tenant: &str,
     expected_kind: AssetKind,
     asset: &Asset,
@@ -1288,19 +712,13 @@ fn validate_published_reference(
     if asset.disabled_at.is_some() {
         return Err(AssetError::DisabledAssetReference { asset_id: asset.id });
     }
-    let current = asset
-        .current_version()
-        .ok_or(AssetError::UnpublishedAssetReference { asset_id: asset.id })?;
-    if current.state != ReviewState::Published {
-        return Err(AssetError::UnpublishedAssetReference { asset_id: asset.id });
-    }
-    if current.definition.kind() != expected_kind {
+    if asset.definition.kind() != expected_kind {
         return Err(AssetError::DefinitionKindMismatch {
             expected: expected_kind,
-            actual: current.definition.kind(),
+            actual: asset.definition.kind(),
         });
     }
-    current.definition.validate()
+    asset.definition.validate()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -1320,20 +738,18 @@ pub(crate) enum AssetError {
         expected: AssetKind,
         actual: AssetKind,
     },
-    #[error("asset version must be at least one, got {version}")]
-    InvalidAssetVersion { version: u64 },
     #[error("model must declare at least one capability")]
     EmptyModelCapabilities,
     #[error("model max_context_tokens must be greater than zero")]
     InvalidContextTokenLimit,
     #[error("model max_request_bytes must be between 1 and 4194304")]
     InvalidRequestByteLimit,
-    #[error("credential_ref must not be empty")]
-    EmptyCredentialRef,
-    #[error("credential_ref exceeds 200 bytes")]
-    CredentialRefTooLong,
-    #[error("credential_ref accepts visible ASCII characters only")]
-    InvalidCredentialRefCharacters,
+    #[error("provider API key must not be empty")]
+    EmptyProviderApiKey,
+    #[error("provider API key exceeds 4096 bytes")]
+    ProviderApiKeyTooLong,
+    #[error("provider API key accepts visible ASCII characters only")]
+    InvalidProviderApiKeyCharacters,
     #[error("provider base URL exceeds 2048 bytes")]
     ProviderBaseUrlTooLong,
     #[error("provider base URL is syntactically invalid")]
@@ -1370,11 +786,11 @@ pub(crate) enum AssetError {
     TooManyProviderModels,
     #[error("provider model ID must not be nil")]
     InvalidProviderModelId,
-    #[error("provider model IDs must be unique within a provider version")]
+    #[error("provider model IDs must be unique within a provider catalog")]
     DuplicateProviderModelId { provider_model_id: Uuid },
-    #[error("upstream model IDs must be unique within a provider version")]
+    #[error("upstream model IDs must be unique within a provider catalog")]
     DuplicateUpstreamModel { upstream_model: String },
-    #[error("provider model {provider_model_id} conflicts with its historical upstream identity")]
+    #[error("provider model {provider_model_id} conflicts with its current upstream identity")]
     ProviderModelIdentityConflict { provider_model_id: Uuid },
     #[error("upstream model ID is empty, too long, or contains invalid characters")]
     InvalidUpstreamModel,
@@ -1397,7 +813,7 @@ pub(crate) enum AssetError {
     #[error("route candidate provider {provider_id} requires a provider model binding")]
     MissingProviderModelBinding { provider_id: Uuid },
     #[error(
-        "provider model {provider_model_id} is not in provider {provider_id}'s published catalog"
+        "provider model {provider_model_id} is not in provider {provider_id}'s current catalog"
     )]
     ProviderModelNotInCatalog {
         provider_id: Uuid,
@@ -1418,27 +834,6 @@ pub(crate) enum AssetError {
     DuplicateRouteProvider { provider_id: Uuid },
     #[error("route candidate weight total overflowed")]
     RouteWeightOverflow,
-    #[error("version conflict: expected {expected:?}, actual {actual:?}")]
-    VersionConflict {
-        expected: Option<u64>,
-        actual: Option<u64>,
-    },
-    #[error("asset version {version} was not found")]
-    VersionNotFound { version: u64 },
-    #[error("asset version {version} must be {expected:?}, got {actual:?}")]
-    InvalidVersionState {
-        version: u64,
-        expected: ReviewState,
-        actual: ReviewState,
-    },
-    #[error("asset version number overflowed")]
-    VersionOverflow,
-    #[error("asset version {version} lacks publication metadata")]
-    MissingPublicationMetadata { version: u64 },
-    #[error("cannot diff asset definitions from {from:?} to {to:?}")]
-    DiffKindMismatch { from: AssetKind, to: AssetKind },
-    #[error("asset {asset_id} has no open version")]
-    NoOpenAssetVersion { asset_id: Uuid },
     #[error("required {kind:?} asset {id} is missing")]
     MissingAssetReference { kind: AssetKind, id: Uuid },
     #[error("asset {asset_id} belongs to another tenant")]
@@ -1459,8 +854,6 @@ pub(crate) enum AssetError {
     },
     #[error("route candidate provider count mismatch: expected {expected}, actual {actual}")]
     CandidateProviderCountMismatch { expected: usize, actual: usize },
-    #[error("asset {asset_id} is not currently published")]
-    UnpublishedAssetReference { asset_id: Uuid },
     #[error("asset {asset_id} is disabled")]
     DisabledAssetReference { asset_id: Uuid },
     #[error("model {model_id} does not support text_chat")]
@@ -1487,23 +880,11 @@ mod tests {
         })
     }
 
-    fn provider() -> AssetDefinition {
-        AssetDefinition::Provider(ProviderDefinition {
-            protocol: ProviderProtocol::AnthropicMessages,
-            base_url: ProviderBaseUrl::parse("https://provider.example.com")
-                .expect("valid provider URL"),
-            credential_ref: "providers/primary".to_owned(),
-            display_name: None,
-            models: Vec::new(),
-        })
-    }
-
     fn provider_with_model(provider_model_id: Uuid) -> AssetDefinition {
         AssetDefinition::Provider(ProviderDefinition {
             protocol: ProviderProtocol::AnthropicMessages,
             base_url: ProviderBaseUrl::parse("https://provider.example.com")
                 .expect("valid provider URL"),
-            credential_ref: "providers/primary".to_owned(),
             display_name: Some("Primary Provider".to_owned()),
             models: vec![ProviderModelDefinition {
                 provider_model_id,
@@ -1528,66 +909,37 @@ mod tests {
             now(),
         )
         .expect("valid test asset")
-        .0
-    }
-
-    fn publish(asset: &mut Asset, actor: Uuid) {
-        asset.prepare_publish(1, actor, now()).expect("publish");
     }
 
     #[test]
-    fn draft_can_be_published_directly() {
-        let actor = Uuid::new_v4();
+    fn update_replaces_definition_and_reenables_disabled_asset() {
         let mut asset = create(AssetKind::Model, "chat-default", model());
-        assert_eq!(
-            asset.open_version().map(|version| version.state),
-            Some(ReviewState::Draft)
-        );
+        let disabled = asset.disable(now());
+        assert!(disabled.changed);
 
-        let plan = asset.prepare_publish(1, actor, now()).expect("publish");
+        let replacement = AssetDefinition::Model(ModelDefinition {
+            capabilities: BTreeSet::from([ModelCapability::TextChat]),
+            max_context_tokens: 64_000,
+            max_request_bytes: 1024 * 1024,
+        });
+        let plan = asset.update(replacement.clone(), now()).expect("update");
         assert!(plan.changed);
-        assert_eq!(plan.published_by, actor);
-        assert_eq!(plan.published_at, now());
-        assert_eq!(asset.current_version_number(), Some(1));
-        assert_eq!(
-            asset.current_version().map(|version| version.state),
-            Some(ReviewState::Published)
-        );
-        assert!(asset.open_version().is_none());
+        assert_eq!(asset.definition, replacement);
+        assert!(asset.disabled_at.is_none());
 
-        let next = asset
-            .prepare_draft(None, model(), now())
-            .expect("new draft");
-        assert_eq!(next.version, 2);
-        assert!(next.new_version);
+        let unchanged = asset.update(replacement, now()).expect("no-op update");
+        assert!(!unchanged.changed);
+        assert!(asset.disabled_at.is_none());
     }
 
     #[test]
-    fn published_version_is_immutable_and_repeat_publish_is_idempotent() {
-        let actor = Uuid::new_v4();
+    fn disabling_an_asset_is_idempotent() {
         let mut asset = create(AssetKind::Model, "chat-default", model());
-        asset.prepare_publish(1, actor, now()).expect("publish");
-        let published = asset.version(1).expect("published version").clone();
-        let later = now() + time::Duration::seconds(60);
-
-        let second = asset
-            .prepare_publish(1, Uuid::new_v4(), later)
-            .expect("idempotent publish");
+        let first = asset.disable(now());
+        assert!(first.changed);
+        let second = asset.disable(now() + time::Duration::seconds(60));
         assert!(!second.changed);
-        assert_eq!(second.published_by, actor);
-        assert_eq!(second.published_at, now());
-        assert_eq!(asset.version(1), Some(&published));
-        assert_eq!(asset.updated_at, now());
-
-        assert_eq!(
-            asset.prepare_draft(Some(1), model(), later),
-            Err(AssetError::VersionConflict {
-                expected: Some(1),
-                actual: None,
-            })
-        );
-        assert_eq!(asset.version(1), Some(&published));
-        assert_eq!(asset.updated_at, now());
+        assert_eq!(asset.disabled_at, Some(first.disabled_at));
     }
 
     #[test]
@@ -1640,17 +992,14 @@ mod tests {
     }
 
     #[test]
-    fn route_publication_requires_published_enabled_same_tenant_references() {
-        let actor = Uuid::new_v4();
+    fn route_definition_requires_enabled_same_tenant_references() {
         let provider_model_id = Uuid::new_v4();
-        let mut model_asset = create(AssetKind::Model, "chat-default", model());
-        let mut provider_asset = create(
+        let model_asset = create(AssetKind::Model, "chat-default", model());
+        let provider_asset = create(
             AssetKind::Provider,
             "primary",
             provider_with_model(provider_model_id),
         );
-        publish(&mut model_asset, actor);
-        publish(&mut provider_asset, actor);
         let route_definition = AssetDefinition::Route(RouteDefinition {
             model_id: model_asset.id,
             candidates: vec![RouteCandidate {
@@ -1661,7 +1010,7 @@ mod tests {
         });
         let route_asset = create(AssetKind::Route, "chat-route", route_definition);
 
-        validate_route_publication(
+        validate_route_definition(
             "default",
             &route_asset,
             Some(&model_asset),
@@ -1671,19 +1020,12 @@ mod tests {
         .expect("valid route");
 
         let mut unbound = route_asset.clone();
-        {
-            let AssetDefinition::Route(route) = &mut unbound
-                .versions
-                .get_mut(&1)
-                .expect("route version")
-                .definition
-            else {
-                unreachable!()
-            };
-            route.candidates[0].provider_model_id = None;
-        }
+        let AssetDefinition::Route(route) = &mut unbound.definition else {
+            unreachable!()
+        };
+        route.candidates[0].provider_model_id = None;
         assert!(matches!(
-            validate_route_publication(
+            validate_route_definition(
                 "default",
                 &unbound,
                 Some(&model_asset),
@@ -1692,19 +1034,12 @@ mod tests {
             ),
             Err(AssetError::MissingProviderModelBinding { .. })
         ));
-        {
-            let AssetDefinition::Route(route) = &mut unbound
-                .versions
-                .get_mut(&1)
-                .expect("route version")
-                .definition
-            else {
-                unreachable!()
-            };
-            route.candidates[0].provider_model_id = Some(Uuid::new_v4());
-        }
+        let AssetDefinition::Route(route) = &mut unbound.definition else {
+            unreachable!()
+        };
+        route.candidates[0].provider_model_id = Some(Uuid::new_v4());
         assert!(matches!(
-            validate_route_publication(
+            validate_route_definition(
                 "default",
                 &unbound,
                 Some(&model_asset),
@@ -1714,13 +1049,14 @@ mod tests {
             Err(AssetError::ProviderModelNotInCatalog { .. })
         ));
 
-        provider_asset.disabled_at = Some(now());
+        let mut disabled_provider = provider_asset.clone();
+        disabled_provider.disabled_at = Some(now());
         assert!(matches!(
-            validate_route_publication(
+            validate_route_definition(
                 "default",
                 &route_asset,
                 Some(&model_asset),
-                &[Some(&provider_asset)],
+                &[Some(&disabled_provider)],
                 false,
             ),
             Err(AssetError::DisabledAssetReference { .. })
@@ -1778,28 +1114,5 @@ mod tests {
                 level: ReasoningLevelKey::Low
             })
         ));
-    }
-
-    #[test]
-    fn provider_diff_never_contains_secret_material() {
-        let actor = Uuid::new_v4();
-        let mut asset = create(AssetKind::Provider, "primary", provider());
-        publish(&mut asset, actor);
-        let AssetDefinition::Provider(mut replacement) = provider() else {
-            unreachable!()
-        };
-        replacement.credential_ref = "providers/secondary".to_owned();
-        asset
-            .prepare_draft(None, AssetDefinition::Provider(replacement), now())
-            .expect("draft");
-        let diff = asset.diff(Some(1), 2).expect("diff");
-        assert!(diff.changes.iter().any(|change| {
-            change.field == "credential_ref"
-                && change.after.as_deref() == Some("providers/secondary")
-        }));
-        assert!(diff.changes.iter().all(|change| {
-            change.before.as_deref() != Some("api-key")
-                && change.after.as_deref() != Some("api-key")
-        }));
     }
 }

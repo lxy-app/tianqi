@@ -43,17 +43,14 @@ const model: AssetSummary = {
   kind: 'model',
   name: 'support-chat',
   disabled_at: null,
-  current_version: 2,
-  open_version: 3,
-  open_state: 'draft',
-  status: 'draft',
+  status: 'enabled',
   created_at: '2026-12-12T01:00:00Z',
   updated_at: '2026-12-12T02:00:00Z',
 };
 
 const readySnapshot: AssetSnapshot = {
   health: 'ready',
-  version: 8,
+  revision: 8,
   refreshed_at: '2026-12-12T02:00:00Z',
   max_staleness_seconds: 120,
   last_failure: null,
@@ -145,33 +142,19 @@ function lastModelRequest(fetchMock: ReturnType<typeof vi.fn>) {
 
 const createdMutation: AssetMutationResponse = {
   changed: true,
-  release_version: 41,
   asset: {
     id: '22222222-2222-4222-8222-222222222222',
     tenant: 'default',
     kind: 'model',
     name: 'new-support-chat',
     disabled_at: null,
-    current_version: 1,
     created_at: '2026-12-12T03:00:00Z',
     updated_at: '2026-12-12T03:00:00Z',
-    versions: [
-      {
-        version: 1,
-        state: 'published',
-        definition: {
-          capabilities: ['text_chat'],
-          max_context_tokens: 8192,
-          max_request_bytes: 1024,
-        },
-        published_at: '2026-12-12T03:00:00Z',
-        published_by: 'publisher-1',
-        reviewed_at: null,
-        reviewed_by: null,
-        submitted_at: null,
-        submitted_by: null,
-      },
-    ],
+    definition: {
+      capabilities: ['text_chat'],
+      max_context_tokens: 8192,
+      max_request_bytes: 1024,
+    },
   },
 };
 
@@ -200,8 +183,8 @@ describe('AssetsPage', () => {
 
     const name = await screen.findByRole('link', { name: 'support-chat' });
     expect(name).toHaveAttribute('href', `/admin/assets/model/${model.id}`);
-    expect(screen.getByText('v2')).toBeInTheDocument();
-    expect(screen.getByText('v3')).toBeInTheDocument();
+    expect(screen.getByText('已启用')).toBeInTheDocument();
+    expect(screen.queryByText('v2')).not.toBeInTheDocument();
     expect(screen.getByText('就绪（ready）')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Page 2' }));
@@ -242,7 +225,7 @@ describe('AssetsPage', () => {
       snapshot: () =>
         jsonResponse({
           health: 'stale',
-          version: 41,
+          revision: 41,
           refreshed_at: '2026-12-12T01:00:00Z',
           max_staleness_seconds: 120,
           last_failure: 'load',
@@ -278,7 +261,7 @@ describe('AssetsPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens the create modal for an admin and handles its directly published response', async () => {
+  it('opens the create modal for an admin and handles its saved response', async () => {
     const user = userEvent.setup();
     const fetchMock = stubAssetApi();
     renderPage(['viewer', 'platform_admin']);
@@ -309,9 +292,7 @@ describe('AssetsPage', () => {
     expect(successTitle).toHaveClass('ant-alert-title');
     const successAlert = successTitle.closest('.ant-alert');
     expect(successAlert).toHaveClass('ant-alert-success');
-    expect(successAlert).toHaveTextContent(
-      '后端已确认发布模型「new-support-chat」当前版本 v1',
-    );
+    expect(successAlert).toHaveTextContent('模型「new-support-chat」已保存');
     expect(
       screen.queryByRole('dialog', { name: '模拟资产表单' }),
     ).not.toBeInTheDocument();

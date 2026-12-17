@@ -11,16 +11,15 @@ use uuid::Uuid;
 use super::{
     super::error::{ApiError, ErrorResponse},
     dto::{
-        AssetDiffParams, AssetDiffResponse, AssetListResponse, AssetMutationResponse,
-        AssetResponse, AssetSnapshotResponse, AssetVersionRequest, CreateAssetRequest,
-        CreateModelRequest, CreateProviderRequest, CreateRouteRequest, ListAssetsParams,
-        ModelDiscoveryRequest, ModelDiscoveryResponse, UpdateDraftRequest, UpdateModelDraftRequest,
-        UpdateProviderDraftRequest, UpdateRouteDraftRequest,
+        AssetListResponse, AssetMutationResponse, AssetResponse, AssetSnapshotResponse,
+        CreateAssetRequest, CreateModelRequest, CreateProviderRequest, CreateRouteRequest,
+        ListAssetsParams, ModelDiscoveryResponse, UpdateAssetRequest, UpdateModelRequest,
+        UpdateProviderRequest, UpdateRouteRequest,
     },
 };
 use crate::{
     adapter::inbound::http::auth::middleware::request_id,
-    application::asset::{AssetApplicationError, DraftUpdateOptions},
+    application::asset::AssetApplicationError,
     domain::{asset::AssetKind, identity::Principal},
     state::AppState,
 };
@@ -47,10 +46,17 @@ async fn create_asset<R: CreateAssetRequest>(
     request: Result<Json<R>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (name, definition) = request.into_create()?;
+    let (name, definition, provider_api_key) = request.into_create()?;
     let mutation = state
         .assets()?
-        .create_asset(&principal, kind, name, definition, request_id(&headers))
+        .create_asset(
+            &principal,
+            kind,
+            name,
+            definition,
+            provider_api_key,
+            request_id(&headers),
+        )
         .await?;
     Ok(Json(mutation.into()))
 }
@@ -63,10 +69,12 @@ async fn asset_detail(
 ) -> Result<Json<AssetResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
     let asset = state.assets()?.asset_detail(&principal, kind, id).await?;
-    Ok(Json(asset.into()))
+    let response: AssetResponse = asset.into();
+    let response = with_provider_credential_asset(&state, &principal, kind, id, response).await?;
+    Ok(Json(response))
 }
 
-async fn update_draft<R: UpdateDraftRequest>(
+async fn update_asset<R: UpdateAssetRequest>(
     state: AppState,
     principal: Principal,
     headers: HeaderMap,
@@ -76,80 +84,51 @@ async fn update_draft<R: UpdateDraftRequest>(
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (version, source_state, definition, preserve_provider_catalog) = request.into_draft()?;
-    if version == Some(0) {
-        return Err(AssetApplicationError::InvalidQuery.into());
-    }
+    let (definition, provider_api_key) = request.into_update()?;
     let mutation = state
         .assets()?
-        .update_draft(
+        .update_asset(
             &principal,
             kind,
             id,
             definition,
-            DraftUpdateOptions {
-                expected_open_version: version,
-                expected_source_state: source_state,
-                preserve_provider_catalog,
-            },
+            provider_api_key,
             request_id(&headers),
         )
         .await?;
     Ok(Json(mutation.into()))
 }
 
-async fn asset_diff(
-    state: AppState,
-    principal: Principal,
-    kind: AssetKind,
-    id: Result<Path<Uuid>, PathRejection>,
-    query: Result<Query<AssetDiffParams>, QueryRejection>,
-) -> Result<Json<AssetDiffResponse>, ApiError> {
-    let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
-    let Query(params) = query.map_err(|_| AssetApplicationError::InvalidQuery)?;
-    let diff = state
-        .assets()?
-        .diff(&principal, kind, id, params.try_into()?)
-        .await?;
-    Ok(Json(diff.into()))
-}
-
-#[derive(Clone, Copy)]
-enum VersionAction {
-    Publish,
-    Disable,
-}
-
-async fn mutate_version(
+async fn disable_asset(
     state: AppState,
     principal: Principal,
     headers: HeaderMap,
     kind: AssetKind,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
-    action: VersionAction,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
-    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let version = request.version();
-    if version == 0 {
-        return Err(AssetApplicationError::InvalidQuery.into());
-    }
-    let request_id = request_id(&headers);
-    let assets = state.assets()?;
-    let mutation = match action {
-        VersionAction::Publish => {
-            assets
-                .publish(&principal, kind, id, version, request_id)
-                .await?
-        }
-        VersionAction::Disable => {
-            assets
-                .disable(&principal, kind, id, version, request_id)
-                .await?
-        }
-    };
+    let mutation = state
+        .assets()?
+        .disable(&principal, kind, id, request_id(&headers))
+        .await?;
     Ok(Json(mutation.into()))
+}
+
+async fn with_provider_credential_asset(
+    state: &AppState,
+    principal: &Principal,
+    kind: AssetKind,
+    id: Uuid,
+    response: AssetResponse,
+) -> Result<AssetResponse, ApiError> {
+    if kind != AssetKind::Provider {
+        return Ok(response);
+    }
+    let status = state
+        .assets()?
+        .provider_credential_status(principal, id)
+        .await?;
+    Ok(response.with_credential(status))
 }
 
 #[utoipa::path(
@@ -179,11 +158,11 @@ pub(crate) async fn list_models(
     tag = "Models",
     request_body = CreateModelRequest,
     responses(
-        (status = 200, description = "Created and published model version", body = AssetMutationResponse),
+        (status = 200, description = "Created model asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or model definition", body = ErrorResponse),
-        (status = 409, description = "Model name or version conflict", body = ErrorResponse),
+        (status = 409, description = "Model name conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -220,87 +199,28 @@ pub(crate) async fn get_model(
 
 #[utoipa::path(
     put,
-    path = "/api/admin/v1/models/{id}/draft",
+    path = "/api/admin/v1/models/{id}",
     tag = "Models",
     params(("id" = Uuid, Path, description = "Model asset ID")),
-    request_body = UpdateModelDraftRequest,
+    request_body = UpdateModelRequest,
     responses(
-        (status = 200, description = "Updated and published model version", body = AssetMutationResponse),
+        (status = 200, description = "Updated model asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid path, body, or model definition", body = ErrorResponse),
         (status = 404, description = "Model asset not found", body = ErrorResponse),
-        (status = 409, description = "Model version or publication state conflict", body = ErrorResponse),
+        (status = 409, description = "Model references or concurrent change conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
-pub(crate) async fn update_model_draft(
+pub(crate) async fn update_model(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<UpdateModelDraftRequest>, JsonRejection>,
+    request: Result<Json<UpdateModelRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    update_draft(state, principal, headers, AssetKind::Model, id, request).await
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/admin/v1/models/{id}/diff",
-    tag = "Models",
-    params(("id" = Uuid, Path, description = "Model asset ID"), AssetDiffParams),
-    responses(
-        (status = 200, description = "Model definition diff", body = AssetDiffResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "No management role", body = ErrorResponse),
-        (status = 400, description = "Invalid path or diff query", body = ErrorResponse),
-        (status = 404, description = "Model asset not found", body = ErrorResponse),
-        (status = 409, description = "Requested model versions cannot be diffed", body = ErrorResponse),
-        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn diff_model(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    id: Result<Path<Uuid>, PathRejection>,
-    query: Result<Query<AssetDiffParams>, QueryRejection>,
-) -> Result<Json<AssetDiffResponse>, ApiError> {
-    asset_diff(state, principal, AssetKind::Model, id, query).await
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/admin/v1/models/{id}/publish",
-    tag = "Models",
-    params(("id" = Uuid, Path, description = "Model asset ID")),
-    request_body = AssetVersionRequest,
-    responses(
-        (status = 200, description = "Model version published", body = AssetMutationResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or model version", body = ErrorResponse),
-        (status = 404, description = "Model asset not found", body = ErrorResponse),
-        (status = 409, description = "Model version, publication state, or release conflict", body = ErrorResponse),
-        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn publish_model(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    headers: HeaderMap,
-    id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
-) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Model,
-        id,
-        request,
-        VersionAction::Publish,
-    )
-    .await
+    update_asset(state, principal, headers, AssetKind::Model, id, request).await
 }
 
 #[utoipa::path(
@@ -308,14 +228,12 @@ pub(crate) async fn publish_model(
     path = "/api/admin/v1/models/{id}/disable",
     tag = "Models",
     params(("id" = Uuid, Path, description = "Model asset ID")),
-    request_body = AssetVersionRequest,
     responses(
         (status = 200, description = "Model asset disabled", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or model version", body = ErrorResponse),
+        (status = 400, description = "Invalid path", body = ErrorResponse),
         (status = 404, description = "Model asset not found", body = ErrorResponse),
-        (status = 409, description = "Model current-version conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -324,18 +242,8 @@ pub(crate) async fn disable_model(
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Model,
-        id,
-        request,
-        VersionAction::Disable,
-    )
-    .await
+    disable_asset(state, principal, headers, AssetKind::Model, id).await
 }
 
 #[utoipa::path(
@@ -365,11 +273,11 @@ pub(crate) async fn list_providers(
     tag = "Providers",
     request_body = CreateProviderRequest,
     responses(
-        (status = 200, description = "Created and published provider version", body = AssetMutationResponse),
+        (status = 200, description = "Created provider asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or provider definition", body = ErrorResponse),
-        (status = 409, description = "Provider name or version conflict", body = ErrorResponse),
+        (status = 409, description = "Provider name conflict or unsafe target", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -409,14 +317,13 @@ pub(crate) async fn get_provider(
     path = "/api/admin/v1/providers/{id}/model-discovery",
     tag = "Providers",
     params(("id" = Uuid, Path, description = "Provider asset ID")),
-    request_body = ModelDiscoveryRequest,
     responses(
         (status = 200, description = "Discovered upstream models", body = ModelDiscoveryResponse),
-        (status = 400, description = "Invalid provider ID or connection version", body = ErrorResponse),
+        (status = 400, description = "Invalid provider ID", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Provider connection is unpublished, disabled, changed, or unsupported", body = ErrorResponse),
+        (status = 409, description = "Provider connection is disabled, changed, or unsupported", body = ErrorResponse),
         (status = 429, description = "Model discovery rate limit exceeded", body = ErrorResponse),
         (status = 502, description = "Upstream discovery failed", body = ErrorResponse),
         (status = 503, description = "Credential, asset, or audit storage unavailable", body = ErrorResponse),
@@ -428,104 +335,39 @@ pub(crate) async fn discover_provider_models(
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<ModelDiscoveryRequest>, JsonRejection>,
 ) -> Result<Json<ModelDiscoveryResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
-    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let connection_version = request.connection_version();
-    if connection_version == 0 {
-        return Err(ApiError::invalid_body());
-    }
     let result = state
         .model_discovery()?
-        .discover(&principal, id, connection_version, request_id(&headers))
+        .discover(&principal, id, request_id(&headers))
         .await?;
     Ok(Json(result.into()))
 }
 
 #[utoipa::path(
     put,
-    path = "/api/admin/v1/providers/{id}/draft",
+    path = "/api/admin/v1/providers/{id}",
     tag = "Providers",
     params(("id" = Uuid, Path, description = "Provider asset ID")),
-    request_body = UpdateProviderDraftRequest,
+    request_body = UpdateProviderRequest,
     responses(
-        (status = 200, description = "Updated and published provider version", body = AssetMutationResponse),
+        (status = 200, description = "Updated provider asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid path, body, or provider definition", body = ErrorResponse),
         (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Provider version or publication state conflict", body = ErrorResponse),
-        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn update_provider_draft(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    headers: HeaderMap,
-    id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<UpdateProviderDraftRequest>, JsonRejection>,
-) -> Result<Json<AssetMutationResponse>, ApiError> {
-    update_draft(state, principal, headers, AssetKind::Provider, id, request).await
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/admin/v1/providers/{id}/diff",
-    tag = "Providers",
-    params(("id" = Uuid, Path, description = "Provider asset ID"), AssetDiffParams),
-    responses(
-        (status = 200, description = "Provider definition diff", body = AssetDiffResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "No management role", body = ErrorResponse),
-        (status = 400, description = "Invalid path or diff query", body = ErrorResponse),
-        (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Requested provider versions cannot be diffed", body = ErrorResponse),
-        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn diff_provider(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    id: Result<Path<Uuid>, PathRejection>,
-    query: Result<Query<AssetDiffParams>, QueryRejection>,
-) -> Result<Json<AssetDiffResponse>, ApiError> {
-    asset_diff(state, principal, AssetKind::Provider, id, query).await
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/admin/v1/providers/{id}/publish",
-    tag = "Providers",
-    params(("id" = Uuid, Path, description = "Provider asset ID")),
-    request_body = AssetVersionRequest,
-    responses(
-        (status = 200, description = "Provider version published", body = AssetMutationResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or provider version", body = ErrorResponse),
-        (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Provider version, target, or release conflict", body = ErrorResponse),
+        (status = 409, description = "Provider references, target, or concurrent change conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage or target validation unavailable", body = ErrorResponse)
     )
 )]
-pub(crate) async fn publish_provider(
+pub(crate) async fn update_provider(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
+    request: Result<Json<UpdateProviderRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Provider,
-        id,
-        request,
-        VersionAction::Publish,
-    )
-    .await
+    update_asset(state, principal, headers, AssetKind::Provider, id, request).await
 }
 
 #[utoipa::path(
@@ -533,14 +375,12 @@ pub(crate) async fn publish_provider(
     path = "/api/admin/v1/providers/{id}/disable",
     tag = "Providers",
     params(("id" = Uuid, Path, description = "Provider asset ID")),
-    request_body = AssetVersionRequest,
     responses(
         (status = 200, description = "Provider asset disabled", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or provider version", body = ErrorResponse),
+        (status = 400, description = "Invalid path", body = ErrorResponse),
         (status = 404, description = "Provider asset not found", body = ErrorResponse),
-        (status = 409, description = "Provider current-version conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -549,18 +389,8 @@ pub(crate) async fn disable_provider(
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Provider,
-        id,
-        request,
-        VersionAction::Disable,
-    )
-    .await
+    disable_asset(state, principal, headers, AssetKind::Provider, id).await
 }
 
 #[utoipa::path(
@@ -590,11 +420,11 @@ pub(crate) async fn list_routes(
     tag = "Routes",
     request_body = CreateRouteRequest,
     responses(
-        (status = 200, description = "Created and published route version", body = AssetMutationResponse),
+        (status = 200, description = "Created route asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or route definition", body = ErrorResponse),
-        (status = 409, description = "Route name or version conflict", body = ErrorResponse),
+        (status = 409, description = "Route name or reference conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -631,87 +461,28 @@ pub(crate) async fn get_route(
 
 #[utoipa::path(
     put,
-    path = "/api/admin/v1/routes/{id}/draft",
+    path = "/api/admin/v1/routes/{id}",
     tag = "Routes",
     params(("id" = Uuid, Path, description = "Route asset ID")),
-    request_body = UpdateRouteDraftRequest,
+    request_body = UpdateRouteRequest,
     responses(
-        (status = 200, description = "Updated and published route version", body = AssetMutationResponse),
+        (status = 200, description = "Updated route asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid path, body, or route definition", body = ErrorResponse),
         (status = 404, description = "Route asset not found", body = ErrorResponse),
-        (status = 409, description = "Route version or publication state conflict", body = ErrorResponse),
+        (status = 409, description = "Route references or concurrent change conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
-pub(crate) async fn update_route_draft(
+pub(crate) async fn update_route(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<UpdateRouteDraftRequest>, JsonRejection>,
+    request: Result<Json<UpdateRouteRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    update_draft(state, principal, headers, AssetKind::Route, id, request).await
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/admin/v1/routes/{id}/diff",
-    tag = "Routes",
-    params(("id" = Uuid, Path, description = "Route asset ID"), AssetDiffParams),
-    responses(
-        (status = 200, description = "Route definition diff", body = AssetDiffResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "No management role", body = ErrorResponse),
-        (status = 400, description = "Invalid path or diff query", body = ErrorResponse),
-        (status = 404, description = "Route asset not found", body = ErrorResponse),
-        (status = 409, description = "Requested route versions cannot be diffed", body = ErrorResponse),
-        (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn diff_route(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    id: Result<Path<Uuid>, PathRejection>,
-    query: Result<Query<AssetDiffParams>, QueryRejection>,
-) -> Result<Json<AssetDiffResponse>, ApiError> {
-    asset_diff(state, principal, AssetKind::Route, id, query).await
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/admin/v1/routes/{id}/publish",
-    tag = "Routes",
-    params(("id" = Uuid, Path, description = "Route asset ID")),
-    request_body = AssetVersionRequest,
-    responses(
-        (status = 200, description = "Route version published", body = AssetMutationResponse),
-        (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or route version", body = ErrorResponse),
-        (status = 404, description = "Route asset not found", body = ErrorResponse),
-        (status = 409, description = "Route version, references, or release conflict", body = ErrorResponse),
-        (status = 503, description = "Asset storage or target validation unavailable", body = ErrorResponse)
-    )
-)]
-pub(crate) async fn publish_route(
-    State(state): State<AppState>,
-    Extension(principal): Extension<Principal>,
-    headers: HeaderMap,
-    id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
-) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Route,
-        id,
-        request,
-        VersionAction::Publish,
-    )
-    .await
+    update_asset(state, principal, headers, AssetKind::Route, id, request).await
 }
 
 #[utoipa::path(
@@ -719,14 +490,12 @@ pub(crate) async fn publish_route(
     path = "/api/admin/v1/routes/{id}/disable",
     tag = "Routes",
     params(("id" = Uuid, Path, description = "Route asset ID")),
-    request_body = AssetVersionRequest,
     responses(
         (status = 200, description = "Route asset disabled", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or route version", body = ErrorResponse),
+        (status = 400, description = "Invalid path", body = ErrorResponse),
         (status = 404, description = "Route asset not found", body = ErrorResponse),
-        (status = 409, description = "Route current-version conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]
@@ -735,18 +504,8 @@ pub(crate) async fn disable_route(
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
     id: Result<Path<Uuid>, PathRejection>,
-    request: Result<Json<AssetVersionRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    mutate_version(
-        state,
-        principal,
-        headers,
-        AssetKind::Route,
-        id,
-        request,
-        VersionAction::Disable,
-    )
-    .await
+    disable_asset(state, principal, headers, AssetKind::Route, id).await
 }
 
 #[utoipa::path(

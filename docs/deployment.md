@@ -380,11 +380,9 @@ session_idle_minutes = 30
 session_absolute_hours = 8
 cookie_secure = true
 
-# 可选：允许已发布 Provider 使用此引用执行模型发现。
-# [provider_credentials."providers/deepseek"]
-# api_key_file = "/etc/tianqu/secrets/deepseek-api-key"
-# provider = "deepseek"
-# allowed_origin = "https://api.deepseek.com"
+# 可选：数据库中 Provider API Key 的全局加密主密钥（32 字节 Base64 文本）。
+# [credentials]
+# master_key_file = "/etc/tianqu/secrets/tianqu-provider-master-key"
 ```
 
 配置要点：
@@ -395,7 +393,8 @@ cookie_secure = true
 - `database.max_connections × 网关节点数` 必须小于 PostgreSQL 为该产品分配的连接预算。当前建议先单实例运行，多实例上线前另行验收。
 - `assets.refresh_interval_seconds` 必须小于或等于 `assets.max_staleness_seconds`。初始完整快照加载失败会阻止启动；运行期数据库故障只保留仍在陈旧阈值内的上一良好快照，超限后就绪和数据面解析失败关闭。通知不承担跨实例可靠投递。
 - 非回环部署必须提供 `database.url_file` 和 `auth.client_secret_file`，内联 secret 会阻止启动。
-- 需要模型发现时，另建仅服务账户可读的 Provider API Key 文件，并在 `provider_credentials` 中配置与资产完全一致的引用、不可变 Provider 名称及唯一允许的 Origin。Origin 变化必须同步修改运维配置，否则发现失败关闭。文件内容轮换后下一次发现即生效；新增或删除引用映射仍需重启。密钥不能写入 `config.toml`、Provider 表单或仓库。
+- 需要保存或使用 Provider API Key 时，先创建仅服务账户可读的全局主密钥文件（`openssl rand -base64 32`）并在 `[credentials]` 配置 `master_key_file`。Provider API Key 在管理后台填写，服务端加密后按 Provider 存入 PostgreSQL，不回显；修改或轮换 Provider Key 无需重启。主密钥仅支持启动时加载，修改或新增主密钥需重启；更换主密钥会使既有密文无法解密，需要重新录入 Provider API Key。当前尚未接入 KMS/Vault，主密钥文件与数据库备份必须分别保管。
+- 升级时需删除旧的 `[provider_credentials.*]` 配置段（否则因未知字段启动失败），并按迁移结果在管理后台重新录入现存 Provider 的 API Key。
 - 缺少 `database`、`auth`、数据库连接失败、迁移失败或 Dex Discovery 失败都会阻止监听，不会退回匿名模式。
 - 配置不支持热更新，修改后必须重启。
 

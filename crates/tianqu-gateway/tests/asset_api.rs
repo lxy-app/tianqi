@@ -48,43 +48,83 @@ async fn mutate(app: Router, uri: &str, token: &str, body: Value) -> Response {
     call(app, "POST", uri, Some(token), Some(body), true).await
 }
 
-async fn transition(app: Router, resource: &str, id: &str, action: &str, token: &str) -> Response {
-    transition_version(app, resource, id, action, token, 1).await
-}
-
-async fn transition_version(
-    app: Router,
-    resource: &str,
-    id: &str,
-    action: &str,
-    token: &str,
-    version: u64,
-) -> Response {
-    mutate(
-        app,
-        &format!("/api/admin/v1/{resource}/{id}/{action}"),
+async fn create_model(app: &Router, token: &str, name: &str, max_context_tokens: u32) -> Value {
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/models",
         token,
-        json!({"version": version}),
+        json!({
+            "name": name,
+            "capabilities": ["text_chat"],
+            "max_context_tokens": max_context_tokens,
+            "max_request_bytes": 1048576
+        }),
     )
-    .await
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    json_body(response).await
 }
 
-fn assert_directly_published(mutation: &Value, version: usize, release_version: u64) {
-    assert_eq!(mutation["asset"]["current_version"], version as u64);
-    assert_eq!(
-        mutation["asset"]["versions"][version - 1]["state"],
-        "published"
-    );
-    assert_eq!(mutation["release_version"], release_version);
-    assert_eq!(mutation["changed"], true);
+async fn create_provider(app: &Router, token: &str, name: &str) -> Value {
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/providers",
+        token,
+        json!({
+            "name": name,
+            "display_name": "Primary Provider",
+            "protocol": "anthropic_messages",
+            "base_url": "https://provider.example.com",
+            "api_key": "sk-test-primary",
+            "models": [{
+                "upstream_model": "upstream-chat",
+                "display_name": "Upstream Chat",
+                "max_context_tokens": 32000,
+                "max_output_tokens": 8000,
+                "input_modalities": ["text"],
+                "reasoning": {
+                    "levels": [
+                        {"level": "off", "api_value": null},
+                        {"level": "low", "api_value": "low"}
+                    ]
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    json_body(response).await
+}
 
-    let published = &mutation["asset"]["versions"][version - 1];
-    assert!(published["published_by"].is_string());
-    assert!(published["published_at"].is_string());
-    assert_eq!(published["submitted_by"], Value::Null);
-    assert_eq!(published["submitted_at"], Value::Null);
-    assert_eq!(published["reviewed_by"], Value::Null);
-    assert_eq!(published["reviewed_at"], Value::Null);
+fn provider_request(provider: &Value, display_name: &str) -> Value {
+    json!({
+        "protocol": provider["asset"]["definition"]["protocol"],
+        "base_url": provider["asset"]["definition"]["base_url"],
+        "display_name": display_name,
+        "models": request_models(provider)
+    })
+}
+
+fn second_provider_model_request(provider: &Value) -> Vec<Value> {
+    let mut models = request_models(provider);
+    models[0]["display_name"] = json!("Renamed upstream");
+    models
+}
+
+fn request_models(provider: &Value) -> Vec<Value> {
+    provider["asset"]["definition"]["models"]
+        .as_array()
+        .expect("provider models")
+        .iter()
+        .map(|model| {
+            let mut model = model.clone();
+            model
+                .as_object_mut()
+                .expect("provider model object")
+                .remove("position");
+            model
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -139,23 +179,25 @@ async fn asset_reads_and_writes_keep_existing_auth_and_csrf_boundaries() {
 }
 
 #[tokio::test]
-async fn provider_model_discovery_is_admin_only_versioned_and_read_only() {
+async fn provider_model_discovery_is_admin_only_and_read_only() {
     let (viewer_state, viewer_token) = authenticated_asset_state(&["viewer"]).await;
-    let response = mutate(
+    let response = call(
         build_router(viewer_state),
+        "POST",
         &format!(
             "/api/admin/v1/providers/{}/model-discovery",
             uuid::Uuid::new_v4()
         ),
-        &viewer_token,
-        json!({"connection_version": 1}),
+        Some(&viewer_token),
+        None,
+        true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
     let app = build_router(state);
-    let response = mutate(
+    let provider = mutate(
         app.clone(),
         "/api/admin/v1/providers",
         &token,
@@ -163,48 +205,26 @@ async fn provider_model_discovery_is_admin_only_versioned_and_read_only() {
             "name": "primary",
             "protocol": "openai_compatible",
             "base_url": "https://provider.example.com",
-            "credential_ref": "providers/primary",
+            "api_key": "sk-test-primary",
             "models": []
         }),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let provider = json_body(response).await;
+    assert_eq!(provider.status(), StatusCode::OK);
+    let provider = json_body(provider).await;
     let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
     let discovery_path = format!("/api/admin/v1/providers/{provider_id}/model-discovery");
 
-    let response = mutate(
+    let response = call(
         app.clone(),
+        "POST",
         &discovery_path,
-        &token,
-        json!({
-            "connection_version": 1,
+        Some(&token),
+        Some(json!({
             "base_url": "https://attacker.example.com",
             "api_key": "must-not-be-accepted"
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
-
-    let response = mutate(
-        app.clone(),
-        &discovery_path,
-        &token,
-        json!({"connection_version": 2}),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        json_body(response).await["error"]["code"],
-        "provider_connection_changed"
-    );
-
-    let response = mutate(
-        app.clone(),
-        &discovery_path,
-        &token,
-        json!({"connection_version": 1}),
+        })),
+        true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -217,7 +237,6 @@ async fn provider_model_discovery_is_admin_only_versioned_and_read_only() {
     );
     let discovered = json_body(response).await;
     assert_eq!(discovered["provider_id"], provider_id);
-    assert_eq!(discovered["connection_version"], 1);
     assert_eq!(discovered["protocol"], "openai_compatible");
     assert_eq!(discovered["items"][0]["upstream_model"], "deepseek-flash");
     assert_eq!(discovered["items"][0]["display_name"], "DeepSeek Flash");
@@ -225,6 +244,7 @@ async fn provider_model_discovery_is_admin_only_versioned_and_read_only() {
     assert_eq!(discovered["truncated"], false);
     assert!(discovered.get("credential").is_none());
     assert!(discovered.get("api_key").is_none());
+    assert!(discovered.get("connection_version").is_none());
 
     let response = call(
         app,
@@ -236,87 +256,161 @@ async fn provider_model_discovery_is_admin_only_versioned_and_read_only() {
     )
     .await;
     let unchanged = json_body(response).await;
-    assert_eq!(unchanged["current_version"], 1);
-    assert_eq!(unchanged["versions"].as_array().expect("versions").len(), 1);
     assert_eq!(
-        unchanged["versions"][0]["definition"]["models"]
+        unchanged["definition"]["base_url"],
+        "https://provider.example.com/"
+    );
+    assert_eq!(
+        unchanged["definition"]["models"]
             .as_array()
             .expect("models")
             .len(),
         0
     );
+    assert_eq!(unchanged["credential"]["configured"], true);
+    assert!(unchanged.get("versions").is_none());
 }
 
 #[tokio::test]
-async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
+async fn provider_api_keys_are_write_only_origin_bound_and_rotatable() {
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
-    let app = build_router(state.clone());
-    let response = mutate(
-        app.clone(),
-        "/api/admin/v1/models",
-        &token,
-        json!({
-            "name": "chat-default",
-            "capabilities": ["text_chat"],
-            "max_context_tokens": 32000,
-            "max_request_bytes": 1048576
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let model = json_body(response).await;
-    let model_id = model["asset"]["id"].as_str().expect("model ID").to_owned();
-    assert_directly_published(&model, 1, 1);
-
+    let app = build_router(state);
     let response = mutate(
         app.clone(),
         "/api/admin/v1/providers",
         &token,
         json!({
-            "name": "primary",
-            "display_name": "Primary Provider",
-            "protocol": "anthropic_messages",
-            "base_url": "https://provider.example.com",
-            "credential_ref": "providers/primary",
-            "models": [{
-                "upstream_model": "upstream-chat",
-                "display_name": "Upstream Chat",
-                "max_context_tokens": 32000,
-                "max_output_tokens": 8000,
-                "input_modalities": ["text"],
-                "reasoning": {
-                    "levels": [
-                        {"level": "off", "api_value": null},
-                        {"level": "low", "api_value": "low"}
-                    ]
-                }
-            }]
+            "name": "credential-provider",
+            "protocol": "openai_compatible",
+            "base_url": "https://provider.example.com/v1",
+            "api_key": "sk-secret-value",
+            "models": []
         }),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let provider = json_body(response).await;
+    let body = json_body(response).await;
+    assert!(!body.to_string().contains("sk-secret-value"));
+    let provider_id = body["asset"]["id"].as_str().expect("provider ID");
+
+    let response = call(
+        app.clone(),
+        "GET",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let detail = json_body(response).await;
+    assert!(!detail.to_string().contains("sk-secret-value"));
+    assert_eq!(detail["credential"]["configured"], true);
+    assert_eq!(
+        detail["credential"]["origin"],
+        "https://provider.example.com"
+    );
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(json!({
+            "protocol": "openai_compatible",
+            "base_url": "https://provider.example.com/v1",
+            "display_name": "Rotate Without Re-entering",
+            "models": []
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert!(!body.to_string().contains("sk-secret-value"));
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(json!({
+            "protocol": "openai_compatible",
+            "base_url": "https://other.example.com/v1",
+            "display_name": "Origin Changed",
+            "models": []
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "provider_credential_required"
+    );
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(json!({
+            "protocol": "openai_compatible",
+            "base_url": "https://other.example.com/v1",
+            "display_name": "Origin Changed",
+            "api_key": "sk-rotated-value",
+            "models": []
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert!(!body.to_string().contains("sk-rotated-value"));
+
+    let response = call(
+        app,
+        "GET",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let detail = json_body(response).await;
+    assert!(!detail.to_string().contains("sk-rotated-value"));
+    assert_eq!(detail["credential"]["configured"], true);
+    assert_eq!(detail["credential"]["origin"], "https://other.example.com");
+}
+
+#[tokio::test]
+async fn created_assets_reach_the_local_snapshot_and_updates_apply_directly() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+
+    let model = create_model(&app, &token, "chat-default", 32000).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID").to_owned();
+    assert_eq!(model["changed"], true);
+    assert_eq!(model["asset"]["definition"]["max_context_tokens"], 32000);
+    assert!(model.get("release_version").is_none());
+    assert!(model["asset"].get("versions").is_none());
+
+    let provider = create_provider(&app, &token, "primary").await;
     let provider_id = provider["asset"]["id"]
         .as_str()
         .expect("provider ID")
         .to_owned();
-    let provider_model_id =
-        provider["asset"]["versions"][0]["definition"]["models"][0]["provider_model_id"]
-            .as_str()
-            .expect("provider model ID")
-            .to_owned();
-    assert_directly_published(&provider, 1, 2);
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID")
+        .to_owned();
+    assert_eq!(provider["changed"], true);
     assert_eq!(
-        provider["asset"]["versions"][0]["definition"]["display_name"],
+        provider["asset"]["definition"]["display_name"],
         "Primary Provider"
     );
+    assert!(provider["asset"]["definition"].get("credential").is_none());
     assert!(
-        provider["asset"]["versions"][0]["definition"]
-            .get("credential")
-            .is_none()
-    );
-    assert!(
-        provider["asset"]["versions"][0]["definition"]["models"][0]
+        provider["asset"]["definition"]["models"][0]
             .get("credential")
             .is_none()
     );
@@ -339,12 +433,12 @@ async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
     assert_eq!(response.status(), StatusCode::OK);
     let route = json_body(response).await;
     let route_id = route["asset"]["id"].as_str().expect("route ID").to_owned();
-    assert_directly_published(&route, 1, 3);
+    assert_eq!(route["changed"], true);
 
     refresh_asset_snapshot(&state).await;
-    let (selected, release) = snapshot_provider(&state, "chat-default").expect("active route");
+    let (selected, revision) = snapshot_provider(&state, "chat-default").expect("active route");
     assert_eq!(selected.to_string(), provider_id);
-    assert_eq!(release, 3);
+    assert_eq!(revision, 3);
     let response = call(
         app.clone(),
         "GET",
@@ -356,16 +450,14 @@ async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
     .await;
     let snapshot = json_body(response).await;
     assert_eq!(snapshot["health"], "ready");
-    assert_eq!(snapshot["version"], 3);
+    assert_eq!(snapshot["revision"], 3);
 
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/models/{model_id}/draft"),
+        &format!("/api/admin/v1/models/{model_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "capabilities": ["text_chat"],
             "max_context_tokens": 64000,
             "max_request_bytes": 1048576
@@ -375,71 +467,41 @@ async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let updated = json_body(response).await;
-    assert_directly_published(&updated, 2, 4);
+    assert_eq!(updated["changed"], true);
+    assert_eq!(updated["asset"]["definition"]["max_context_tokens"], 64000);
 
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/providers/{provider_id}/draft"),
+        &format!("/api/admin/v1/providers/{provider_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "protocol": "anthropic_messages",
             "base_url": "https://provider.example.com",
-            "credential_ref": "providers/secondary",
-            "display_name": "Primary Provider v2",
-            "models": [{
-                "provider_model_id": provider_model_id,
-                "upstream_model": "upstream-chat",
-                "display_name": "Upstream Chat",
-                "max_context_tokens": 32000,
-                "max_output_tokens": 8000,
-                "input_modalities": ["text"],
-                "reasoning": {
-                    "levels": [
-                        {"level": "off", "api_value": null},
-                        {"level": "low", "api_value": "low"}
-                    ]
-                }
-            }]
+            "display_name": "Primary Provider Updated",
+            "models": second_provider_model_request(&provider)
         })),
         true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let updated = json_body(response).await;
-    assert_directly_published(&updated, 2, 5);
-    assert_eq!(updated["asset"]["versions"][0]["state"], "published");
-
-    let response = call(
-        app.clone(),
-        "GET",
-        &format!("/api/admin/v1/providers/{provider_id}/diff?from_version=1&to_version=2"),
-        Some(&token),
-        None,
-        false,
-    )
-    .await;
-    let diff = json_body(response).await;
-    assert!(
-        diff["changes"]
-            .as_array()
-            .expect("changes")
-            .iter()
-            .any(|change| {
-                change["field"] == "credential_ref" && change["after"] == "providers/secondary"
-            })
+    assert_eq!(updated["changed"], true);
+    assert_eq!(
+        updated["asset"]["definition"]["display_name"],
+        "Primary Provider Updated"
+    );
+    assert_eq!(
+        updated["asset"]["definition"]["models"][0]["provider_model_id"],
+        provider_model_id
     );
 
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/routes/{route_id}/draft"),
+        &format!("/api/admin/v1/routes/{route_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "model_id": model_id,
             "candidates": [{
                 "provider_id": provider_id,
@@ -452,29 +514,47 @@ async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let updated = json_body(response).await;
-    assert_directly_published(&updated, 2, 6);
-    assert_eq!(
-        updated["asset"]["versions"][1]["definition"]["candidates"][0]["weight"],
-        3
-    );
-
-    let response =
-        transition_version(app.clone(), "providers", &provider_id, "publish", &token, 2).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let repeated = json_body(response).await;
-    assert_eq!(repeated["asset"]["current_version"], 2);
-    assert_eq!(repeated["changed"], false);
-    assert_eq!(repeated["release_version"], Value::Null);
+    assert_eq!(updated["changed"], true);
+    assert_eq!(updated["asset"]["definition"]["candidates"][0]["weight"], 3);
 
     refresh_asset_snapshot(&state).await;
-    let (selected, release) = snapshot_provider(&state, "chat-default").expect("updated route");
+    let (selected, revision) = snapshot_provider(&state, "chat-default").expect("updated route");
     assert_eq!(selected.to_string(), provider_id);
-    assert_eq!(release, 6, "idempotent publish must not advance release");
+    assert_eq!(revision, 6);
 
+    let response = call(
+        app.clone(),
+        "GET",
+        &format!("/api/admin/v1/models/{model_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let model = json_body(response).await;
+    assert_eq!(model["definition"]["max_context_tokens"], 64000);
+    assert!(model.get("current_version").is_none());
+    assert!(model.get("versions").is_none());
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(provider_request(
+            &updated_provider(&provider),
+            "Primary Provider Updated",
+        )),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["changed"], false);
+    refresh_asset_snapshot(&state).await;
     let response = call(
         app,
         "GET",
-        "/api/admin/v1/providers?status=published",
+        "/api/admin/v1/providers?status=enabled",
         Some(&token),
         None,
         false,
@@ -482,65 +562,126 @@ async fn created_model_provider_and_route_versions_reach_the_local_snapshot() {
     .await;
     let providers = json_body(response).await;
     assert_eq!(providers["total"], 1);
-    assert_eq!(providers["items"][0]["current_version"], 2);
-    assert_eq!(providers["items"][0]["open_version"], Value::Null);
-    assert_eq!(providers["items"][0]["open_state"], Value::Null);
-    assert_eq!(providers["items"][0]["status"], "published");
+    assert_eq!(providers["items"][0]["status"], "enabled");
+    assert!(providers["items"][0].get("current_version").is_none());
+    assert!(providers["items"][0].get("open_version").is_none());
+}
+
+// The provider definition used for the no-op update above is the original
+// definition with its modified display name and catalog.
+fn updated_provider(provider: &Value) -> Value {
+    let mut updated = provider.clone();
+    updated["asset"]["definition"]["display_name"] = json!("Primary Provider Updated");
+    updated["asset"]["definition"]["models"][0]["display_name"] = json!("Renamed upstream");
+    updated
+}
+
+#[tokio::test]
+async fn disabled_assets_can_be_reenabled_by_saving_their_definition() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+    let model = create_model(&app, &token, "chat-default", 32000).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID").to_owned();
+    let provider = create_provider(&app, &token, "primary").await;
+    let provider_id = provider["asset"]["id"]
+        .as_str()
+        .expect("provider ID")
+        .to_owned();
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID")
+        .to_owned();
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/routes",
+        &token,
+        json!({
+            "name": "chat-route",
+            "model_id": model_id,
+            "candidates": [{
+                "provider_id": provider_id,
+                "provider_model_id": provider_model_id,
+                "weight": 1
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = call(
+        app.clone(),
+        "POST",
+        &format!("/api/admin/v1/providers/{provider_id}/disable"),
+        Some(&token),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let disabled = json_body(response).await;
+    assert_eq!(disabled["changed"], true);
+    assert!(disabled["asset"]["disabled_at"].is_string());
+
+    refresh_asset_snapshot(&state).await;
+    assert!(snapshot_provider(&state, "chat-default").is_none());
+    let response = call(
+        app.clone(),
+        "GET",
+        "/api/admin/v1/asset-snapshot",
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(json_body(response).await["revision"], 4);
+
+    let response = call(
+        app.clone(),
+        "GET",
+        "/api/admin/v1/providers?status=disabled",
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let disabled_page = json_body(response).await;
+    assert_eq!(disabled_page["total"], 1);
+    assert_eq!(disabled_page["items"][0]["status"], "disabled");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(provider_request(&provider, "Primary Provider")),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let enabled = json_body(response).await;
+    assert_eq!(enabled["changed"], true);
+    assert_eq!(enabled["asset"]["disabled_at"], Value::Null);
+    refresh_asset_snapshot(&state).await;
+    let (selected, revision) = snapshot_provider(&state, "chat-default").expect("restored route");
+    assert_eq!(selected.to_string(), provider_id);
+    assert_eq!(revision, 5);
 }
 
 #[tokio::test]
 async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
     let app = build_router(state.clone());
-    let response = mutate(
-        app.clone(),
-        "/api/admin/v1/models",
-        &token,
-        json!({
-            "name": "chat-default",
-            "capabilities": ["text_chat"],
-            "max_context_tokens": 32000,
-            "max_request_bytes": 1048576
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let model = json_body(response).await;
+    let model = create_model(&app, &token, "chat-default", 32000).await;
     let model_id = model["asset"]["id"].as_str().expect("model ID").to_owned();
-    assert_directly_published(&model, 1, 1);
-
-    let response = mutate(
-        app.clone(),
-        "/api/admin/v1/providers",
-        &token,
-        json!({
-            "name": "primary",
-            "display_name": "Primary Provider",
-            "protocol": "anthropic_messages",
-            "base_url": "https://provider.example.com",
-            "credential_ref": "providers/primary",
-            "models": [{
-                "upstream_model": "upstream-chat",
-                "max_context_tokens": 32000,
-                "max_output_tokens": 8000,
-                "input_modalities": ["text"]
-            }]
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let provider = json_body(response).await;
+    let provider = create_provider(&app, &token, "primary").await;
     let provider_id = provider["asset"]["id"]
         .as_str()
         .expect("provider ID")
         .to_owned();
-    let provider_model_id =
-        provider["asset"]["versions"][0]["definition"]["models"][0]["provider_model_id"]
-            .as_str()
-            .expect("provider model ID")
-            .to_owned();
-    assert_directly_published(&provider, 1, 2);
-
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID")
+        .to_owned();
     let response = mutate(
         app.clone(),
         "/api/admin/v1/routes",
@@ -559,19 +700,16 @@ async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     assert_eq!(response.status(), StatusCode::OK);
     let route = json_body(response).await;
     let route_id = route["asset"]["id"].as_str().expect("route ID").to_owned();
-    assert_directly_published(&route, 1, 3);
 
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/providers/{provider_id}/draft"),
+        &format!("/api/admin/v1/providers/{provider_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "protocol": "anthropic_messages",
             "base_url": "https://provider.example.com",
-            "credential_ref": "providers/primary",
+            "api_key": "sk-test-primary",
             "display_name": "Primary Provider",
             "models": []
         })),
@@ -587,11 +725,9 @@ async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/routes/{route_id}/draft"),
+        &format!("/api/admin/v1/routes/{route_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "model_id": model_id,
             "candidates": [{
                 "provider_id": provider_id,
@@ -616,10 +752,8 @@ async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let provider = json_body(response).await;
-    assert_eq!(provider["current_version"], 1);
-    assert_eq!(provider["versions"].as_array().expect("versions").len(), 1);
     assert_eq!(
-        provider["versions"][0]["definition"]["models"]
+        provider["definition"]["models"]
             .as_array()
             .expect("provider models")
             .len(),
@@ -627,7 +761,7 @@ async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     );
 
     let response = call(
-        app,
+        app.clone(),
         "GET",
         &format!("/api/admin/v1/routes/{route_id}"),
         Some(&token),
@@ -637,21 +771,22 @@ async fn removing_a_route_bound_provider_model_is_rejected_during_update() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let route = json_body(response).await;
-    assert_eq!(route["current_version"], 1);
-    assert_eq!(route["versions"].as_array().expect("versions").len(), 1);
     assert_eq!(
-        route["versions"][0]["definition"]["candidates"][0]["provider_model_id"],
+        route["definition"]["candidates"][0]["provider_model_id"],
         provider_model_id
     );
 
     refresh_asset_snapshot(&state).await;
-    let (selected, release) = snapshot_provider(&state, "chat-default").expect("unchanged route");
+    let (selected, revision) = snapshot_provider(&state, "chat-default").expect("unchanged route");
     assert_eq!(selected.to_string(), provider_id);
-    assert_eq!(release, 3, "failed updates must not advance release");
+    assert_eq!(
+        revision, 3,
+        "failed updates must not advance the snapshot revision"
+    );
 }
 
 #[tokio::test]
-async fn invalid_weights_and_versions_never_report_publication_success() {
+async fn invalid_route_inputs_never_report_success() {
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
     let app = build_router(state);
     let response = mutate(
@@ -689,15 +824,24 @@ async fn invalid_weights_and_versions_never_report_publication_success() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(response).await["error"]["code"], "asset_conflict");
 
-    let response = mutate(
+    let response = call(
         app.clone(),
-        "/api/admin/v1/models/00000000-0000-0000-0000-000000000001/publish",
-        &token,
-        json!({"version": 0}),
+        "PUT",
+        "/api/admin/v1/models/00000000-0000-0000-0000-000000000001",
+        Some(&token),
+        Some(json!({
+            "capabilities": ["text_chat"],
+            "max_context_tokens": 32000,
+            "max_request_bytes": 1048576
+        })),
+        true,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(response).await["error"]["code"], "invalid_query");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "asset_not_found"
+    );
 
     let response = call(
         app,
@@ -711,8 +855,55 @@ async fn invalid_weights_and_versions_never_report_publication_success() {
     assert_eq!(
         json_body(response).await["total"],
         0,
-        "failed creates must not leave drafts behind"
+        "failed creates must not leave partial assets behind"
     );
+}
+
+#[tokio::test]
+async fn stale_version_fields_are_rejected_on_update() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state);
+    let model = create_model(&app, &token, "chat-default", 32000).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/models/{model_id}"),
+        Some(&token),
+        Some(json!({
+            "version": 1,
+            "source_state": "published",
+            "capabilities": ["text_chat"],
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
+
+    let provider = create_provider(&app, &token, "primary").await;
+    let provider_id = provider["asset"]["id"]
+        .as_str()
+        .expect("provider ID")
+        .to_owned();
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(json!({
+            "protocol": "anthropic_messages",
+            "base_url": "https://provider.example.com",
+            "display_name": "Missing Catalog"
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
 }
 
 #[tokio::test]
@@ -726,232 +917,44 @@ async fn openai_protocol_uses_the_storage_and_domain_contract_spelling() {
             "name": "openai-primary",
             "protocol": "openai_compatible",
             "base_url": "https://provider.example.com",
-            "credential_ref": "providers/openai-primary"
+            "api_key": "sk-test-openai"
         }),
     )
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let provider = json_body(response).await;
-    assert_directly_published(&provider, 1, 1);
+    assert_eq!(provider["changed"], true);
     assert_eq!(
-        provider["asset"]["versions"][0]["definition"]["protocol"],
+        provider["asset"]["definition"]["protocol"],
         "openai_compatible"
     );
 }
 
 #[tokio::test]
-async fn two_clients_editing_published_v1_cannot_create_v3_or_advance_release() {
-    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
-    let app = build_router(state.clone());
-    let response = mutate(
-        app.clone(),
-        "/api/admin/v1/models",
-        &token,
-        json!({
-            "name": "chat-default",
-            "capabilities": ["text_chat"],
-            "max_context_tokens": 32000,
-            "max_request_bytes": 1048576
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let model = json_body(response).await;
-    let model_id = model["asset"]["id"].as_str().expect("model ID").to_owned();
-    assert_directly_published(&model, 1, 1);
-    let update_path = format!("/api/admin/v1/models/{model_id}/draft");
-
-    let response = call(
-        app.clone(),
-        "PUT",
-        &update_path,
-        Some(&token),
-        Some(json!({
-            "version": 1,
-            "source_state": "published",
-            "capabilities": ["text_chat"],
-            "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
-        })),
-        true,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let first_update = json_body(response).await;
-    assert_directly_published(&first_update, 2, 2);
-
-    let response = call(
-        app.clone(),
-        "PUT",
-        &update_path,
-        Some(&token),
-        Some(json!({
-            "version": 1,
-            "source_state": "published",
-            "capabilities": ["text_chat"],
-            "max_context_tokens": 128000,
-            "max_request_bytes": 1048576
-        })),
-        true,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        json_body(response).await["error"]["code"],
-        "asset_version_conflict"
-    );
-
-    let response = call(
-        app.clone(),
-        "GET",
-        &format!("/api/admin/v1/models/{model_id}"),
-        Some(&token),
-        None,
-        false,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let model = json_body(response).await;
-    assert_eq!(model["current_version"], 2);
-    assert_eq!(model["versions"].as_array().expect("versions").len(), 2);
-    assert_eq!(
-        model["versions"][1]["definition"]["max_context_tokens"],
-        64000
-    );
-
-    refresh_asset_snapshot(&state).await;
-    let response = call(
-        app,
-        "GET",
-        "/api/admin/v1/asset-snapshot",
-        Some(&token),
-        None,
-        false,
-    )
-    .await;
-    let snapshot = json_body(response).await;
-    assert_eq!(
-        snapshot["version"], 2,
-        "stale source must not create release 3"
-    );
-}
-
-#[tokio::test]
-async fn draft_updates_require_source_version_and_source_state() {
-    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
-    let app = build_router(state);
-    let id = "00000000-0000-0000-0000-000000000001";
-    let updates = [
-        (
-            "models",
-            json!({
-                "version": 1,
-                "source_state": "published",
-                "capabilities": ["text_chat"],
-                "max_context_tokens": 32000,
-                "max_request_bytes": 1048576
-            }),
-        ),
-        (
-            "providers",
-            json!({
-                "version": 1,
-                "source_state": "published",
-                "protocol": "anthropic_messages",
-                "base_url": "https://provider.example.com",
-                "credential_ref": "providers/primary"
-            }),
-        ),
-        (
-            "routes",
-            json!({
-                "version": 1,
-                "source_state": "published",
-                "model_id": id,
-                "candidates": [{
-                    "provider_id": "00000000-0000-0000-0000-000000000002",
-                    "provider_model_id": "00000000-0000-0000-0000-000000000003",
-                    "weight": 1
-                }]
-            }),
-        ),
-    ];
-
-    for (resource, body) in updates {
-        let path = format!("/api/admin/v1/{resource}/{id}/draft");
-        let mut missing_version = body.clone();
-        missing_version
-            .as_object_mut()
-            .expect("update object")
-            .remove("version");
-        let response = call(
-            app.clone(),
-            "PUT",
-            &path,
-            Some(&token),
-            Some(missing_version),
-            true,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{resource}");
-        assert_eq!(
-            json_body(response).await["error"]["code"],
-            "invalid_body",
-            "{resource} missing version"
-        );
-
-        let mut missing_source_state = body.clone();
-        missing_source_state
-            .as_object_mut()
-            .expect("update object")
-            .remove("source_state");
-        let response = call(
-            app.clone(),
-            "PUT",
-            &path,
-            Some(&token),
-            Some(missing_source_state),
-            true,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{resource}");
-        assert_eq!(
-            json_body(response).await["error"]["code"],
-            "invalid_body",
-            "{resource} missing source_state"
-        );
-
-        let mut zero_version = body;
-        zero_version["version"] = json!(0);
-        assert_eq!(zero_version["source_state"], "published");
-        let response = call(
-            app.clone(),
-            "PUT",
-            &path,
-            Some(&token),
-            Some(zero_version),
-            true,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{resource}");
-        assert_eq!(
-            json_body(response).await["error"]["code"],
-            "invalid_query",
-            "{resource} zero version"
-        );
-    }
-}
-
-#[tokio::test]
-async fn retired_review_routes_return_json_not_found_for_authenticated_admins() {
+async fn retired_version_and_review_routes_return_json_not_found_for_authenticated_admins() {
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
     let app = build_router(state);
     let id = "00000000-0000-0000-0000-000000000001";
 
     for resource in ["models", "providers", "routes"] {
-        for action in ["review", "approve", "reject"] {
-            let response = transition(app.clone(), resource, id, action, &token).await;
+        for (method, action) in [
+            ("PUT", "draft"),
+            ("GET", "diff"),
+            ("POST", "publish"),
+            ("POST", "review"),
+            ("POST", "approve"),
+            ("POST", "reject"),
+        ] {
+            let response = call(
+                app.clone(),
+                method,
+                &format!("/api/admin/v1/{resource}/{id}/{action}"),
+                Some(&token),
+                None,
+                true,
+            )
+            .await;
             assert_eq!(
                 response.status(),
                 StatusCode::NOT_FOUND,
@@ -978,7 +981,7 @@ async fn unsafe_provider_targets_are_rejected_on_create_and_update() {
             "name": "unsafe-create",
             "protocol": "anthropic_messages",
             "base_url": "https://169.254.169.254/latest/meta-data",
-            "credential_ref": "providers/unsafe-create"
+            "api_key": "sk-test-unsafe"
         }),
     )
     .await;
@@ -993,7 +996,7 @@ async fn unsafe_provider_targets_are_rejected_on_create_and_update() {
             "name": "primary",
             "protocol": "anthropic_messages",
             "base_url": "https://provider.example.com",
-            "credential_ref": "providers/primary"
+            "api_key": "sk-test-primary"
         }),
     )
     .await;
@@ -1003,20 +1006,18 @@ async fn unsafe_provider_targets_are_rejected_on_create_and_update() {
         .as_str()
         .expect("provider ID")
         .to_owned();
-    assert_directly_published(&provider, 1, 1);
 
     let response = call(
         app.clone(),
         "PUT",
-        &format!("/api/admin/v1/providers/{provider_id}/draft"),
+        &format!("/api/admin/v1/providers/{provider_id}"),
         Some(&token),
         Some(json!({
-            "version": 1,
-            "source_state": "published",
             "protocol": "anthropic_messages",
             "base_url": "https://169.254.169.254/latest/meta-data",
-            "credential_ref": "providers/primary",
-            "display_name": "Unsafe update"
+            "api_key": "sk-test-primary",
+            "display_name": "Unsafe update",
+            "models": []
         })),
         true,
     )
@@ -1035,10 +1036,9 @@ async fn unsafe_provider_targets_are_rejected_on_create_and_update() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let provider = json_body(response).await;
-    assert_eq!(provider["current_version"], 1);
-    assert_eq!(provider["versions"].as_array().expect("versions").len(), 1);
     assert_eq!(
-        provider["versions"][0]["definition"]["base_url"],
+        provider["definition"]["base_url"],
         "https://provider.example.com/"
     );
+    assert!(provider.get("versions").is_none());
 }

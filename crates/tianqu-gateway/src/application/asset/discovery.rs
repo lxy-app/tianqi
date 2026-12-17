@@ -12,7 +12,7 @@ use super::{AssetStore, AuditContext, ProviderTargetError, ProviderTargetValidat
 use crate::domain::{
     asset::{
         AssetDefinition, AssetKind, InputModality, ProviderBaseUrl, ProviderDefinition,
-        ProviderProtocol, ReasoningLevelKey, ReviewState,
+        ProviderProtocol, ReasoningLevelKey,
     },
     identity::{ManagementRole, Principal},
 };
@@ -40,10 +40,8 @@ impl ProviderApiKey {
 pub(crate) struct ProviderConnection {
     pub(crate) provider_id: Uuid,
     pub(crate) provider_name: String,
-    pub(crate) version: u64,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) base_url: ProviderBaseUrl,
-    pub(crate) credential_ref: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,7 +69,6 @@ pub(crate) struct DiscoveredModels {
 #[derive(Clone, Debug)]
 pub(crate) struct ProviderDiscoveryResult {
     pub(crate) provider_id: Uuid,
-    pub(crate) connection_version: u64,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) items: Vec<DiscoveredModel>,
     pub(crate) truncated: bool,
@@ -84,8 +81,8 @@ pub(crate) enum DiscoveryError {
     Forbidden,
     #[error("the provider was not found")]
     NotFound,
-    #[error("the provider has no enabled published connection")]
-    ConnectionNotPublished,
+    #[error("the provider has no enabled connection")]
+    ConnectionUnavailable,
     #[error("the provider connection changed")]
     ConnectionChanged,
     #[error("the provider credential is unavailable")]
@@ -111,7 +108,7 @@ impl DiscoveryError {
         match self {
             Self::Forbidden => "forbidden",
             Self::NotFound => "provider_not_found",
-            Self::ConnectionNotPublished => "provider_connection_not_published",
+            Self::ConnectionUnavailable => "provider_connection_unavailable",
             Self::ConnectionChanged => "provider_connection_changed",
             Self::CredentialUnavailable => "credential_unavailable",
             Self::Unsupported => "model_discovery_unsupported",
@@ -146,7 +143,6 @@ pub(crate) trait ProviderModelDiscovery: Send + Sync {
 pub(crate) struct DiscoveryAudit {
     pub(crate) context: AuditContext,
     pub(crate) provider_id: Uuid,
-    pub(crate) connection_version: u64,
     pub(crate) protocol: ProviderProtocol,
     pub(crate) result: &'static str,
     pub(crate) item_count: Option<usize>,
@@ -193,13 +189,9 @@ impl DiscoverProviderModels {
         &self,
         principal: &Principal,
         provider_id: Uuid,
-        connection_version: u64,
         request_id: String,
     ) -> Result<ProviderDiscoveryResult, DiscoveryError> {
         self.require_administrator(principal)?;
-        if connection_version == 0 {
-            return Err(DiscoveryError::ConnectionChanged);
-        }
         self.check_throttle(principal.user_id, provider_id)?;
         let _permit = self
             .concurrency
@@ -212,20 +204,12 @@ impl DiscoverProviderModels {
             .await
             .map_err(|_| DiscoveryError::StoreUnavailable)?
             .ok_or(DiscoveryError::NotFound)?;
-        let current = published_provider(&asset, connection_version)?;
-        if let Some(open) = asset.open_version()
-            && let AssetDefinition::Provider(open) = &open.definition
-            && connection_changed(open, current)
-        {
-            return Err(DiscoveryError::ConnectionChanged);
-        }
+        let current = current_provider(&asset)?;
         let connection = ProviderConnection {
             provider_id,
             provider_name: asset.name.clone(),
-            version: connection_version,
             protocol: current.protocol,
             base_url: current.base_url.clone(),
-            credential_ref: current.credential_ref.clone(),
         };
         let started = Instant::now();
         let result = self.execute(&connection, current).await;
@@ -235,7 +219,6 @@ impl DiscoverProviderModels {
                 request_id,
             },
             provider_id,
-            connection_version,
             protocol: current.protocol,
             result: match &result {
                 Ok(_) => "success",
@@ -270,12 +253,11 @@ impl DiscoverProviderModels {
             .await
             .map_err(|_| DiscoveryError::StoreUnavailable)?
             .ok_or(DiscoveryError::ConnectionChanged)?;
-        if published_provider(&current, connection.version)? != expected {
+        if current_provider(&current)? != expected {
             return Err(DiscoveryError::ConnectionChanged);
         }
         Ok(ProviderDiscoveryResult {
             provider_id: connection.provider_id,
-            connection_version: connection.version,
             protocol: connection.protocol,
             items: discovered.items,
             truncated: discovered.truncated,
@@ -300,30 +282,16 @@ impl DiscoverProviderModels {
     }
 }
 
-fn published_provider(
+fn current_provider(
     asset: &crate::domain::asset::Asset,
-    expected_version: u64,
 ) -> Result<&ProviderDefinition, DiscoveryError> {
     if asset.disabled_at.is_some() {
-        return Err(DiscoveryError::ConnectionNotPublished);
+        return Err(DiscoveryError::ConnectionUnavailable);
     }
-    let current = asset
-        .current_version()
-        .filter(|version| version.state == ReviewState::Published)
-        .ok_or(DiscoveryError::ConnectionNotPublished)?;
-    if current.version != expected_version {
-        return Err(DiscoveryError::ConnectionChanged);
-    }
-    let AssetDefinition::Provider(provider) = &current.definition else {
+    let AssetDefinition::Provider(provider) = &asset.definition else {
         return Err(DiscoveryError::NotFound);
     };
     Ok(provider)
-}
-
-fn connection_changed(candidate: &ProviderDefinition, published: &ProviderDefinition) -> bool {
-    candidate.protocol != published.protocol
-        || candidate.base_url != published.base_url
-        || candidate.credential_ref != published.credential_ref
 }
 
 #[derive(Default)]
@@ -369,10 +337,9 @@ mod tests {
         application::asset::{
             AssetApplicationError, AssetListQuery, AssetPage, AssetWriteTransaction,
         },
-        domain::asset::{Asset, AssetVersion},
+        domain::asset::Asset,
     };
 
-    const CONNECTION_VERSION: u64 = 7;
     type Events = Arc<Mutex<Vec<&'static str>>>;
     type StoreResponse = Result<Option<Asset>, AssetApplicationError>;
 
@@ -442,6 +409,16 @@ mod tests {
             _: Uuid,
         ) -> Result<Box<dyn AssetWriteTransaction>, AssetApplicationError> {
             Err(AssetApplicationError::StoreUnavailable)
+        }
+
+        async fn provider_credential(
+            &self,
+            _: Uuid,
+        ) -> Result<
+            Option<crate::application::asset::StoredProviderCredential>,
+            AssetApplicationError,
+        > {
+            Ok(None)
         }
     }
 
@@ -642,45 +619,25 @@ mod tests {
         ProviderDefinition {
             protocol: ProviderProtocol::OpenAiCompatible,
             base_url: ProviderBaseUrl::parse("https://provider.example.com").expect("valid URL"),
-            credential_ref: "providers/primary".to_owned(),
             display_name: Some("Primary".to_owned()),
             models: Vec::new(),
         }
     }
 
-    fn asset_with_version(version: u64, state: ReviewState, current_version: Option<u64>) -> Asset {
-        let mut asset = Asset::new(
+    fn provider_asset() -> Asset {
+        provider_asset_with(provider_definition())
+    }
+
+    fn provider_asset_with(definition: ProviderDefinition) -> Asset {
+        Asset::create(
             Uuid::new_v4(),
             "default".to_owned(),
             AssetKind::Provider,
             "primary".to_owned(),
+            AssetDefinition::Provider(definition),
             OffsetDateTime::UNIX_EPOCH,
         )
-        .expect("provider asset");
-        asset.current_version = current_version;
-        asset.versions.insert(
-            version,
-            AssetVersion {
-                version,
-                state,
-                definition: AssetDefinition::Provider(provider_definition()),
-                submitted_by: None,
-                submitted_at: None,
-                reviewed_by: None,
-                reviewed_at: None,
-                published_by: None,
-                published_at: None,
-            },
-        );
-        asset
-    }
-
-    fn published_asset() -> Asset {
-        asset_with_version(
-            CONNECTION_VERSION,
-            ReviewState::Published,
-            Some(CONNECTION_VERSION),
-        )
+        .expect("provider asset")
     }
 
     fn discovered_models() -> DiscoveredModels {
@@ -708,12 +665,7 @@ mod tests {
         for role in [ManagementRole::Viewer, ManagementRole::Auditor] {
             let result = fixture
                 .service
-                .discover(
-                    &principal(role),
-                    provider_id,
-                    CONNECTION_VERSION,
-                    "req-forbidden".to_owned(),
-                )
+                .discover(&principal(role), provider_id, "req-forbidden".to_owned())
                 .await;
             assert_eq!(result.err(), Some(DiscoveryError::Forbidden));
         }
@@ -730,7 +682,6 @@ mod tests {
             .discover(
                 &principal(ManagementRole::PlatformAdmin),
                 Uuid::new_v4(),
-                CONNECTION_VERSION,
                 "req-missing".to_owned(),
             )
             .await;
@@ -741,28 +692,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_without_a_published_version_is_rejected() {
-        let asset = asset_with_version(CONNECTION_VERSION, ReviewState::Draft, None);
-        let provider_id = asset.id;
-        let fixture = Fixture::new(FakeStore::with_asset(asset));
-        let result = fixture
-            .service
-            .discover(
-                &principal(ManagementRole::PlatformAdmin),
-                provider_id,
-                CONNECTION_VERSION,
-                "req-unpublished".to_owned(),
-            )
-            .await;
-
-        assert_eq!(result.err(), Some(DiscoveryError::ConnectionNotPublished));
-        assert_eq!(fixture.store.calls(), 1);
-        fixture.assert_no_execution();
-    }
-
-    #[tokio::test]
     async fn disabled_provider_is_rejected() {
-        let mut asset = published_asset();
+        let mut asset = provider_asset();
         let provider_id = asset.id;
         asset.disabled_at = Some(OffsetDateTime::UNIX_EPOCH);
         let fixture = Fixture::new(FakeStore::with_asset(asset));
@@ -771,39 +702,18 @@ mod tests {
             .discover(
                 &principal(ManagementRole::PlatformAdmin),
                 provider_id,
-                CONNECTION_VERSION,
                 "req-disabled".to_owned(),
             )
             .await;
 
-        assert_eq!(result.err(), Some(DiscoveryError::ConnectionNotPublished));
+        assert_eq!(result.err(), Some(DiscoveryError::ConnectionUnavailable));
         assert_eq!(fixture.store.calls(), 1);
         fixture.assert_no_execution();
     }
 
     #[tokio::test]
-    async fn mismatched_connection_version_is_rejected_before_execution() {
-        let asset = published_asset();
-        let provider_id = asset.id;
-        let fixture = Fixture::new(FakeStore::with_asset(asset));
-        let result = fixture
-            .service
-            .discover(
-                &principal(ManagementRole::PlatformAdmin),
-                provider_id,
-                CONNECTION_VERSION + 1,
-                "req-version".to_owned(),
-            )
-            .await;
-
-        assert_eq!(result.err(), Some(DiscoveryError::ConnectionChanged));
-        assert_eq!(fixture.store.calls(), 1);
-        fixture.assert_no_execution();
-    }
-
-    #[tokio::test]
-    async fn success_orders_execution_rechecks_the_version_and_records_the_result() {
-        let asset = published_asset();
+    async fn success_orders_execution_rechecks_the_connection_and_records_the_result() {
+        let asset = provider_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         let actor = principal(ManagementRole::PlatformAdmin);
@@ -812,12 +722,7 @@ mod tests {
 
         let result = fixture
             .service
-            .discover(
-                &actor,
-                provider_id,
-                CONNECTION_VERSION,
-                "req-success".to_owned(),
-            )
+            .discover(&actor, provider_id, "req-success".to_owned())
             .await
             .expect("discovery succeeds");
         let wall_elapsed = wall_started.elapsed();
@@ -825,7 +730,6 @@ mod tests {
 
         let expected = discovered_models();
         assert_eq!(result.provider_id, provider_id);
-        assert_eq!(result.connection_version, CONNECTION_VERSION);
         assert_eq!(result.protocol, ProviderProtocol::OpenAiCompatible);
         assert_eq!(result.items, expected.items);
         assert_eq!(result.truncated, expected.truncated);
@@ -856,8 +760,6 @@ mod tests {
         let connection = &connections[0];
         assert_eq!(connection.provider_id, provider_id);
         assert_eq!(connection.provider_name, "primary");
-        assert_eq!(connection.version, CONNECTION_VERSION);
-        assert_eq!(connection.credential_ref, "providers/primary");
 
         let audits = fixture.audit.audits.lock().expect("audits");
         assert_eq!(audits.len(), 1);
@@ -865,7 +767,6 @@ mod tests {
         assert_eq!(audit.context.actor_user_id, actor.user_id);
         assert_eq!(audit.context.request_id, "req-success");
         assert_eq!(audit.provider_id, provider_id);
-        assert_eq!(audit.connection_version, CONNECTION_VERSION);
         assert_eq!(audit.protocol, ProviderProtocol::OpenAiCompatible);
         assert_eq!(audit.result, "success");
         assert_eq!(audit.item_count, Some(1));
@@ -875,7 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn credential_failure_never_reaches_the_upstream() {
-        let asset = published_asset();
+        let asset = provider_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         fixture
@@ -887,7 +788,6 @@ mod tests {
             .discover(
                 &principal(ManagementRole::PlatformAdmin),
                 provider_id,
-                CONNECTION_VERSION,
                 "req-credential".to_owned(),
             )
             .await;
@@ -909,14 +809,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_version_change_during_discovery_returns_connection_changed() {
-        let original = published_asset();
+    async fn a_connection_change_during_discovery_returns_connection_changed() {
+        let original = provider_asset();
         let provider_id = original.id;
-        let mut changed = asset_with_version(
-            CONNECTION_VERSION + 1,
-            ReviewState::Published,
-            Some(CONNECTION_VERSION + 1),
-        );
+        let mut changed = provider_asset_with(ProviderDefinition {
+            protocol: ProviderProtocol::OpenAiCompatible,
+            base_url: ProviderBaseUrl::parse("https://changed.example.com").expect("valid URL"),
+            display_name: None,
+            models: Vec::new(),
+        });
         changed.id = provider_id;
         let fixture = Fixture::new(FakeStore::with_responses(vec![
             Ok(Some(original)),
@@ -928,7 +829,6 @@ mod tests {
             .discover(
                 &principal(ManagementRole::PlatformAdmin),
                 provider_id,
-                CONNECTION_VERSION,
                 "req-changed".to_owned(),
             )
             .await;
@@ -955,7 +855,7 @@ mod tests {
 
     #[tokio::test]
     async fn audit_failure_does_not_return_a_false_success() {
-        let asset = published_asset();
+        let asset = provider_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         fixture.audit.fail_with(DiscoveryError::StoreUnavailable);
@@ -965,7 +865,6 @@ mod tests {
             .discover(
                 &principal(ManagementRole::PlatformAdmin),
                 provider_id,
-                CONNECTION_VERSION,
                 "req-audit-failure".to_owned(),
             )
             .await;
@@ -982,7 +881,7 @@ mod tests {
     async fn throttle_is_bounded_and_rate_limits_before_storage() {
         // The throttle uses std::time::Instant, so Tokio's paused clock cannot advance it.
         // Exercise the window by count without advancing time.
-        let asset = published_asset();
+        let asset = provider_asset();
         let provider_id = asset.id;
         let fixture = Fixture::new(FakeStore::with_asset(asset));
         let actor = principal(ManagementRole::PlatformAdmin);
@@ -990,12 +889,7 @@ mod tests {
         for _ in 0..MAX_DISCOVERIES_PER_WINDOW {
             fixture
                 .service
-                .discover(
-                    &actor,
-                    provider_id,
-                    CONNECTION_VERSION,
-                    "req-within-window".to_owned(),
-                )
+                .discover(&actor, provider_id, "req-within-window".to_owned())
                 .await
                 .expect("request within the discovery window succeeds");
         }
@@ -1007,12 +901,7 @@ mod tests {
 
         let result = fixture
             .service
-            .discover(
-                &actor,
-                provider_id,
-                CONNECTION_VERSION,
-                "req-rate-limited".to_owned(),
-            )
+            .discover(&actor, provider_id, "req-rate-limited".to_owned())
             .await;
 
         assert_eq!(result.err(), Some(DiscoveryError::RateLimited));

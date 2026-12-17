@@ -60,23 +60,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_model"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/models/{id}/diff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["diff_model"];
-        put?: never;
+        put: operations["update_model"];
         post?: never;
         delete?: never;
         options?: never;
@@ -94,38 +78,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["disable_model"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/models/{id}/draft": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_model_draft"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/models/{id}/publish": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["publish_model"];
         delete?: never;
         options?: never;
         head?: never;
@@ -173,23 +125,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_provider"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/providers/{id}/diff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["diff_provider"];
-        put?: never;
+        put: operations["update_provider"];
         post?: never;
         delete?: never;
         options?: never;
@@ -213,22 +149,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/v1/providers/{id}/draft": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_provider_draft"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/admin/v1/providers/{id}/model-discovery": {
         parameters: {
             query?: never;
@@ -239,22 +159,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["discover_provider_models"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/providers/{id}/publish": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["publish_provider"];
         delete?: never;
         options?: never;
         head?: never;
@@ -285,23 +189,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_route"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/routes/{id}/diff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["diff_route"];
-        put?: never;
+        put: operations["update_route"];
         post?: never;
         delete?: never;
         options?: never;
@@ -319,38 +207,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["disable_route"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/routes/{id}/draft": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_route_draft"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/v1/routes/{id}/publish": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["publish_route"];
         delete?: never;
         options?: never;
         head?: never;
@@ -489,21 +345,7 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        AssetChangeResponse: {
-            after?: string | null;
-            before?: string | null;
-            field: string;
-        };
         AssetDefinitionResponse: components["schemas"]["ModelDefinitionResponse"] | components["schemas"]["ProviderDefinitionResponse"] | components["schemas"]["RouteDefinitionResponse"];
-        AssetDiffResponse: {
-            /** Format: uuid */
-            asset_id: string;
-            changes: components["schemas"]["AssetChangeResponse"][];
-            /** Format: int64 */
-            from_version?: number | null;
-            /** Format: int64 */
-            to_version: number;
-        };
         /** @enum {string} */
         AssetKindDto: "model" | "provider" | "route";
         AssetListResponse: {
@@ -518,13 +360,11 @@ export interface components {
         AssetMutationResponse: {
             asset: components["schemas"]["AssetResponse"];
             changed: boolean;
-            /** Format: int64 */
-            release_version?: number | null;
         };
         AssetResponse: {
             created_at: string;
-            /** Format: int64 */
-            current_version?: number | null;
+            credential?: components["schemas"]["ProviderCredentialStatusResponse"] | null;
+            definition: components["schemas"]["AssetDefinitionResponse"];
             disabled_at?: string | null;
             /** Format: uuid */
             id: string;
@@ -532,7 +372,6 @@ export interface components {
             name: string;
             tenant: string;
             updated_at: string;
-            versions: components["schemas"]["VersionResponse"][];
         };
         AssetSnapshotResponse: {
             health: components["schemas"]["SnapshotHealthDto"];
@@ -541,29 +380,20 @@ export interface components {
             max_staleness_seconds: number;
             refreshed_at?: string | null;
             /** Format: int64 */
-            version?: number | null;
+            revision?: number | null;
         };
         /** @enum {string} */
-        AssetStatusDto: "draft" | "published" | "disabled";
+        AssetStatusDto: "enabled" | "disabled";
         AssetSummaryResponse: {
             created_at: string;
-            /** Format: int64 */
-            current_version?: number | null;
             disabled_at?: string | null;
             display_name?: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["AssetKindDto"];
             name: string;
-            open_state?: components["schemas"]["ReviewStateDto"] | null;
-            /** Format: int64 */
-            open_version?: number | null;
             status: components["schemas"]["AssetStatusDto"];
             updated_at: string;
-        };
-        AssetVersionRequest: {
-            /** Format: int64 */
-            version: number;
         };
         AuditEventResponse: {
             /** Format: uuid */
@@ -598,8 +428,8 @@ export interface components {
             name: string;
         };
         CreateProviderRequest: {
+            api_key?: string | null;
             base_url: string;
-            credential_ref: string;
             display_name?: string | null;
             models?: components["schemas"]["ProviderModelRequest"][];
             name: string;
@@ -641,13 +471,7 @@ export interface components {
             reasoning_levels: components["schemas"]["ProviderReasoningLevelResponse"][];
             upstream_model: string;
         };
-        ModelDiscoveryRequest: {
-            /** Format: int64 */
-            connection_version: number;
-        };
         ModelDiscoveryResponse: {
-            /** Format: int64 */
-            connection_version: number;
             fetched_at: string;
             items: components["schemas"]["ModelDiscoveryItemResponse"][];
             protocol: components["schemas"]["ProviderProtocolDto"];
@@ -661,9 +485,13 @@ export interface components {
             status: string;
             version: string;
         };
+        ProviderCredentialStatusResponse: {
+            configured: boolean;
+            origin?: string | null;
+            updated_at?: string | null;
+        };
         ProviderDefinitionResponse: {
             base_url: string;
-            credential_ref: string;
             display_name?: string | null;
             models: components["schemas"]["ProviderModelResponse"][];
             protocol: components["schemas"]["ProviderProtocolDto"];
@@ -712,8 +540,6 @@ export interface components {
         };
         /** @enum {string} */
         ReasoningLevelKeyDto: "off" | "low" | "medium" | "high" | "max";
-        /** @enum {string} */
-        ReviewStateDto: "draft" | "published";
         RouteCandidateRequest: {
             /** Format: uuid */
             provider_id: string;
@@ -743,36 +569,27 @@ export interface components {
         SnapshotFailureDto: "load" | "validation" | "target";
         /** @enum {string} */
         SnapshotHealthDto: "ready" | "stale" | "unavailable";
-        UpdateModelDraftRequest: {
+        UpdateModelRequest: {
             capabilities: components["schemas"]["ModelCapabilityDto"][];
             /** Format: int32 */
             max_context_tokens: number;
             /** Format: int32 */
             max_request_bytes: number;
-            source_state: components["schemas"]["ReviewStateDto"];
-            /** Format: int64 */
-            version: number;
         };
-        UpdateProviderDraftRequest: {
+        UpdateProviderRequest: {
+            api_key?: string | null;
             base_url: string;
-            credential_ref: string;
             display_name?: string | null;
-            models?: components["schemas"]["ProviderModelRequest"][] | null;
+            models: components["schemas"]["ProviderModelRequest"][];
             protocol: components["schemas"]["ProviderProtocolDto"];
-            source_state: components["schemas"]["ReviewStateDto"];
-            /** Format: int64 */
-            version: number;
         };
         UpdateRolesRequest: {
             roles: components["schemas"]["ManagementRoleDto"][];
         };
-        UpdateRouteDraftRequest: {
+        UpdateRouteRequest: {
             candidates: components["schemas"]["RouteCandidateRequest"][];
             /** Format: uuid */
             model_id: string;
-            source_state: components["schemas"]["ReviewStateDto"];
-            /** Format: int64 */
-            version: number;
         };
         UpdateStatusRequest: {
             status: components["schemas"]["UserStatusDto"];
@@ -810,21 +627,6 @@ export interface components {
         };
         /** @enum {string} */
         UserStatusDto: "active" | "disabled";
-        VersionResponse: {
-            definition: components["schemas"]["AssetDefinitionResponse"];
-            published_at?: string | null;
-            /** Format: uuid */
-            published_by?: string | null;
-            reviewed_at?: string | null;
-            /** Format: uuid */
-            reviewed_by?: string | null;
-            state: components["schemas"]["ReviewStateDto"];
-            submitted_at?: string | null;
-            /** Format: uuid */
-            submitted_by?: string | null;
-            /** Format: int64 */
-            version: number;
-        };
     };
     responses: never;
     parameters: never;
@@ -1018,7 +820,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created and published model version */
+            /** @description Created model asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1054,7 +856,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Model name or version conflict */
+            /** @description Model name conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1142,87 +944,7 @@ export interface operations {
             };
         };
     };
-    diff_model: {
-        parameters: {
-            query?: {
-                from_version?: number;
-                to_version?: number;
-            };
-            header?: never;
-            path: {
-                /** @description Model asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Model definition diff */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetDiffResponse"];
-                };
-            };
-            /** @description Invalid path or diff query */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No management role */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Model asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Requested model versions cannot be diffed */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    disable_model: {
+    update_model: {
         parameters: {
             query?: never;
             header?: never;
@@ -1234,92 +956,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
+                "application/json": components["schemas"]["UpdateModelRequest"];
             };
         };
         responses: {
-            /** @description Model asset disabled */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetMutationResponse"];
-                };
-            };
-            /** @description Invalid path, body, or model version */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Platform administrator required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Model asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Model current-version conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_model_draft: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Model asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateModelDraftRequest"];
-            };
-        };
-        responses: {
-            /** @description Updated and published model version */
+            /** @description Updated model asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1364,7 +1005,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Model version or publication state conflict */
+            /** @description Model references or concurrent change conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1384,7 +1025,7 @@ export interface operations {
             };
         };
     };
-    publish_model: {
+    disable_model: {
         parameters: {
             query?: never;
             header?: never;
@@ -1394,13 +1035,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Model version published */
+            /** @description Model asset disabled */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1409,7 +1046,7 @@ export interface operations {
                     "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
-            /** @description Invalid path, body, or model version */
+            /** @description Invalid path */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1438,15 +1075,6 @@ export interface operations {
             };
             /** @description Model asset not found */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Model version, publication state, or release conflict */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1586,7 +1214,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created and published provider version */
+            /** @description Created provider asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1622,7 +1250,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider name or version conflict */
+            /** @description Provider name conflict or unsafe target */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1710,87 +1338,7 @@ export interface operations {
             };
         };
     };
-    diff_provider: {
-        parameters: {
-            query?: {
-                from_version?: number;
-                to_version?: number;
-            };
-            header?: never;
-            path: {
-                /** @description Provider asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Provider definition diff */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetDiffResponse"];
-                };
-            };
-            /** @description Invalid path or diff query */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No management role */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Provider asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Requested provider versions cannot be diffed */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    disable_provider: {
+    update_provider: {
         parameters: {
             query?: never;
             header?: never;
@@ -1802,92 +1350,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
+                "application/json": components["schemas"]["UpdateProviderRequest"];
             };
         };
         responses: {
-            /** @description Provider asset disabled */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetMutationResponse"];
-                };
-            };
-            /** @description Invalid path, body, or provider version */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Platform administrator required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Provider asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Provider current-version conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_provider_draft: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Provider asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateProviderDraftRequest"];
-            };
-        };
-        responses: {
-            /** @description Updated and published provider version */
+            /** @description Updated provider asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1932,7 +1399,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider version or publication state conflict */
+            /** @description Provider references, target, or concurrent change conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1941,7 +1408,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Asset storage unavailable */
+            /** @description Asset storage or target validation unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1952,7 +1419,7 @@ export interface operations {
             };
         };
     };
-    discover_provider_models: {
+    disable_provider: {
         parameters: {
             query?: never;
             header?: never;
@@ -1962,22 +1429,18 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ModelDiscoveryRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Discovered upstream models */
+            /** @description Provider asset disabled */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ModelDiscoveryResponse"];
+                    "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
-            /** @description Invalid provider ID or connection version */
+            /** @description Invalid path */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2013,7 +1476,75 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider connection is unpublished, disabled, changed, or unsupported */
+            /** @description Asset storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    discover_provider_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Provider asset ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discovered upstream models */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelDiscoveryResponse"];
+                };
+            };
+            /** @description Invalid provider ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider asset not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider connection is disabled, changed, or unsupported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2051,87 +1582,6 @@ export interface operations {
             };
             /** @description Upstream discovery timed out */
             504: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    publish_provider: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Provider asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
-            };
-        };
-        responses: {
-            /** @description Provider version published */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetMutationResponse"];
-                };
-            };
-            /** @description Invalid path, body, or provider version */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Platform administrator required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Provider asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Provider version, target, or release conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage or target validation unavailable */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2215,7 +1665,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created and published route version */
+            /** @description Created route asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2251,7 +1701,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Route name or version conflict */
+            /** @description Route name or reference conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2339,87 +1789,7 @@ export interface operations {
             };
         };
     };
-    diff_route: {
-        parameters: {
-            query?: {
-                from_version?: number;
-                to_version?: number;
-            };
-            header?: never;
-            path: {
-                /** @description Route asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Route definition diff */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetDiffResponse"];
-                };
-            };
-            /** @description Invalid path or diff query */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No management role */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Route asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Requested route versions cannot be diffed */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    disable_route: {
+    update_route: {
         parameters: {
             query?: never;
             header?: never;
@@ -2431,92 +1801,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
+                "application/json": components["schemas"]["UpdateRouteRequest"];
             };
         };
         responses: {
-            /** @description Route asset disabled */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssetMutationResponse"];
-                };
-            };
-            /** @description Invalid path, body, or route version */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description No valid session */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Platform administrator required */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Route asset not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Route current-version conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    update_route_draft: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Route asset ID */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateRouteDraftRequest"];
-            };
-        };
-        responses: {
-            /** @description Updated and published route version */
+            /** @description Updated route asset */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2561,7 +1850,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Route version or publication state conflict */
+            /** @description Route references or concurrent change conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2581,7 +1870,7 @@ export interface operations {
             };
         };
     };
-    publish_route: {
+    disable_route: {
         parameters: {
             query?: never;
             header?: never;
@@ -2591,13 +1880,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AssetVersionRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Route version published */
+            /** @description Route asset disabled */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2606,7 +1891,7 @@ export interface operations {
                     "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
-            /** @description Invalid path, body, or route version */
+            /** @description Invalid path */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2642,16 +1927,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Route version, references, or release conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Asset storage or target validation unavailable */
+            /** @description Asset storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

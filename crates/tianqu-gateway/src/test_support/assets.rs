@@ -9,18 +9,20 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
+    adapter::outbound::credential::DatabaseCredentialResolver,
     application::asset::{
         AssetApplicationError, AssetChangeNotifier, AssetListQuery, AssetPage, AssetService,
         AssetSnapshotService, AssetSnapshotStore, AssetStatusFilter, AssetStore, AssetSummary,
-        AssetWriteTransaction, AuditContext, CredentialResolver, DiscoverProviderModels,
+        AssetWriteTransaction, AuditContext, CredentialCipherError, DiscoverProviderModels,
         DiscoveredModel, DiscoveredModels, DiscoveryAudit, DiscoveryAuditStore, DiscoveryError,
-        NotificationError, ProviderApiKey, ProviderConnection, ProviderModelDiscovery,
-        ProviderTargetError, ProviderTargetValidator,
+        EncryptedProviderCredential, NotificationError, ProviderApiKey, ProviderConnection,
+        ProviderCredentialCipher, ProviderModelDiscovery, ProviderTargetError,
+        ProviderTargetValidator, StoredProviderCredential,
     },
     domain::{
         asset::{
-            Asset, AssetDefinition, AssetKind, AssetVersion, DisablePlan, DraftPlan, InputModality,
-            ProviderBaseUrl, PublishPlan, ReviewState,
+            Asset, AssetDefinition, AssetKind, DisablePlan, InputModality, ProviderBaseUrl,
+            UpdatePlan,
         },
         snapshot::{SnapshotAsset, SnapshotData},
     },
@@ -30,7 +32,8 @@ use crate::{
 #[derive(Clone, Default)]
 struct MemoryAssetState {
     assets: BTreeMap<Uuid, Asset>,
-    release_version: u64,
+    credentials: BTreeMap<Uuid, StoredProviderCredential>,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -48,7 +51,7 @@ struct MemoryAssetTransaction {
 struct AcceptNotifier;
 
 impl AssetChangeNotifier for AcceptNotifier {
-    fn notify(&self, _: u64) -> Result<(), NotificationError> {
+    fn notify(&self) -> Result<(), NotificationError> {
         Ok(())
     }
 }
@@ -62,20 +65,33 @@ impl ProviderTargetValidator for AcceptTargets {
     }
 }
 
-struct TestCredentials;
+struct TestModelDiscovery;
 
-#[async_trait]
-impl CredentialResolver for TestCredentials {
-    async fn resolve(
+struct TestCipher;
+
+impl ProviderCredentialCipher for TestCipher {
+    fn seal(
         &self,
-        connection: &ProviderConnection,
-    ) -> Result<ProviderApiKey, DiscoveryError> {
-        assert!(!connection.provider_name.is_empty());
-        Ok(ProviderApiKey::new("test-only-key".to_owned()))
+        _: &str,
+        origin: &str,
+        api_key: &str,
+    ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
+        Ok(EncryptedProviderCredential::new(
+            api_key.as_bytes().to_vec(),
+            vec![0; 12],
+            origin.to_owned(),
+        ))
+    }
+
+    fn open(
+        &self,
+        _: &str,
+        _: &str,
+        credential: &EncryptedProviderCredential,
+    ) -> Result<String, CredentialCipherError> {
+        Ok(String::from_utf8_lossy(credential.ciphertext()).into_owned())
     }
 }
-
-struct TestModelDiscovery;
 
 #[async_trait]
 impl ProviderModelDiscovery for TestModelDiscovery {
@@ -84,7 +100,7 @@ impl ProviderModelDiscovery for TestModelDiscovery {
         connection: &ProviderConnection,
         _: &ProviderApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
-        assert!(!connection.credential_ref.is_empty());
+        assert!(!connection.provider_name.is_empty());
         Ok(DiscoveredModels {
             items: vec![DiscoveredModel {
                 upstream_model: "deepseek-flash".to_owned(),
@@ -119,14 +135,23 @@ pub async fn authenticated_asset_state(roles: &[&str]) -> (AppState, String) {
         Duration::from_secs(120),
     ));
     snapshot.refresh().await.expect("empty test snapshot");
+    let cipher: Arc<dyn ProviderCredentialCipher> = Arc::new(TestCipher);
     let discovery = DiscoverProviderModels::new(
         store.clone(),
-        Arc::new(TestCredentials),
+        Arc::new(DatabaseCredentialResolver::new(
+            store.clone(),
+            cipher.clone(),
+        )),
         Arc::new(TestModelDiscovery),
         Arc::new(AcceptTargets),
         Arc::new(TestDiscoveryAudit),
     );
-    let assets = AssetService::new(store, Arc::new(AcceptNotifier), Arc::new(AcceptTargets));
+    let assets = AssetService::new(
+        store,
+        Arc::new(AcceptNotifier),
+        Arc::new(AcceptTargets),
+        cipher,
+    );
     (
         state
             .with_asset_services(assets, snapshot)
@@ -151,7 +176,7 @@ pub fn snapshot_provider(state: &AppState, logical_model: &str) -> Option<(Uuid,
     snapshot
         .select_route(logical_model, 0)
         .ok()
-        .map(|selection| (selection.provider_id, snapshot.release_version()))
+        .map(|selection| (selection.provider_id, snapshot.revision()))
 }
 
 fn memory_error() -> AssetApplicationError {
@@ -183,35 +208,20 @@ impl AssetStore for MemoryAssetStore {
                 })
             })
             .filter(|asset| {
-                let open = asset.open_version();
                 query.status.is_none_or(|status| match status {
                     AssetStatusFilter::Disabled => asset.disabled_at.is_some(),
-                    AssetStatusFilter::Draft => {
-                        asset.disabled_at.is_none()
-                            && open.is_some_and(|open| open.state == ReviewState::Draft)
-                    }
-                    AssetStatusFilter::Published => {
-                        asset.disabled_at.is_none()
-                            && asset.current_version.is_some()
-                            && open.is_none()
-                    }
+                    AssetStatusFilter::Enabled => asset.disabled_at.is_none(),
                 })
             })
             .map(|asset| AssetSummary {
                 id: asset.id,
                 kind: asset.kind,
                 name: asset.name.clone(),
-                display_name: asset
-                    .open_version()
-                    .or_else(|| asset.current_version())
-                    .and_then(|version| match &version.definition {
-                        AssetDefinition::Provider(provider) => provider.display_name.clone(),
-                        _ => None,
-                    }),
+                display_name: match &asset.definition {
+                    AssetDefinition::Provider(provider) => provider.display_name.clone(),
+                    _ => None,
+                },
                 disabled_at: asset.disabled_at,
-                current_version: asset.current_version,
-                open_version: asset.open_version().map(|version| version.version),
-                open_state: asset.open_version().map(|version| version.state),
                 created_at: asset.created_at,
                 updated_at: asset.updated_at,
             })
@@ -282,6 +292,19 @@ impl AssetStore for MemoryAssetStore {
             id,
         }))
     }
+
+    async fn provider_credential(
+        &self,
+        provider_id: Uuid,
+    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| memory_error())?
+            .credentials
+            .get(&provider_id)
+            .cloned())
+    }
 }
 
 impl MemoryAssetTransaction {
@@ -302,15 +325,27 @@ impl MemoryAssetTransaction {
             .ok_or(AssetApplicationError::NotFound)
     }
 
-    fn advance_release(&mut self) -> u64 {
-        self.working.release_version = self.working.release_version.saturating_add(1);
-        self.working.release_version
+    fn advance_change(&mut self) {
+        self.working.revision = self.working.revision.saturating_add(1);
     }
 }
 
 #[async_trait]
 impl AssetWriteTransaction for MemoryAssetTransaction {
-    async fn create_draft(
+    async fn lock_change(&mut self) -> Result<(), AssetApplicationError> {
+        Ok(())
+    }
+
+    async fn asset(&mut self) -> Result<Option<Asset>, AssetApplicationError> {
+        Ok(self
+            .working
+            .assets
+            .get(&self.id)
+            .filter(|asset| asset.kind == self.kind)
+            .cloned())
+    }
+
+    async fn create_asset(
         &mut self,
         _: AuditContext,
         name: String,
@@ -327,7 +362,7 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         {
             return Err(AssetApplicationError::NameConflict);
         }
-        let (asset, _) = Asset::create(
+        let asset = Asset::create(
             Uuid::new_v4(),
             "default".to_owned(),
             self.kind,
@@ -337,47 +372,23 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         )?;
         self.id = asset.id;
         self.working.assets.insert(asset.id, asset.clone());
+        self.advance_change();
         Ok(asset)
     }
 
-    async fn lock_release(&mut self) -> Result<(), AssetApplicationError> {
-        Ok(())
-    }
-
-    async fn asset(&mut self) -> Result<Option<Asset>, AssetApplicationError> {
-        Ok(self
-            .working
-            .assets
-            .get(&self.id)
-            .filter(|asset| asset.kind == self.kind)
-            .cloned())
-    }
-
-    async fn apply_draft(
+    async fn apply_update(
         &mut self,
         _: AuditContext,
-        plan: DraftPlan,
+        plan: UpdatePlan,
     ) -> Result<Asset, AssetApplicationError> {
         let now = OffsetDateTime::now_utc();
         let asset = self.asset_mut()?;
-        if plan.new_version {
-            let version = AssetVersion::new_draft(plan.version, plan.definition)?;
-            asset.versions.insert(plan.version, version);
-        } else {
-            let draft = asset
-                .versions
-                .get_mut(&plan.version)
-                .filter(|version| version.state == ReviewState::Draft)
-                .ok_or(AssetApplicationError::VersionConflict)?;
-            draft.definition = plan.definition;
-            draft.reviewed_by = None;
-            draft.reviewed_at = None;
-        }
-        asset.updated_at = now;
+        asset.update(plan.definition, now)?;
+        self.advance_change();
         self.current_asset()
     }
 
-    async fn publication_asset(
+    async fn asset_by_id(
         &mut self,
         kind: AssetKind,
         id: Uuid,
@@ -400,8 +411,8 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
                 && asset.id != excluded_route_id
                 && asset.disabled_at.is_none()
                 && matches!(
-                    asset.current_definition(),
-                    Some(AssetDefinition::Route(route)) if route.model_id == model_id
+                    &asset.definition,
+                    AssetDefinition::Route(route) if route.model_id == model_id
                 )
         }))
     }
@@ -412,13 +423,10 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
     ) -> Result<Vec<Uuid>, AssetApplicationError> {
         let mut models = Vec::new();
         for asset in self.working.assets.values() {
-            if asset.kind != AssetKind::Route
-                || asset.disabled_at.is_some()
-                || asset.current_version.is_none()
-            {
+            if asset.kind != AssetKind::Route || asset.disabled_at.is_some() {
                 continue;
             }
-            if let Some(AssetDefinition::Route(route)) = asset.current_definition() {
+            if let AssetDefinition::Route(route) = &asset.definition {
                 models.extend(route.candidates.iter().filter_map(|candidate| {
                     (candidate.provider_id == provider_id)
                         .then_some(candidate.provider_model_id)
@@ -431,37 +439,39 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         Ok(models)
     }
 
-    async fn apply_publish(
+    async fn provider_credential(
         &mut self,
-        _: AuditContext,
-        plan: PublishPlan,
-    ) -> Result<(Asset, u64), AssetApplicationError> {
-        {
-            let asset = self.asset_mut()?;
-            let version = asset
-                .versions
-                .get_mut(&plan.version)
-                .filter(|version| version.state == ReviewState::Draft)
-                .ok_or(AssetApplicationError::VersionConflict)?;
-            version.state = ReviewState::Published;
-            version.published_by = Some(plan.published_by);
-            version.published_at = Some(plan.published_at);
-            asset.current_version = Some(plan.version);
-            asset.disabled_at = None;
-            asset.updated_at = plan.published_at;
-        }
-        let release = self.advance_release();
-        Ok((self.current_asset()?, release))
+        provider_id: Uuid,
+    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+        Ok(self.working.credentials.get(&provider_id).cloned())
+    }
+
+    async fn set_provider_credential(
+        &mut self,
+        _context: AuditContext,
+        provider_id: Uuid,
+        credential: EncryptedProviderCredential,
+    ) -> Result<(), AssetApplicationError> {
+        self.working.credentials.insert(
+            provider_id,
+            StoredProviderCredential {
+                credential,
+                updated_at: OffsetDateTime::now_utc(),
+            },
+        );
+        Ok(())
     }
 
     async fn apply_disable(
         &mut self,
         _: AuditContext,
         plan: DisablePlan,
-    ) -> Result<(Asset, u64), AssetApplicationError> {
-        self.asset_mut()?.disabled_at = Some(plan.disabled_at);
-        let release = self.advance_release();
-        Ok((self.current_asset()?, release))
+    ) -> Result<Asset, AssetApplicationError> {
+        let asset = self.asset_mut()?;
+        asset.disabled_at = Some(plan.disabled_at);
+        asset.updated_at = plan.disabled_at;
+        self.advance_change();
+        self.current_asset()
     }
 
     async fn commit(self: Box<Self>) -> Result<(), AssetApplicationError> {
@@ -475,26 +485,20 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
 impl AssetSnapshotStore for MemoryAssetStore {
     async fn load_snapshot(&self) -> Result<SnapshotData, AssetApplicationError> {
         let state = self.state.lock().map_err(|_| memory_error())?;
-        let mut assets = Vec::new();
-        for asset in state.assets.values() {
-            let Some(current) = asset.current_version() else {
-                continue;
-            };
-            if current.state != ReviewState::Published {
-                return Err(memory_error());
-            }
-            assets.push(SnapshotAsset {
+        let assets = state
+            .assets
+            .values()
+            .map(|asset| SnapshotAsset {
                 id: asset.id,
                 tenant: asset.tenant.clone(),
                 kind: asset.kind,
                 name: asset.name.clone(),
-                version: current.version,
                 disabled: asset.disabled_at.is_some(),
-                definition: current.definition.clone(),
-            });
-        }
+                definition: asset.definition.clone(),
+            })
+            .collect();
         Ok(SnapshotData {
-            release_version: state.release_version,
+            revision: state.revision,
             assets,
         })
     }

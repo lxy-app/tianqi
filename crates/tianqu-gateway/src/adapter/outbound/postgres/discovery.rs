@@ -24,10 +24,6 @@ impl DiscoveryAuditStore for PostgresStore {
                 audit.provider_id.to_string().into(),
             ),
             (
-                "connection_version".to_owned(),
-                audit.connection_version.into(),
-            ),
-            (
                 "protocol".to_owned(),
                 audit.protocol.as_str().to_owned().into(),
             ),

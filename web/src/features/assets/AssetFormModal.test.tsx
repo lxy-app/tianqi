@@ -9,7 +9,7 @@ import {
   discoverProviderModels,
   getAsset,
   listAssets,
-  updateAssetDraft,
+  updateAsset,
 } from './api';
 import type {
   Asset,
@@ -18,72 +18,46 @@ import type {
   AssetListResponse,
   AssetMutationResponse,
   AssetSummary,
-  AssetVersion,
   ModelDiscoveryResponse,
 } from './types';
 
 vi.mock('./api', () => ({
   createAsset: vi.fn(),
-  updateAssetDraft: vi.fn(),
+  updateAsset: vi.fn(),
   discoverProviderModels: vi.fn(),
   listAssets: vi.fn(),
   getAsset: vi.fn(),
-  diffAsset: vi.fn(),
-  mutateAssetVersion: vi.fn(),
   getAssetSnapshot: vi.fn(),
 }));
 
 vi.setConfig({ testTimeout: 15_000 });
 
 const createAssetMock = vi.mocked(createAsset);
-const updateAssetDraftMock = vi.mocked(updateAssetDraft);
+const updateAssetMock = vi.mocked(updateAsset);
 const discoverProviderModelsMock = vi.mocked(discoverProviderModels);
 const listAssetsMock = vi.mocked(listAssets);
 const getAssetMock = vi.mocked(getAsset);
 
-function assetVersion(
-  definition: AssetDefinition,
-  state: AssetVersion['state'] = 'draft',
-  version = 3,
-): AssetVersion {
-  return {
-    definition,
-    state,
-    version,
-    published_at: state === 'published' ? '2026-12-12T01:00:00Z' : null,
-    published_by: null,
-    reviewed_at: null,
-    reviewed_by: null,
-    submitted_at: null,
-    submitted_by: null,
-  };
-}
-
-function asset(kind: AssetKind, version: AssetVersion): Asset {
+function asset(kind: AssetKind, definition: AssetDefinition): Asset {
   return {
     id: `${kind}-1`,
     kind,
     name: `Existing ${kind}`,
     tenant: 'default',
-    current_version: version.state === 'published' ? version.version : 2,
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T01:00:00Z',
     disabled_at: null,
-    versions: [version],
+    definition,
   };
 }
 
 const modelMutation: AssetMutationResponse = {
-  asset: asset(
-    'model',
-    assetVersion({
-      capabilities: ['text_chat'],
-      max_context_tokens: 8192,
-      max_request_bytes: 1024,
-    }),
-  ),
+  asset: asset('model', {
+    capabilities: ['text_chat'],
+    max_context_tokens: 8192,
+    max_request_bytes: 1024,
+  }),
   changed: true,
-  release_version: null,
 };
 
 function summary(
@@ -96,10 +70,7 @@ function summary(
     id,
     kind,
     name,
-    current_version: 1,
-    open_state: null,
-    open_version: null,
-    status: 'published',
+    status: 'enabled',
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T01:00:00Z',
     disabled_at: null,
@@ -112,11 +83,10 @@ function listResponse(items: AssetSummary[]): AssetListResponse {
 }
 
 function providerAsset(id: string, name: string): Asset {
-  const published = assetVersion(
-    {
+  return {
+    ...asset('provider', {
       protocol: 'anthropic_messages',
       base_url: 'https://provider.example.com',
-      credential_ref: 'providers/test',
       display_name: name,
       models: [
         {
@@ -130,15 +100,14 @@ function providerAsset(id: string, name: string): Asset {
           position: 0,
         },
       ],
-    },
-    'published',
-    1,
-  );
-  return {
-    ...asset('provider', published),
+    }),
     id,
     name,
-    current_version: 1,
+    credential: {
+      configured: true,
+      origin: 'https://provider.example.com',
+      updated_at: '2026-12-12T01:00:00Z',
+    },
   };
 }
 
@@ -158,18 +127,11 @@ function renderModal(overrides: Partial<AssetFormModalProps> = {}) {
   return { ...result, onClose, onSuccess };
 }
 
-function renderPublishedProvider(provider: Asset) {
-  const version = provider.versions.find(
-    (candidate) =>
-      candidate.state === 'published' &&
-      candidate.version === provider.current_version,
-  );
-  if (!version) throw new Error('Expected a current published Provider version.');
+function renderExistingProvider(provider: Asset) {
   return renderModal({
     kind: 'provider',
     mode: 'edit',
     asset: provider,
-    version,
   });
 }
 
@@ -222,7 +184,7 @@ describe('AssetFormModal', () => {
     vi.clearAllMocks();
     discoverProviderModelsMock.mockReset();
     createAssetMock.mockResolvedValue(modelMutation);
-    updateAssetDraftMock.mockResolvedValue(modelMutation);
+    updateAssetMock.mockResolvedValue(modelMutation);
     listAssetsMock.mockImplementation(async () => listResponse([]));
     getAssetMock.mockReset();
     getAssetMock.mockImplementation(async (_kind, id) => {
@@ -274,25 +236,20 @@ describe('AssetFormModal', () => {
       max_context_tokens: 8192,
       max_request_bytes: 1024,
     });
-    expect(updateAssetDraftMock).not.toHaveBeenCalled();
+    expect(updateAssetMock).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('edits a published model using its source version for optimistic concurrency', async () => {
+  it('edits an existing model with its current definition and no version fields', async () => {
     const user = userEvent.setup();
-    const published = assetVersion(
-      {
-        capabilities: ['text_chat'],
-        max_context_tokens: 32_768,
-        max_request_bytes: 65_536,
-      },
-      'published',
-      7,
-    );
+    const existing = asset('model', {
+      capabilities: ['text_chat'],
+      max_context_tokens: 32_768,
+      max_request_bytes: 65_536,
+    });
     const { onSuccess } = renderModal({
       mode: 'edit',
-      asset: asset('model', published),
-      version: published,
+      asset: existing,
     });
 
     expect(screen.getByLabelText('名称')).toHaveDisplayValue('Existing model');
@@ -303,46 +260,47 @@ describe('AssetFormModal', () => {
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-    expect(updateAssetDraftMock).toHaveBeenCalledWith('model', 'model-1', {
+    expect(updateAssetMock).toHaveBeenCalledWith('model', 'model-1', {
       capabilities: ['text_chat'],
       max_context_tokens: 32_768,
       max_request_bytes: 65_536,
-      version: 7,
-      source_state: 'published',
     });
-    const body = updateAssetDraftMock.mock.calls[0][2];
+    const body = updateAssetMock.mock.calls[0][2];
     expect(body).not.toHaveProperty('name');
+    expect(body).not.toHaveProperty('version');
+    expect(body).not.toHaveProperty('source_state');
   });
 
-  it('edits a provider draft using only a reference, without secret inputs or LocalStorage', async () => {
+  it('edits a provider with a write-only API Key field that is never prefilled', async () => {
     const user = userEvent.setup();
     const storageSpy = vi.spyOn(Storage.prototype, 'setItem');
-    const draft = assetVersion({
-      protocol: 'anthropic_messages',
-      base_url: 'https://provider.example.com',
-      credential_ref: 'vault-reference-7',
-      display_name: 'Provider Display',
-      models: [],
-    });
+    const provider = {
+      ...asset('provider', {
+        protocol: 'anthropic_messages',
+        base_url: 'https://provider.example.com',
+        display_name: 'Provider Display',
+        models: [],
+      }),
+      credential: {
+        configured: true,
+        origin: 'https://provider.example.com',
+        updated_at: '2026-12-12T01:00:00Z',
+      },
+    };
     const { onSuccess } = renderModal({
       kind: 'provider',
       mode: 'edit',
-      asset: asset('provider', draft),
-      version: draft,
+      asset: provider,
     });
 
     expect(screen.getByLabelText('固定 Base URL')).toHaveDisplayValue(
       'https://provider.example.com',
     );
-    expect(screen.getByLabelText('凭证引用')).toHaveDisplayValue(
-      'vault-reference-7',
-    );
-    expect(screen.queryByLabelText(/api key|secret|密码|凭证明文/i)).toBeNull();
-    expect(document.querySelector('input[type="password"]')).toBeNull();
+    const apiKeyInput = screen.getByLabelText('API Key');
+    expect(apiKeyInput).toHaveValue('');
+    expect(apiKeyInput).toHaveAttribute('type', 'password');
     expect(
-      screen.getByText(
-        /API Key 由服务端 provider_credentials\s*密钥文件映射提供/,
-      ),
+      screen.getByText(/API Key 已配置/),
     ).toBeInTheDocument();
 
     await user.clear(screen.getByLabelText('固定 Base URL'));
@@ -350,17 +308,16 @@ describe('AssetFormModal', () => {
       screen.getByLabelText('固定 Base URL'),
       'https://new-provider.example.com',
     );
+    await user.type(apiKeyInput, 'sk-rotated-key');
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-    expect(updateAssetDraftMock).toHaveBeenCalledWith('provider', 'provider-1', {
+    expect(updateAssetMock).toHaveBeenCalledWith('provider', 'provider-1', {
       protocol: 'anthropic_messages',
       base_url: 'https://new-provider.example.com',
-      credential_ref: 'vault-reference-7',
+      api_key: 'sk-rotated-key',
       display_name: 'Provider Display',
       models: [],
-      version: 3,
-      source_state: 'draft',
     });
     expect(storageSpy).not.toHaveBeenCalled();
     storageSpy.mockRestore();
@@ -383,12 +340,11 @@ describe('AssetFormModal', () => {
     expect(discoverProviderModelsMock).not.toHaveBeenCalled();
   });
 
-  it('discovers a model from the unchanged published connection and saves its prefilled fields', async () => {
+  it('discovers a model from the unchanged saved connection and saves its prefilled fields', async () => {
     const user = userEvent.setup();
     const provider = providerAsset('provider-discovery', 'Provider Discovery');
     discoverProviderModelsMock.mockResolvedValue({
       provider_id: provider.id,
-      connection_version: 1,
       protocol: 'anthropic_messages',
       items: [
         {
@@ -406,12 +362,12 @@ describe('AssetFormModal', () => {
       truncated: false,
       fetched_at: '2026-12-13T03:00:00Z',
     } satisfies ModelDiscoveryResponse);
-    const { onSuccess } = renderPublishedProvider(provider);
+    const { onSuccess } = renderExistingProvider(provider);
 
     const discoverButton = screen.getByRole('button', { name: '获取可用模型' });
     expect(discoverButton).toBeEnabled();
     await user.click(discoverButton);
-    expect(discoverProviderModelsMock).toHaveBeenCalledWith(provider.id, 1);
+    expect(discoverProviderModelsMock).toHaveBeenCalledWith(provider.id);
 
     const discoveryDialog = await findDiscoveryDialog();
     const discoveredChoice = await within(discoveryDialog).findByRole(
@@ -434,10 +390,10 @@ describe('AssetFormModal', () => {
       within(discoveryDialog).getByRole('button', { name: '更新目录' }),
     );
 
-    expect(updateAssetDraftMock).not.toHaveBeenCalled();
+    expect(updateAssetMock).not.toHaveBeenCalled();
     expect(
       await screen.findByText(
-        '目录已更新：新增 1 个、保留 1 个、移除 0 个。请点击“保存并生效”发布新版本。',
+        '目录已更新：新增 1 个、保留 1 个、移除 0 个。请点击“保存并生效”保存到 Provider。',
       ),
     ).toBeInTheDocument();
     expect(screen.getByText('已选 2 个')).toBeInTheDocument();
@@ -451,11 +407,10 @@ describe('AssetFormModal', () => {
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(discoverProviderModelsMock).toHaveBeenCalledTimes(1);
     expect(createAssetMock).not.toHaveBeenCalled();
-    expect(updateAssetDraftMock).toHaveBeenCalledWith('provider', provider.id, {
+    expect(updateAssetMock).toHaveBeenCalledWith('provider', provider.id, {
       display_name: 'Provider Discovery',
       protocol: 'anthropic_messages',
       base_url: 'https://provider.example.com',
-      credential_ref: 'providers/test',
       models: [
         {
           provider_model_id: 'provider-discovery-model',
@@ -480,15 +435,13 @@ describe('AssetFormModal', () => {
           },
         },
       ],
-      version: 1,
-      source_state: 'published',
     });
   }, 30_000);
 
   it('disables discovery after the form connection changes without calling the API', async () => {
     const user = userEvent.setup();
     const provider = providerAsset('provider-changed', 'Provider Changed');
-    renderPublishedProvider(provider);
+    renderExistingProvider(provider);
 
     const discoverButton = screen.getByRole('button', { name: '获取可用模型' });
     expect(discoverButton).toBeEnabled();
@@ -514,11 +467,11 @@ describe('AssetFormModal', () => {
     discoverProviderModelsMock.mockRejectedValue(
       new Error('Discovery upstream unavailable.'),
     );
-    renderPublishedProvider(provider);
+    renderExistingProvider(provider);
 
     expect(screen.getByText('已选 1 个')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '获取可用模型' }));
-    expect(discoverProviderModelsMock).toHaveBeenCalledWith(provider.id, 1);
+    expect(discoverProviderModelsMock).toHaveBeenCalledWith(provider.id);
 
     const discoveryDialog = await findDiscoveryDialog();
     expect(
@@ -545,7 +498,7 @@ describe('AssetFormModal', () => {
     expect(screen.getByLabelText('上下文窗口 1')).toHaveDisplayValue('32000');
     expect(screen.getByLabelText('最大输出 token 1')).toHaveDisplayValue('8000');
     expect(screen.queryByText(/目录已更新：/)).not.toBeInTheDocument();
-    expect(updateAssetDraftMock).not.toHaveBeenCalled();
+    expect(updateAssetMock).not.toHaveBeenCalled();
   });
 
   it('validates and submits a manually configured provider model catalog', async () => {
@@ -557,7 +510,7 @@ describe('AssetFormModal', () => {
       screen.getByLabelText('固定 Base URL'),
       'https://gateway.example.com/v1',
     );
-    await user.type(screen.getByLabelText('凭证引用'), 'providers/acme');
+    await user.type(screen.getByLabelText('API Key'), 'sk-acme');
     await user.click(screen.getByRole('button', { name: '添加模型' }));
 
     expect(
@@ -591,7 +544,7 @@ describe('AssetFormModal', () => {
       display_name: 'ACME 网关',
       protocol: 'openai_compatible',
       base_url: 'https://gateway.example.com/v1',
-      credential_ref: 'providers/acme',
+      api_key: 'sk-acme',
       models: [
         {
           upstream_model: 'k3.1-pro',
@@ -605,22 +558,15 @@ describe('AssetFormModal', () => {
     });
   }, 30_000);
 
-  it('offers only enabled assets with a current published version in route selects', async () => {
+  it('offers only enabled assets in route selects', async () => {
     const user = userEvent.setup();
     listAssetsMock.mockImplementation(async (kind) => {
       if (kind === 'model') {
         return listResponse([
-          summary('model', 'model-available', 'Available Model', {
-            status: 'draft',
-            open_state: 'draft',
-            open_version: 2,
-          }),
+          summary('model', 'model-available', 'Available Model'),
           summary('model', 'model-disabled', 'Disabled Model', {
             disabled_at: '2026-12-12T02:00:00Z',
-          }),
-          summary('model', 'model-unpublished', 'Unpublished Model', {
-            current_version: null,
-            status: 'draft',
+            status: 'disabled',
           }),
         ]);
       }
@@ -628,19 +574,17 @@ describe('AssetFormModal', () => {
         summary('provider', 'provider-a', 'Provider A'),
         summary('provider', 'provider-disabled', 'Disabled Provider', {
           disabled_at: '2026-12-12T02:00:00Z',
+          status: 'disabled',
         }),
       ]);
     });
     renderModal({ kind: 'route' });
 
-    await user.click(screen.getByLabelText('已发布启用的 Model'));
+    await user.click(screen.getByLabelText('已启用的 Model'));
     expect(
       await screen.findByRole('option', { name: 'Available Model' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Disabled Model' })).toBeNull();
-    expect(
-      screen.queryByRole('option', { name: 'Unpublished Model' }),
-    ).toBeNull();
     await user.keyboard('{Escape}');
 
     await user.click(screen.getByLabelText('候选 Provider 1'));
@@ -694,9 +638,9 @@ describe('AssetFormModal', () => {
     );
     renderModal({ kind: 'route' });
     await user.type(screen.getByLabelText('名称'), 'route-a');
-    await selectOption(user, '已发布启用的 Model', 'Model A');
+    await selectOption(user, '已启用的 Model', 'Model A');
     expect(
-      screen.getByLabelText('已发布启用的 Model').closest('.ant-select'),
+      screen.getByLabelText('已启用的 Model').closest('.ant-select'),
     ).toHaveTextContent('Model A');
     await selectOption(user, '候选 Provider 1', 'Provider A');
     expect(
@@ -738,9 +682,9 @@ describe('AssetFormModal', () => {
     );
     const { onSuccess } = renderModal({ kind: 'route' });
     await user.type(screen.getByLabelText('名称'), 'route-a');
-    await selectOption(user, '已发布启用的 Model', 'Model A');
+    await selectOption(user, '已启用的 Model', 'Model A');
     expect(
-      screen.getByLabelText('已发布启用的 Model').closest('.ant-select'),
+      screen.getByLabelText('已启用的 Model').closest('.ant-select'),
     ).toHaveTextContent('Model A');
     await selectOption(user, '候选 Provider 1', 'Provider A');
     expect(

@@ -149,10 +149,10 @@ impl From<AssetApplicationError> for ApiError {
                 "asset_name_conflict",
                 "The asset name is already registered.",
             ),
-            AssetApplicationError::VersionConflict => Self::new(
+            AssetApplicationError::Conflict => Self::new(
                 StatusCode::CONFLICT,
-                "asset_version_conflict",
-                "The asset version conflicts with this operation.",
+                "asset_conflict",
+                "The asset or its references changed concurrently.",
             ),
             AssetApplicationError::TargetRejected => Self::new(
                 StatusCode::CONFLICT,
@@ -163,6 +163,16 @@ impl From<AssetApplicationError> for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "target_validation_unavailable",
                 "Provider target validation is temporarily unavailable.",
+            ),
+            AssetApplicationError::CredentialRequiredForOriginChange => Self::new(
+                StatusCode::BAD_REQUEST,
+                "provider_credential_required",
+                "Changing the provider origin requires a new API key.",
+            ),
+            AssetApplicationError::CredentialKeyUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "credential_key_unavailable",
+                "The server credential master key is not configured.",
             ),
             AssetApplicationError::StoreUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -180,13 +190,13 @@ impl From<AssetApplicationError> for ApiError {
                 Self::new(
                     StatusCode::CONFLICT,
                     "asset_conflict",
-                    "The asset source version, publication state, or references conflict with this operation.",
+                    "The asset references conflict with this operation.",
                 )
             }
             AssetApplicationError::InvalidDefinition(_) => Self::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_asset",
-                "The supplied asset definition or version is invalid.",
+                "The supplied asset definition is invalid.",
             ),
         }
     }
@@ -201,10 +211,10 @@ impl From<DiscoveryError> for ApiError {
                 "provider_not_found",
                 "The requested provider does not exist.",
             ),
-            DiscoveryError::ConnectionNotPublished => Self::new(
+            DiscoveryError::ConnectionUnavailable => Self::new(
                 StatusCode::CONFLICT,
-                "provider_connection_not_published",
-                "Save and publish an enabled provider connection before discovering models.",
+                "provider_connection_unavailable",
+                "Save and enable the provider connection before discovering models.",
             ),
             DiscoveryError::ConnectionChanged => Self::new(
                 StatusCode::CONFLICT,

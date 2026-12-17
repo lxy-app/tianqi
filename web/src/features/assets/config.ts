@@ -1,4 +1,4 @@
-import type { AssetKind, AssetStatus, ReviewState } from './types';
+import type { AssetKind, AssetStatus } from './types';
 
 export const assetKindConfigs: Record<
   AssetKind,
@@ -33,19 +33,8 @@ export function isAssetKind(value: string): value is AssetKind {
   return value === 'model' || value === 'provider' || value === 'route';
 }
 
-export const reviewStateLabels: Record<ReviewState, string> = {
-  draft: '历史草稿',
-  published: '已发布',
-};
-
-export const reviewStateColors: Record<ReviewState, string> = {
-  draft: 'default',
-  published: 'green',
-};
-
 export const assetStatusLabels: Record<AssetStatus, string> = {
-  draft: '历史草稿',
-  published: '已发布',
+  enabled: '已启用',
   disabled: '已禁用',
 };
 

@@ -18,13 +18,12 @@ enabled = true
 refresh_interval_seconds = 30
 max_staleness_seconds = 120
 
-# Optional Provider API keys for server-side model discovery. The Provider form stores
-# only the reference (for example "providers/deepseek"), never the API key itself.
-# Files are re-read on each discovery so an operator can rotate the key in place.
-# [provider_credentials."providers/deepseek"]
-# api_key_file = "/run/secrets/deepseek-api-key"
-# provider = "deepseek" # 与不可变 Provider 资产名称完全一致
-# allowed_origin = "https://api.deepseek.com" # Key 只允许发往此 Origin
+# Optional global master key used to encrypt Provider API Keys at rest in PostgreSQL.
+# Generate once with: openssl rand -base64 32 > /run/secrets/tianqu-provider-master-key
+# Provider API Keys are entered in the admin UI and never returned by the API.
+# Replacing this key makes previously stored ciphertext unreadable; re-enter Keys after rotation.
+# [credentials]
+# master_key_file = "/run/secrets/tianqu-provider-master-key"
 
 [database]
 # Local PostgreSQL only; use deployment-specific secret injection for real credentials.

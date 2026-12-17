@@ -13,28 +13,25 @@ pub(crate) struct SnapshotAsset {
     pub(crate) tenant: String,
     pub(crate) kind: AssetKind,
     pub(crate) name: String,
-    pub(crate) version: u64,
     pub(crate) disabled: bool,
     pub(crate) definition: AssetDefinition,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotData {
-    pub(crate) release_version: u64,
+    pub(crate) revision: u64,
     pub(crate) assets: Vec<SnapshotAsset>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotModel {
     pub(crate) id: Uuid,
-    pub(crate) version: u64,
     pub(crate) definition: ModelDefinition,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotProvider {
     pub(crate) id: Uuid,
-    pub(crate) version: u64,
     pub(crate) definition: ProviderDefinition,
 }
 
@@ -47,14 +44,13 @@ pub(crate) struct WeightedProvider {
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotRoute {
     pub(crate) id: Uuid,
-    pub(crate) version: u64,
     pub(crate) model_id: Uuid,
     pub(crate) candidates: Vec<WeightedProvider>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct AssetSnapshot {
-    release_version: u64,
+    revision: u64,
     models: BTreeMap<String, SnapshotModel>,
     routes: BTreeMap<Uuid, SnapshotRoute>,
 }
@@ -65,7 +61,6 @@ impl AssetSnapshot {
         let mut assets = BTreeMap::new();
         for asset in &data.assets {
             if asset.id.is_nil()
-                || asset.version == 0
                 || asset.tenant != "default"
                 || asset.kind != asset.definition.kind()
                 || !ids.insert(asset.id)
@@ -88,7 +83,6 @@ impl AssetSnapshot {
                 AssetDefinition::Model(definition) => {
                     let model = SnapshotModel {
                         id: asset.id,
-                        version: asset.version,
                         definition: definition.clone(),
                     };
                     if models.insert(asset.name.clone(), model).is_some() {
@@ -100,7 +94,6 @@ impl AssetSnapshot {
                         asset.id,
                         SnapshotProvider {
                             id: asset.id,
-                            version: asset.version,
                             definition: definition.clone(),
                         },
                     );
@@ -114,6 +107,9 @@ impl AssetSnapshot {
             let AssetDefinition::Route(route) = &asset.definition else {
                 continue;
             };
+            if asset.disabled {
+                continue;
+            }
             let model = assets
                 .get(&route.model_id)
                 .ok_or(AssetError::SnapshotCorruption)?;
@@ -149,7 +145,7 @@ impl AssetSnapshot {
                     });
                 }
             }
-            if asset.disabled || model.disabled || resolved_candidates.is_empty() {
+            if model.disabled || resolved_candidates.is_empty() {
                 continue;
             }
             if route.model_id != model.id {
@@ -157,7 +153,6 @@ impl AssetSnapshot {
             }
             let snapshot_route = SnapshotRoute {
                 id: asset.id,
-                version: asset.version,
                 model_id: route.model_id,
                 candidates: resolved_candidates,
             };
@@ -166,7 +161,7 @@ impl AssetSnapshot {
             }
         }
         let snapshot = Self {
-            release_version: data.release_version,
+            revision: data.revision,
             models,
             routes,
         };
@@ -176,7 +171,7 @@ impl AssetSnapshot {
 
     fn validate_complete(&self) -> Result<(), AssetError> {
         for (name, model) in &self.models {
-            if name.is_empty() || model.id.is_nil() || model.version == 0 {
+            if name.is_empty() || model.id.is_nil() {
                 return Err(AssetError::SnapshotCorruption);
             }
             model
@@ -192,28 +187,26 @@ impl AssetSnapshot {
                     .validate()
                     .map_err(|_| AssetError::SnapshotCorruption)?;
                 if selection.route_id != route.id
-                    || selection.route_version != route.version
                     || selection.model_id != model.id
-                    || selection.model_version != model.version
-                    || !route.candidates.iter().any(|candidate| {
-                        candidate.provider.id == selection.provider_id
-                            && candidate.provider.version == selection.provider_version
-                    })
+                    || !route
+                        .candidates
+                        .iter()
+                        .any(|candidate| candidate.provider.id == selection.provider_id)
                 {
                     return Err(AssetError::SnapshotCorruption);
                 }
             }
         }
         for (model_id, route) in &self.routes {
-            if route.model_id != *model_id || route.id.is_nil() || route.version == 0 {
+            if route.model_id != *model_id || route.id.is_nil() {
                 return Err(AssetError::SnapshotCorruption);
             }
         }
         Ok(())
     }
 
-    pub(crate) const fn release_version(&self) -> u64 {
-        self.release_version
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(crate) fn select_route(
@@ -245,11 +238,8 @@ impl AssetSnapshot {
             if selected < upper_bound {
                 return Ok(RouteSelection {
                     route_id: route.id,
-                    route_version: route.version,
                     model_id: model.id,
-                    model_version: model.version,
                     provider_id: candidate.provider.id,
-                    provider_version: candidate.provider.version,
                     provider: candidate.provider.definition.clone(),
                 });
             }
@@ -261,11 +251,8 @@ impl AssetSnapshot {
 #[derive(Clone, Debug)]
 pub(crate) struct RouteSelection {
     pub(crate) route_id: Uuid,
-    pub(crate) route_version: u64,
     pub(crate) model_id: Uuid,
-    pub(crate) model_version: u64,
     pub(crate) provider_id: Uuid,
-    pub(crate) provider_version: u64,
     pub(crate) provider: ProviderDefinition,
 }
 
@@ -283,8 +270,8 @@ mod tests {
 
     use super::*;
     use crate::domain::asset::{
-        InputModality, ModelCapability, ProviderBaseUrl, ProviderModelDefinition, ProviderProtocol,
-        RouteCandidate, RouteDefinition,
+        InputModality, ModelCapability, ProviderBaseUrl, ProviderDefinition,
+        ProviderModelDefinition, ProviderProtocol, RouteCandidate, RouteDefinition,
     };
 
     fn asset(id: Uuid, kind: AssetKind, name: &str, definition: AssetDefinition) -> SnapshotAsset {
@@ -293,7 +280,6 @@ mod tests {
             tenant: "default".to_owned(),
             kind,
             name: name.to_owned(),
-            version: 1,
             disabled: false,
             definition,
         }
@@ -321,7 +307,6 @@ mod tests {
                 protocol: ProviderProtocol::AnthropicMessages,
                 base_url: ProviderBaseUrl::parse("https://provider.example.com")
                     .expect("valid URL"),
-                credential_ref: format!("providers/{name}"),
                 display_name: None,
                 models: vec![ProviderModelDefinition {
                     provider_model_id: id,
@@ -364,7 +349,7 @@ mod tests {
             }),
         );
         let snapshot = AssetSnapshot::build(SnapshotData {
-            release_version: 7,
+            revision: 7,
             assets: vec![
                 model(model_id),
                 provider(first_id, "first"),
@@ -373,7 +358,7 @@ mod tests {
             ],
         })
         .expect("valid snapshot");
-        assert_eq!(snapshot.release_version(), 7);
+        assert_eq!(snapshot.revision(), 7);
         assert_eq!(
             snapshot
                 .select_route("chat-default", 0)
@@ -399,7 +384,7 @@ mod tests {
         let mut disabled_first = provider(first_id, "first");
         disabled_first.disabled = true;
         let snapshot = AssetSnapshot::build(SnapshotData {
-            release_version: 8,
+            revision: 8,
             assets: vec![
                 model(model_id),
                 disabled_first,
@@ -435,7 +420,7 @@ mod tests {
             }),
         );
         let snapshot = AssetSnapshot::build(SnapshotData {
-            release_version: 10,
+            revision: 10,
             assets: vec![model(model_id), provider(provider_id, "legacy"), route],
         })
         .expect("legacy route does not take the whole snapshot offline");
@@ -446,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn dangling_references_reject_the_whole_version() {
+    fn dangling_references_reject_the_whole_snapshot() {
         let model_id = Uuid::new_v4();
         let route = asset(
             Uuid::new_v4(),
@@ -463,11 +448,52 @@ mod tests {
         );
         assert_eq!(
             AssetSnapshot::build(SnapshotData {
-                release_version: 9,
+                revision: 9,
                 assets: vec![model(model_id), route],
             })
             .err(),
             Some(AssetError::SnapshotCorruption)
+        );
+    }
+
+    #[test]
+    fn disabled_routes_with_stale_provider_bindings_do_not_corrupt_the_snapshot() {
+        let model_id = Uuid::new_v4();
+        let provider_id = Uuid::new_v4();
+        let mut disabled_route = asset(
+            Uuid::new_v4(),
+            AssetKind::Route,
+            "disabled-route",
+            AssetDefinition::Route(RouteDefinition {
+                model_id,
+                candidates: vec![RouteCandidate {
+                    provider_id,
+                    provider_model_id: Some(Uuid::new_v4()),
+                    weight: 1,
+                }],
+            }),
+        );
+        disabled_route.disabled = true;
+        let empty_provider = asset(
+            provider_id,
+            AssetKind::Provider,
+            "empty-provider",
+            AssetDefinition::Provider(ProviderDefinition {
+                protocol: ProviderProtocol::AnthropicMessages,
+                base_url: ProviderBaseUrl::parse("https://provider.example.com")
+                    .expect("valid URL"),
+                display_name: None,
+                models: Vec::new(),
+            }),
+        );
+        let snapshot = AssetSnapshot::build(SnapshotData {
+            revision: 11,
+            assets: vec![model(model_id), empty_provider, disabled_route],
+        })
+        .expect("a disabled route must not take the snapshot offline");
+        assert_eq!(
+            snapshot.select_route("chat-default", 0).err(),
+            Some(SnapshotResolveError::RouteUnavailable)
         );
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     adapter::{
         inbound::http::router::build_router_with_docs,
         outbound::{
-            credential::FileCredentialResolver,
+            credential::{DatabaseCredentialResolver, MasterKeyCipher},
             oidc::{DexOidcClient, DexOidcConfig},
             postgres::PostgresStore,
             provider::HttpProviderModelDiscovery,
@@ -18,7 +18,7 @@ use crate::{
         asset::{
             AssetChangeNotifier, AssetService, AssetSnapshotService, AssetSnapshotStore,
             AssetStore, DiscoverProviderModels, DiscoveryAuditStore, LocalAssetChangeNotifier,
-            run_snapshot_worker,
+            ProviderCredentialCipher, run_snapshot_worker,
         },
         identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
     },
@@ -52,6 +52,14 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     let provider: Arc<dyn OidcProvider> = oidc;
     let asset_settings = config.asset_settings();
     let target_validator = Arc::new(DnsProviderTargetValidator);
+    let credential_cipher: Arc<dyn ProviderCredentialCipher> = Arc::new(
+        MasterKeyCipher::new(
+            config
+                .provider_credential_master_key()
+                .map_err(|_| io::Error::other("failed to load the credential master key"))?,
+        )
+        .map_err(|_| io::Error::other("failed to initialize the credential cipher"))?,
+    );
     let snapshot_store: Arc<dyn AssetSnapshotStore> = store.clone();
     let asset_snapshot = Arc::new(AssetSnapshotService::new(
         snapshot_store,
@@ -72,14 +80,15 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     let discovery_audit: Arc<dyn DiscoveryAuditStore> = store;
     let model_discovery = DiscoverProviderModels::new(
         asset_store.clone(),
-        Arc::new(FileCredentialResolver::new(
-            config.provider_credential_settings(),
+        Arc::new(DatabaseCredentialResolver::new(
+            asset_store.clone(),
+            credential_cipher.clone(),
         )),
         discovery_backend,
         target_validator.clone(),
         discovery_audit,
     );
-    let assets = AssetService::new(asset_store, notifier, target_validator);
+    let assets = AssetService::new(asset_store, notifier, target_validator, credential_cipher);
     let state = AppState::with_identity_services(
         provider,
         auth_store,

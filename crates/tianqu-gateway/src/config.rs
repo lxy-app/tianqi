@@ -1,11 +1,11 @@
 use std::{
-    collections::BTreeMap,
     fmt, fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use config::{Config, ConfigError, File, FileFormat};
 use serde::Deserialize;
 use tracing_subscriber::EnvFilter;
@@ -28,22 +28,13 @@ pub struct AppConfig {
     #[serde(default)]
     assets: AssetsConfig,
     #[serde(default)]
-    provider_credentials: BTreeMap<String, ProviderCredentialFileConfig>,
+    credentials: Option<CredentialConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct ProviderCredentialFileConfig {
-    api_key_file: PathBuf,
-    provider: String,
-    allowed_origin: Url,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProviderCredentialSettings {
-    pub(crate) api_key_file: PathBuf,
-    pub(crate) provider: String,
-    pub(crate) allowed_origin: Url,
+struct CredentialConfig {
+    master_key_file: PathBuf,
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -211,58 +202,19 @@ impl AppConfig {
             .map_err(|error| ConfigError::Message(format!("invalid logging.filter: {error}")))?;
         self.validate_identity()?;
         self.validate_assets()?;
-        self.validate_provider_credentials()?;
+        self.validate_credentials()?;
         Ok(self)
     }
 
-    fn validate_provider_credentials(&self) -> Result<(), ConfigError> {
-        for (reference, credential) in &self.provider_credentials {
-            if reference.is_empty()
-                || reference.len() > 200
-                || reference.trim() != reference
-                || !reference.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-            {
-                return Err(ConfigError::Message(
-                    "provider_credentials keys must be non-empty visible ASCII references"
-                        .to_owned(),
-                ));
-            }
-            if credential.api_key_file.as_os_str().is_empty() {
-                return Err(ConfigError::Message(
-                    "provider_credentials.api_key_file must not be empty".to_owned(),
-                ));
-            }
-            if credential.provider.is_empty()
-                || credential.provider.len() > 100
-                || !credential
-                    .provider
-                    .bytes()
-                    .all(|byte| byte.is_ascii_graphic())
-            {
-                return Err(ConfigError::Message(
-                    "provider_credentials.provider must be a stable provider name".to_owned(),
-                ));
-            }
-            let origin = &credential.allowed_origin;
-            if !matches!(origin.scheme(), "http" | "https")
-                || !origin.username().is_empty()
-                || origin.password().is_some()
-                || origin.query().is_some()
-                || origin.fragment().is_some()
-                || !matches!(origin.path(), "" | "/")
-            {
-                return Err(ConfigError::Message(
-                    "provider_credentials.allowed_origin must contain only a scheme, host, and optional port"
-                        .to_owned(),
-                ));
-            }
-            if !is_loopback_url(origin)
-                && (origin.scheme() != "https" || origin.port_or_known_default() != Some(443))
-            {
-                return Err(ConfigError::Message(
-                    "non-loopback provider credential origins must use HTTPS port 443".to_owned(),
-                ));
-            }
+    fn validate_credentials(&self) -> Result<(), ConfigError> {
+        if self
+            .credentials
+            .as_ref()
+            .is_some_and(|credentials| credentials.master_key_file.as_os_str().is_empty())
+        {
+            return Err(ConfigError::Message(
+                "credentials.master_key_file must not be empty".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -453,23 +405,24 @@ impl AppConfig {
         self.docs.enabled
     }
 
-    #[must_use]
-    pub(crate) fn provider_credential_settings(
-        &self,
-    ) -> BTreeMap<String, ProviderCredentialSettings> {
-        self.provider_credentials
-            .iter()
-            .map(|(reference, config)| {
-                (
-                    reference.clone(),
-                    ProviderCredentialSettings {
-                        api_key_file: config.api_key_file.clone(),
-                        provider: config.provider.clone(),
-                        allowed_origin: config.allowed_origin.clone(),
-                    },
-                )
-            })
-            .collect()
+    pub(crate) fn provider_credential_master_key(&self) -> Result<Option<[u8; 32]>, ConfigError> {
+        let Some(credentials) = &self.credentials else {
+            return Ok(None);
+        };
+        let encoded = fs::read_to_string(&credentials.master_key_file).map_err(|_| {
+            ConfigError::Message("failed to read credentials.master_key_file".to_owned())
+        })?;
+        let decoded = STANDARD.decode(encoded.trim()).map_err(|_| {
+            ConfigError::Message(
+                "credentials.master_key_file must contain base64-encoded key bytes".to_owned(),
+            )
+        })?;
+        let key: [u8; 32] = decoded.try_into().map_err(|_| {
+            ConfigError::Message(
+                "credentials.master_key_file must decode to exactly 32 bytes".to_owned(),
+            )
+        })?;
+        Ok(Some(key))
     }
 
     #[must_use]
@@ -591,8 +544,12 @@ mod tests {
     }
 
     #[test]
-    fn provider_credential_files_are_mapped_without_exposing_key_material() {
-        let config = AppConfig::from_toml(
+    fn provider_credential_master_key_file_is_decoded_without_entering_config_debug() {
+        let directory = Path::new("target/test-data/credential-master-key");
+        fs::create_dir_all(directory).expect("test key directory should be created");
+        let key_file = directory.join("master-key");
+        fs::write(&key_file, STANDARD.encode([9u8; 32])).expect("master key should be written");
+        let source = format!(
             r#"
             [server]
             listen_addr = "127.0.0.1:8080"
@@ -600,30 +557,29 @@ mod tests {
             [logging]
             filter = "info"
 
-            [provider_credentials."providers/deepseek"]
-            api_key_file = "/run/secrets/deepseek-api-key"
-            provider = "deepseek"
-            allowed_origin = "https://api.deepseek.com"
+            [credentials]
+            master_key_file = "{}"
             "#,
-        )
-        .expect("provider credential mapping should load");
+            key_file.display()
+        );
+        let config = AppConfig::from_toml(&source).expect("credential configuration should load");
 
-        let settings = config.provider_credential_settings();
-        let credential = settings.get("providers/deepseek").expect("credential");
         assert_eq!(
-            credential.api_key_file,
-            PathBuf::from("/run/secrets/deepseek-api-key")
+            config
+                .provider_credential_master_key()
+                .expect("master key should resolve"),
+            Some([9u8; 32])
         );
-        assert_eq!(credential.provider, "deepseek");
-        assert_eq!(
-            credential.allowed_origin.as_str(),
-            "https://api.deepseek.com/"
-        );
+        assert!(!format!("{config:?}").contains("CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"));
     }
 
     #[test]
-    fn invalid_provider_credential_reference_is_rejected() {
-        let error = AppConfig::from_toml(
+    fn provider_credential_master_key_must_be_exactly_32_bytes() {
+        let directory = Path::new("target/test-data/invalid-credential-key");
+        fs::create_dir_all(directory).expect("test key directory should be created");
+        let key_file = directory.join("short-key");
+        fs::write(&key_file, STANDARD.encode([3u8; 16])).expect("invalid key should be written");
+        let source = format!(
             r#"
             [server]
             listen_addr = "127.0.0.1:8080"
@@ -631,36 +587,18 @@ mod tests {
             [logging]
             filter = "info"
 
-            [provider_credentials."providers/with space"]
-            api_key_file = "/run/secrets/provider-key"
-            provider = "deepseek"
-            allowed_origin = "https://api.deepseek.com"
+            [credentials]
+            master_key_file = "{}"
             "#,
-        )
-        .expect_err("invalid credential reference should be rejected");
+            key_file.display()
+        );
+        let config =
+            AppConfig::from_toml(&source).expect("configuration parsing should still succeed");
 
-        assert!(error.to_string().contains("provider_credentials"));
-    }
-
-    #[test]
-    fn provider_credential_origin_must_be_explicitly_safe() {
-        let error = AppConfig::from_toml(
-            r#"
-            [server]
-            listen_addr = "127.0.0.1:8080"
-
-            [logging]
-            filter = "info"
-
-            [provider_credentials."providers/deepseek"]
-            api_key_file = "/run/secrets/deepseek-api-key"
-            provider = "deepseek"
-            allowed_origin = "http://api.deepseek.com"
-            "#,
-        )
-        .expect_err("insecure credential origin should be rejected");
-
-        assert!(error.to_string().contains("HTTPS port 443"));
+        let error = config
+            .provider_credential_master_key()
+            .expect_err("short master key should be rejected");
+        assert!(error.to_string().contains("32 bytes"));
     }
 
     #[test]

@@ -13,15 +13,15 @@ use super::{
 use crate::{
     application::asset::{
         AssetApplicationError, AssetListQuery, AssetPage, AssetSnapshotStore, AssetStatusFilter,
-        AssetStore, AssetSummary, AssetWriteTransaction, AuditContext,
+        AssetStore, AssetSummary, AssetWriteTransaction, AuditContext, EncryptedProviderCredential,
+        StoredProviderCredential,
     },
     domain::{
         asset::{
-            Asset, AssetDefinition, AssetDiff, AssetError, AssetKind, AssetVersion, DisablePlan,
-            DraftPlan, InputModality, ModelCapability, ModelDefinition, ProviderBaseUrl,
-            ProviderDefinition, ProviderModelDefinition, ProviderReasoning, PublishPlan,
-            ReasoningLevel, ReasoningLevelKey, ReviewState, RouteCandidate, RouteDefinition,
-            validate_asset_name,
+            Asset, AssetDefinition, AssetError, AssetKind, DisablePlan, InputModality,
+            ModelCapability, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
+            ProviderModelDefinition, ProviderReasoning, ReasoningLevel, ReasoningLevelKey,
+            RouteCandidate, RouteDefinition, UpdatePlan, validate_asset_name,
         },
         snapshot::{SnapshotAsset, SnapshotData},
     },
@@ -32,20 +32,7 @@ type AssetResult<T> = Result<T, AssetApplicationError>;
 const ASSET_LIST_FROM: &str = r#"
 FROM assets a
 JOIN tenants t ON t.id = a.tenant_id
-LEFT JOIN LATERAL (
-    SELECT av.version, av.state
-    FROM asset_versions av
-    WHERE av.asset_id = a.id
-      AND av.state = 'draft'
-    ORDER BY av.version DESC
-    LIMIT 1
-) open_asset ON true
-LEFT JOIN LATERAL (
-    SELECT pav.display_name
-    FROM provider_asset_versions pav
-    WHERE pav.asset_id = a.id
-      AND pav.version = COALESCE(open_asset.version, a.current_version)
-) provider_meta ON true
+LEFT JOIN provider_assets provider ON provider.asset_id = a.id
 "#;
 
 #[derive(FromRow)]
@@ -55,9 +42,6 @@ struct AssetListRow {
     name: String,
     display_name: Option<String>,
     disabled_at: Option<OffsetDateTime>,
-    current_version: Option<i64>,
-    open_version: Option<i64>,
-    open_state: Option<String>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
 }
@@ -69,21 +53,8 @@ struct AssetRow {
     kind: String,
     name: String,
     disabled_at: Option<OffsetDateTime>,
-    current_version: Option<i64>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
-}
-
-#[derive(FromRow)]
-struct AssetVersionRow {
-    version: i64,
-    state: String,
-    submitted_by: Option<Uuid>,
-    submitted_at: Option<OffsetDateTime>,
-    reviewed_by: Option<Uuid>,
-    reviewed_at: Option<OffsetDateTime>,
-    published_by: Option<Uuid>,
-    published_at: Option<OffsetDateTime>,
 }
 
 #[derive(FromRow)]
@@ -97,8 +68,15 @@ struct ModelDefinitionRow {
 struct ProviderDefinitionRow {
     protocol: String,
     base_url: String,
-    credential_ref: String,
     display_name: Option<String>,
+}
+
+#[derive(FromRow)]
+struct ProviderCredentialRow {
+    origin: String,
+    nonce: Vec<u8>,
+    ciphertext: Vec<u8>,
+    updated_at: OffsetDateTime,
 }
 
 #[derive(FromRow)]
@@ -134,41 +112,30 @@ struct RouteCandidateRow {
     weight: i32,
 }
 
-#[derive(FromRow)]
-struct SnapshotAssetRow {
-    id: Uuid,
-    tenant: String,
-    kind: String,
-    name: String,
-    version: i64,
-    state: String,
-    disabled_at: Option<OffsetDateTime>,
-}
-
 struct PostgresAssetWriteTransaction {
     transaction: PgTransaction,
     kind: AssetKind,
     asset_id: Uuid,
-    locked_release_version: Option<u64>,
+    locked_revision: Option<u64>,
 }
 
 fn unavailable<T>() -> AssetResult<T> {
     Err(AssetApplicationError::StoreUnavailable)
 }
 
-fn database_version(version: u64) -> AssetResult<i64> {
-    i64::try_from(version).map_err(|_| AssetApplicationError::StoreUnavailable)
+fn database_u64(value: u64) -> AssetResult<i64> {
+    i64::try_from(value).map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
-fn domain_version(version: i64) -> AssetResult<u64> {
-    u64::try_from(version).map_err(|_| AssetApplicationError::StoreUnavailable)
+fn domain_u64(value: i64) -> AssetResult<u64> {
+    u64::try_from(value).map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
 fn require_one_row(rows_affected: u64) -> AssetResult<()> {
     if rows_affected == 1 {
         Ok(())
     } else {
-        Err(AssetApplicationError::VersionConflict)
+        Err(AssetApplicationError::Conflict)
     }
 }
 
@@ -176,6 +143,18 @@ fn is_constraint_violation(error: &sqlx::Error, constraint: &str) -> bool {
     error
         .as_database_error()
         .is_some_and(|database| database.constraint() == Some(constraint))
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|database| database.code().as_deref() == Some("23505"))
+}
+
+fn is_foreign_key_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|database| database.code().as_deref() == Some("23503"))
 }
 
 fn push_list_filters(
@@ -191,12 +170,7 @@ fn push_list_filters(
         query.push(" ESCAPE '\\'");
     }
     match filters.status {
-        Some(AssetStatusFilter::Draft) => {
-            query.push(" AND a.disabled_at IS NULL AND open_asset.state = 'draft'")
-        }
-        Some(AssetStatusFilter::Published) => query.push(
-            " AND a.disabled_at IS NULL AND a.current_version IS NOT NULL AND open_asset.version IS NULL",
-        ),
+        Some(AssetStatusFilter::Enabled) => query.push(" AND a.disabled_at IS NULL"),
         Some(AssetStatusFilter::Disabled) => query.push(" AND a.disabled_at IS NOT NULL"),
         None => query.push(""),
     };
@@ -207,30 +181,12 @@ impl TryFrom<AssetListRow> for AssetSummary {
 
     fn try_from(row: AssetListRow) -> AssetResult<Self> {
         let kind = AssetKind::from_str(&row.kind).ok_or(AssetApplicationError::StoreUnavailable)?;
-        let current_version = row.current_version.map(domain_version).transpose()?;
-        let open_version = row.open_version.map(domain_version).transpose()?;
-        let open_state = row
-            .open_state
-            .as_deref()
-            .map(|state| {
-                ReviewState::from_str(state).ok_or(AssetApplicationError::StoreUnavailable)
-            })
-            .transpose()?;
-        if open_version.is_some() != open_state.is_some()
-            || current_version == Some(0)
-            || open_version == Some(0)
-        {
-            return unavailable();
-        }
         Ok(Self {
             id: row.id,
             kind,
             name: row.name,
             display_name: row.display_name,
             disabled_at: row.disabled_at,
-            current_version,
-            open_version,
-            open_state,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -241,17 +197,15 @@ async fn load_definition(
     transaction: &mut PgTransaction,
     kind: AssetKind,
     asset_id: Uuid,
-    version: i64,
 ) -> AssetResult<AssetDefinition> {
     match kind {
         AssetKind::Model => {
             let row = sqlx::query_as::<_, ModelDefinitionRow>(
                 "SELECT text_chat, max_context_tokens, max_request_bytes
-                 FROM model_asset_versions
-                 WHERE asset_id = $1 AND version = $2",
+                 FROM model_assets
+                 WHERE asset_id = $1",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_one(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
@@ -269,12 +223,11 @@ async fn load_definition(
         }
         AssetKind::Provider => {
             let row = sqlx::query_as::<_, ProviderDefinitionRow>(
-                "SELECT protocol, base_url, credential_ref, display_name
-                 FROM provider_asset_versions
-                 WHERE asset_id = $1 AND version = $2",
+                "SELECT protocol, base_url, display_name
+                 FROM provider_assets
+                 WHERE asset_id = $1",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_one(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
@@ -284,30 +237,30 @@ async fn load_definition(
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?;
 
             let model_rows = sqlx::query_as::<_, ProviderModelRow>(
-                "SELECT version.provider_model_id, model.upstream_model,
-                        version.display_name, version.max_context_tokens,
-                        version.max_output_tokens, version.input_modalities,
-                        version.reasoning_enabled, version.position
-                 FROM provider_model_versions version
+                "SELECT catalog.provider_model_id, model.upstream_model,
+                        catalog.display_name, catalog.max_context_tokens,
+                        catalog.max_output_tokens, catalog.input_modalities,
+                        catalog.reasoning_enabled, catalog.position
+                 FROM provider_catalog catalog
                  JOIN provider_models model
-                   ON model.id = version.provider_model_id
-                  AND model.provider_asset_id = version.asset_id
-                 WHERE version.asset_id = $1 AND version.version = $2
-                 ORDER BY version.position",
+                   ON model.id = catalog.provider_model_id
+                  AND model.provider_asset_id = catalog.provider_asset_id
+                 WHERE catalog.provider_asset_id = $1
+                 ORDER BY catalog.position",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_all(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
             let mut reasoning_rows = sqlx::query_as::<_, ProviderReasoningLevelRow>(
-                "SELECT provider_model_id, level, api_value, position
-                 FROM provider_model_reasoning_levels
-                 WHERE asset_id = $1 AND version = $2
-                 ORDER BY provider_model_id, position",
+                "SELECT level.provider_model_id, level.level, level.api_value, level.position
+                 FROM provider_catalog_reasoning_levels level
+                 JOIN provider_catalog catalog
+                   ON catalog.provider_model_id = level.provider_model_id
+                 WHERE catalog.provider_asset_id = $1
+                 ORDER BY level.provider_model_id, level.position",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_all(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?
@@ -361,9 +314,8 @@ async fn load_definition(
                     }
                     None
                 };
-                let provider_model_id = model_row.provider_model_id;
                 models.push(ProviderModelDefinition {
-                    provider_model_id,
+                    provider_model_id: model_row.provider_model_id,
                     upstream_model: model_row.upstream_model,
                     display_name: model_row.display_name,
                     max_context_tokens: u32::try_from(model_row.max_context_tokens)
@@ -383,7 +335,6 @@ async fn load_definition(
             Ok(AssetDefinition::Provider(ProviderDefinition {
                 protocol,
                 base_url,
-                credential_ref: row.credential_ref,
                 display_name: row.display_name,
                 models,
             }))
@@ -391,22 +342,20 @@ async fn load_definition(
         AssetKind::Route => {
             let route = sqlx::query_as::<_, RouteDefinitionRow>(
                 "SELECT model_asset_id
-                 FROM route_asset_versions
-                 WHERE asset_id = $1 AND version = $2",
+                 FROM route_assets
+                 WHERE asset_id = $1",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_one(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
             let rows = sqlx::query_as::<_, RouteCandidateRow>(
                 "SELECT provider_asset_id, provider_model_id, position, weight
-                 FROM route_asset_candidates
-                 WHERE asset_id = $1 AND version = $2
+                 FROM route_candidates
+                 WHERE asset_id = $1
                  ORDER BY position",
             )
             .bind(asset_id)
-            .bind(version)
             .fetch_all(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
@@ -439,8 +388,7 @@ async fn fetch_asset(
     for_update: bool,
 ) -> AssetResult<Option<Asset>> {
     let mut query = QueryBuilder::<Postgres>::new(
-        "SELECT a.id, t.slug AS tenant, a.kind, a.name, a.disabled_at,
-                a.current_version, a.created_at, a.updated_at
+        "SELECT a.id, t.slug AS tenant, a.kind, a.name, a.disabled_at, a.created_at, a.updated_at
          FROM assets a
          JOIN tenants t ON t.id = a.tenant_id
          WHERE a.id = ",
@@ -468,61 +416,17 @@ async fn fetch_asset(
     if row.tenant.trim().is_empty() {
         return unavailable();
     }
-
-    let version_rows = sqlx::query_as::<_, AssetVersionRow>(
-        "SELECT version, state, submitted_by, submitted_at,
-                reviewed_by, reviewed_at, published_by, published_at
-         FROM asset_versions
-         WHERE asset_id = $1
-         ORDER BY version",
-    )
-    .bind(id)
-    .fetch_all(&mut **transaction)
-    .await
-    .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-    let mut versions = BTreeMap::new();
-    for version_row in version_rows {
-        let version = domain_version(version_row.version)?;
-        let state = ReviewState::from_str(&version_row.state)
-            .ok_or(AssetApplicationError::StoreUnavailable)?;
-        let definition = load_definition(transaction, kind, id, version_row.version).await?;
-        let asset_version = AssetVersion {
-            version,
-            state,
-            definition,
-            submitted_by: version_row.submitted_by,
-            submitted_at: version_row.submitted_at,
-            reviewed_by: version_row.reviewed_by,
-            reviewed_at: version_row.reviewed_at,
-            published_by: version_row.published_by,
-            published_at: version_row.published_at,
-        };
-        asset_version
-            .validate()
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        if versions.insert(version, asset_version).is_some() {
-            return unavailable();
-        }
-    }
-    let current_version = row.current_version.map(domain_version).transpose()?;
-    if current_version == Some(0)
-        || current_version.is_some_and(|version| {
-            versions.get(&version).is_none_or(|current| {
-                current.state != ReviewState::Published || current.version != version
-            })
-        })
-    {
-        return unavailable();
-    }
-
+    let definition = load_definition(transaction, kind, id).await?;
+    definition
+        .validate()
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
     Ok(Some(Asset {
         id: row.id,
         tenant: row.tenant,
         kind,
         name: row.name,
         disabled_at: row.disabled_at,
-        current_version,
-        versions,
+        definition,
         created_at: row.created_at,
         updated_at: row.updated_at,
     }))
@@ -531,19 +435,17 @@ async fn fetch_asset(
 async fn insert_definition(
     transaction: &mut PgTransaction,
     asset_id: Uuid,
-    version: i64,
     definition: &AssetDefinition,
 ) -> AssetResult<()> {
     match definition {
         AssetDefinition::Model(model) => {
             require_one_row(
                 sqlx::query(
-                    "INSERT INTO model_asset_versions (
-                        asset_id, version, text_chat, max_context_tokens, max_request_bytes
-                     ) VALUES ($1, $2, $3, $4, $5)",
+                    "INSERT INTO model_assets (
+                        asset_id, text_chat, max_context_tokens, max_request_bytes
+                     ) VALUES ($1, $2, $3, $4)",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(model.capabilities.contains(&ModelCapability::TextChat))
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
@@ -556,38 +458,34 @@ async fn insert_definition(
         AssetDefinition::Provider(provider) => {
             require_one_row(
                 sqlx::query(
-                    "INSERT INTO provider_asset_versions (
-                        asset_id, version, protocol, base_url, credential_ref, display_name
-                     ) VALUES ($1, $2, $3, $4, $5, $6)",
+                    "INSERT INTO provider_assets (asset_id, protocol, base_url, display_name)
+                     VALUES ($1, $2, $3, $4)",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(provider.protocol.as_str())
                 .bind(provider.base_url.as_str())
-                .bind(&provider.credential_ref)
                 .bind(&provider.display_name)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
                 .rows_affected(),
             )?;
-            insert_provider_models(transaction, asset_id, version, provider).await?;
+            insert_provider_catalog(transaction, asset_id, provider).await?;
         }
         AssetDefinition::Route(route) => {
             require_one_row(
                 sqlx::query(
-                    "INSERT INTO route_asset_versions (asset_id, version, model_asset_id)
-                     VALUES ($1, $2, $3)",
+                    "INSERT INTO route_assets (asset_id, model_asset_id)
+                     VALUES ($1, $2)",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(route.model_id)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
                 .rows_affected(),
             )?;
-            insert_route_candidates(transaction, asset_id, version, route).await?;
+            insert_route_candidates(transaction, asset_id, route).await?;
         }
     }
     Ok(())
@@ -627,10 +525,7 @@ async fn ensure_provider_model(
     .execute(&mut **transaction)
     .await
     .map_err(|error| {
-        if error
-            .as_database_error()
-            .is_some_and(|database| database.code().as_deref() == Some("23505"))
-        {
+        if is_unique_violation(&error) {
             AssetError::ProviderModelIdentityConflict {
                 provider_model_id: model.provider_model_id,
             }
@@ -642,14 +537,16 @@ async fn ensure_provider_model(
     Ok(model.provider_model_id)
 }
 
-async fn insert_provider_models(
+async fn insert_provider_catalog(
     transaction: &mut PgTransaction,
     asset_id: Uuid,
-    version: i64,
     provider: &ProviderDefinition,
 ) -> AssetResult<()> {
     for (index, model) in provider.models.iter().enumerate() {
         let provider_model_id = ensure_provider_model(transaction, asset_id, model).await?;
+        if provider_model_id != model.provider_model_id {
+            return unavailable();
+        }
         let position = i32::try_from(index).map_err(|_| AssetApplicationError::StoreUnavailable)?;
         let input_modalities = model
             .input_modalities
@@ -658,14 +555,13 @@ async fn insert_provider_models(
             .collect::<Vec<_>>();
         require_one_row(
             sqlx::query(
-                "INSERT INTO provider_model_versions (
-                    asset_id, version, provider_model_id, display_name,
+                "INSERT INTO provider_catalog (
+                    provider_asset_id, provider_model_id, display_name,
                     max_context_tokens, max_output_tokens, input_modalities,
                     reasoning_enabled, position
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(asset_id)
-            .bind(version)
             .bind(provider_model_id)
             .bind(&model.display_name)
             .bind(i64::from(model.max_context_tokens))
@@ -675,7 +571,13 @@ async fn insert_provider_models(
             .bind(position)
             .execute(&mut **transaction)
             .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .map_err(|error| {
+                if is_foreign_key_violation(&error) {
+                    AssetApplicationError::Conflict
+                } else {
+                    AssetApplicationError::StoreUnavailable
+                }
+            })?
             .rows_affected(),
         )?;
         if let Some(reasoning) = &model.reasoning {
@@ -684,12 +586,10 @@ async fn insert_provider_models(
                     .map_err(|_| AssetApplicationError::StoreUnavailable)?;
                 require_one_row(
                     sqlx::query(
-                        "INSERT INTO provider_model_reasoning_levels (
-                            asset_id, version, provider_model_id, level, api_value, position
-                         ) VALUES ($1, $2, $3, $4, $5, $6)",
+                        "INSERT INTO provider_catalog_reasoning_levels (
+                            provider_model_id, level, api_value, position
+                         ) VALUES ($1, $2, $3, $4)",
                     )
-                    .bind(asset_id)
-                    .bind(version)
                     .bind(provider_model_id)
                     .bind(level.level.as_str())
                     .bind(&level.api_value)
@@ -708,7 +608,6 @@ async fn insert_provider_models(
 async fn insert_route_candidates(
     transaction: &mut PgTransaction,
     asset_id: Uuid,
-    version: i64,
     route: &RouteDefinition,
 ) -> AssetResult<()> {
     for (index, candidate) in route.candidates.iter().enumerate() {
@@ -717,24 +616,24 @@ async fn insert_route_candidates(
             i32::try_from(candidate.weight).map_err(|_| AssetApplicationError::StoreUnavailable)?;
         require_one_row(
             sqlx::query(
-                "INSERT INTO route_asset_candidates (
-                    asset_id, version, provider_asset_id, provider_model_id, position, weight
-                 ) SELECT $1, $2, $3, $4, $5, $6
-                 WHERE EXISTS (
-                    SELECT 1 FROM asset_versions
-                    WHERE asset_id = $1 AND version = $2
-                      AND state = 'draft'
-                 )",
+                "INSERT INTO route_candidates (
+                    asset_id, provider_asset_id, provider_model_id, position, weight
+                 ) VALUES ($1, $2, $3, $4, $5)",
             )
             .bind(asset_id)
-            .bind(version)
             .bind(candidate.provider_id)
             .bind(candidate.provider_model_id)
             .bind(position)
             .bind(weight)
             .execute(&mut **transaction)
             .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .map_err(|error| {
+                if is_foreign_key_violation(&error) {
+                    AssetApplicationError::Conflict
+                } else {
+                    AssetApplicationError::StoreUnavailable
+                }
+            })?
             .rows_affected(),
         )?;
     }
@@ -744,23 +643,17 @@ async fn insert_route_candidates(
 async fn update_definition(
     transaction: &mut PgTransaction,
     asset_id: Uuid,
-    version: i64,
     definition: &AssetDefinition,
 ) -> AssetResult<()> {
     match definition {
         AssetDefinition::Model(model) => {
             require_one_row(
                 sqlx::query(
-                    "UPDATE model_asset_versions
-                     SET text_chat = $3, max_context_tokens = $4, max_request_bytes = $5
-                     WHERE asset_id = $1 AND version = $2
-                       AND EXISTS (
-                           SELECT 1 FROM asset_versions
-                           WHERE asset_id = $1 AND version = $2 AND state = 'draft'
-                       )",
+                    "UPDATE model_assets
+                     SET text_chat = $2, max_context_tokens = $3, max_request_bytes = $4
+                     WHERE asset_id = $1",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(model.capabilities.contains(&ModelCapability::TextChat))
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
@@ -773,125 +666,63 @@ async fn update_definition(
         AssetDefinition::Provider(provider) => {
             require_one_row(
                 sqlx::query(
-                    "UPDATE provider_asset_versions
-                     SET protocol = $3, base_url = $4, credential_ref = $5,
-                         display_name = $6
-                     WHERE asset_id = $1 AND version = $2
-                       AND EXISTS (
-                           SELECT 1 FROM asset_versions
-                           WHERE asset_id = $1 AND version = $2 AND state = 'draft'
-                       )",
+                    "UPDATE provider_assets
+                     SET protocol = $2, base_url = $3, display_name = $4
+                     WHERE asset_id = $1",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(provider.protocol.as_str())
                 .bind(provider.base_url.as_str())
-                .bind(&provider.credential_ref)
                 .bind(&provider.display_name)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
                 .rows_affected(),
             )?;
-            sqlx::query(
-                "DELETE FROM provider_model_versions
-                 WHERE asset_id = $1 AND version = $2
-                   AND EXISTS (
-                       SELECT 1 FROM asset_versions
-                       WHERE asset_id = $1 AND version = $2 AND state = 'draft'
-                   )",
-            )
-            .bind(asset_id)
-            .bind(version)
-            .execute(&mut **transaction)
-            .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-            insert_provider_models(transaction, asset_id, version, provider).await?;
+            sqlx::query("DELETE FROM provider_catalog WHERE provider_asset_id = $1")
+                .bind(asset_id)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+            insert_provider_catalog(transaction, asset_id, provider).await?;
         }
         AssetDefinition::Route(route) => {
             require_one_row(
                 sqlx::query(
-                    "UPDATE route_asset_versions
-                     SET model_asset_id = $3
-                     WHERE asset_id = $1 AND version = $2
-                       AND EXISTS (
-                           SELECT 1 FROM asset_versions
-                           WHERE asset_id = $1 AND version = $2 AND state = 'draft'
-                       )",
+                    "UPDATE route_assets
+                     SET model_asset_id = $2
+                     WHERE asset_id = $1",
                 )
                 .bind(asset_id)
-                .bind(version)
                 .bind(route.model_id)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
                 .rows_affected(),
             )?;
-            sqlx::query(
-                "DELETE FROM route_asset_candidates
-                 WHERE asset_id = $1 AND version = $2
-                   AND EXISTS (
-                       SELECT 1 FROM asset_versions
-                       WHERE asset_id = $1 AND version = $2
-                         AND state = 'draft'
-                   )",
-            )
-            .bind(asset_id)
-            .bind(version)
-            .execute(&mut **transaction)
-            .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-            insert_route_candidates(transaction, asset_id, version, route).await?;
+            sqlx::query("DELETE FROM route_candidates WHERE asset_id = $1")
+                .bind(asset_id)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+            insert_route_candidates(transaction, asset_id, route).await?;
         }
     }
     Ok(())
 }
 
-fn diff_json(diff: &AssetDiff) -> Value {
-    serde_json::json!({
-        "from_version": diff.from_version,
-        "to_version": diff.to_version,
-        "changes": diff.changes.iter().map(|change| serde_json::json!({
-            "field": change.field.as_str(),
-            "before": change.before.as_deref(),
-            "after": change.after.as_deref(),
-        })).collect::<Vec<_>>(),
-    })
-}
-
-fn disabled_diff_json(plan: &DisablePlan) -> Value {
-    serde_json::json!({
-        "from_version": plan.version,
-        "to_version": plan.version,
-        "changes": [{
-            "field": "disabled_at",
-            "before": Value::Null,
-            "after": plan.disabled_at.to_string(),
-        }],
-    })
-}
-
-fn audit_details(
-    context: &AuditContext,
-    asset_id: Uuid,
-    asset_version: u64,
-    diff: Value,
-    release_version: Option<u64>,
-) -> BTreeMap<String, Value> {
-    let mut details = BTreeMap::from([
+fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeMap<String, Value> {
+    BTreeMap::from([
         (
             "actor_user_id".to_owned(),
             context.actor_user_id.to_string().into(),
         ),
         ("request_id".to_owned(), context.request_id.clone().into()),
-        ("asset_id".to_owned(), asset_id.to_string().into()),
-        ("asset_version".to_owned(), asset_version.into()),
-        ("diff".to_owned(), diff),
-    ]);
-    if let Some(release_version) = release_version {
-        details.insert("release_version".to_owned(), release_version.into());
-    }
-    details
+        ("asset_id".to_owned(), asset.id.to_string().into()),
+        ("kind".to_owned(), asset.kind.as_str().to_owned().into()),
+        ("name".to_owned(), asset.name.clone().into()),
+        ("changed".to_owned(), changed.into()),
+    ])
 }
 
 async fn record_audit(
@@ -917,44 +748,6 @@ async fn record_audit(
     .map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
-struct NewReleaseHistory<'a> {
-    release_version: u64,
-    asset_id: Uuid,
-    asset_version: u64,
-    event_type: &'static str,
-    context: &'a AuditContext,
-    diff: Value,
-    created_at: OffsetDateTime,
-}
-
-async fn insert_release_history(
-    transaction: &mut PgTransaction,
-    history: NewReleaseHistory<'_>,
-) -> AssetResult<()> {
-    let diff = serde_json::to_string(&history.diff)
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-    require_one_row(
-        sqlx::query(
-            "INSERT INTO asset_release_history (
-                release_version, asset_id, asset_version, event_type,
-                actor_user_id, request_id, diff, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)",
-        )
-        .bind(database_version(history.release_version)?)
-        .bind(history.asset_id)
-        .bind(database_version(history.asset_version)?)
-        .bind(history.event_type)
-        .bind(history.context.actor_user_id)
-        .bind(&history.context.request_id)
-        .bind(diff)
-        .bind(history.created_at)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?
-        .rows_affected(),
-    )
-}
-
 impl PostgresAssetWriteTransaction {
     fn target_matches(&self, definition: &AssetDefinition) -> AssetResult<()> {
         if definition.kind() == self.kind {
@@ -964,47 +757,31 @@ impl PostgresAssetWriteTransaction {
         }
     }
 
-    fn locked_release_version(&self) -> AssetResult<u64> {
-        self.locked_release_version
+    fn locked_revision(&self) -> AssetResult<u64> {
+        self.locked_revision
             .ok_or(AssetApplicationError::StoreUnavailable)
     }
 
-    async fn advance_release(&mut self) -> AssetResult<u64> {
-        let previous = self.locked_release_version()?;
+    async fn advance_change(&mut self) -> AssetResult<()> {
+        let previous = self.locked_revision()?;
         let next = previous
             .checked_add(1)
             .ok_or(AssetApplicationError::StoreUnavailable)?;
         require_one_row(
             sqlx::query(
-                "UPDATE asset_release_state
-                 SET version = $1
-                 WHERE singleton = true AND version = $2",
+                "UPDATE asset_change_state
+                 SET revision = $1
+                 WHERE singleton = true AND revision = $2",
             )
-            .bind(database_version(next)?)
-            .bind(database_version(previous)?)
+            .bind(database_u64(next)?)
+            .bind(database_u64(previous)?)
             .execute(&mut *self.transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?
             .rows_affected(),
         )?;
-        self.locked_release_version = Some(next);
-        Ok(next)
-    }
-
-    async fn touch_asset(&mut self, updated_at: OffsetDateTime) -> AssetResult<()> {
-        require_one_row(
-            sqlx::query(
-                "UPDATE assets SET updated_at = $3
-                 WHERE id = $1 AND kind = $2",
-            )
-            .bind(self.asset_id)
-            .bind(self.kind.as_str())
-            .bind(updated_at)
-            .execute(&mut *self.transaction)
-            .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
-            .rows_affected(),
-        )
+        self.locked_revision = Some(next);
+        Ok(())
     }
 
     async fn current_asset(&mut self) -> AssetResult<Asset> {
@@ -1025,14 +802,13 @@ impl AssetStore for PostgresStore {
             .fetch_one(&self.pool)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        let total = domain_version(total)?;
+        let total = domain_u64(total)?;
         let (limit, offset) = pagination(query.page, query.page_size)
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
 
         let mut items = QueryBuilder::<Postgres>::new(
-            "SELECT a.id, a.kind, a.name, provider_meta.display_name, a.disabled_at,
-                    a.current_version, open_asset.version AS open_version,
-                    open_asset.state AS open_state, a.created_at, a.updated_at ",
+            "SELECT a.id, a.kind, a.name, provider.display_name, a.disabled_at,
+                    a.created_at, a.updated_at ",
         );
         items.push(ASSET_LIST_FROM);
         push_list_filters(&mut items, kind, &query);
@@ -1083,7 +859,7 @@ impl AssetStore for PostgresStore {
             transaction,
             kind,
             asset_id: Uuid::nil(),
-            locked_release_version: None,
+            locked_revision: None,
         }))
     }
 
@@ -1101,21 +877,59 @@ impl AssetStore for PostgresStore {
             transaction,
             kind,
             asset_id: id,
-            locked_release_version: None,
+            locked_revision: None,
         }))
+    }
+
+    async fn provider_credential(
+        &self,
+        provider_id: Uuid,
+    ) -> AssetResult<Option<StoredProviderCredential>> {
+        let row = sqlx::query_as::<_, ProviderCredentialRow>(
+            "SELECT origin, nonce, ciphertext, updated_at
+             FROM provider_credentials
+             WHERE provider_id = $1",
+        )
+        .bind(provider_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        Ok(row.map(stored_credential))
+    }
+}
+
+fn stored_credential(row: ProviderCredentialRow) -> StoredProviderCredential {
+    StoredProviderCredential {
+        credential: EncryptedProviderCredential::new(row.ciphertext, row.nonce, row.origin),
+        updated_at: row.updated_at,
     }
 }
 
 #[async_trait]
 impl AssetWriteTransaction for PostgresAssetWriteTransaction {
-    async fn create_draft(
+    async fn lock_change(&mut self) -> AssetResult<()> {
+        let revision = sqlx::query_scalar::<_, i64>(
+            "SELECT revision FROM asset_change_state WHERE singleton = true FOR UPDATE",
+        )
+        .fetch_one(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        self.locked_revision = Some(domain_u64(revision)?);
+        Ok(())
+    }
+
+    async fn asset(&mut self) -> AssetResult<Option<Asset>> {
+        fetch_asset(&mut self.transaction, self.kind, self.asset_id, true).await
+    }
+
+    async fn create_asset(
         &mut self,
         context: AuditContext,
         name: String,
         definition: AssetDefinition,
     ) -> AssetResult<Asset> {
         self.target_matches(&definition)?;
-        self.locked_release_version()?;
+        self.locked_revision()?;
         if !self.asset_id.is_nil() {
             return unavailable();
         }
@@ -1139,7 +953,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         })?
         .ok_or(AssetApplicationError::StoreUnavailable)?;
         self.asset_id = asset_id;
-        let (_, plan) = Asset::create(
+        let asset = Asset::create(
             asset_id,
             "default".to_owned(),
             self.kind,
@@ -1147,134 +961,59 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             definition,
             now,
         )?;
-        let version = database_version(plan.version)?;
+        insert_definition(&mut self.transaction, asset_id, &asset.definition).await?;
+        self.advance_change().await?;
+        let asset = self.current_asset().await?;
+        record_audit(
+            &mut self.transaction,
+            "asset.create",
+            &context,
+            now,
+            audit_details(&context, &asset, true),
+        )
+        .await?;
+        Ok(asset)
+    }
+
+    async fn apply_update(
+        &mut self,
+        context: AuditContext,
+        plan: UpdatePlan,
+    ) -> AssetResult<Asset> {
+        self.target_matches(&plan.definition)?;
+        if !plan.changed {
+            return self.current_asset().await;
+        }
+        let now = OffsetDateTime::now_utc();
+        update_definition(&mut self.transaction, self.asset_id, &plan.definition).await?;
         require_one_row(
             sqlx::query(
-                "INSERT INTO asset_versions (
-                    asset_id, version, state, created_at, updated_at
-                 ) VALUES ($1, $2, 'draft', $3, $3)",
+                "UPDATE assets
+                 SET disabled_at = NULL, updated_at = $3
+                 WHERE id = $1 AND kind = $2",
             )
-            .bind(asset_id)
-            .bind(version)
+            .bind(self.asset_id)
+            .bind(self.kind.as_str())
             .bind(now)
             .execute(&mut *self.transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?
             .rows_affected(),
         )?;
-        insert_definition(&mut self.transaction, asset_id, version, &plan.definition).await?;
+        self.advance_change().await?;
+        let asset = self.current_asset().await?;
         record_audit(
             &mut self.transaction,
-            "asset.create",
+            "asset.update",
             &context,
             now,
-            audit_details(
-                &context,
-                asset_id,
-                plan.version,
-                diff_json(&plan.diff),
-                None,
-            ),
+            audit_details(&context, &asset, true),
         )
         .await?;
-        self.current_asset().await
+        Ok(asset)
     }
 
-    async fn lock_release(&mut self) -> AssetResult<()> {
-        let version = sqlx::query_scalar::<_, i64>(
-            "SELECT version FROM asset_release_state WHERE singleton = true FOR UPDATE",
-        )
-        .fetch_one(&mut *self.transaction)
-        .await
-        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        self.locked_release_version = Some(domain_version(version)?);
-        Ok(())
-    }
-
-    async fn asset(&mut self) -> AssetResult<Option<Asset>> {
-        fetch_asset(&mut self.transaction, self.kind, self.asset_id, true).await
-    }
-
-    async fn apply_draft(&mut self, context: AuditContext, plan: DraftPlan) -> AssetResult<Asset> {
-        self.target_matches(&plan.definition)?;
-        if !plan.changed {
-            return self.current_asset().await;
-        }
-        let version = database_version(plan.version)?;
-        let now = OffsetDateTime::now_utc();
-        if plan.new_version {
-            require_one_row(
-                sqlx::query(
-                    "INSERT INTO asset_versions (
-                        asset_id, version, state, created_at, updated_at
-                     ) VALUES ($1, $2, 'draft', $3, $3)",
-                )
-                .bind(self.asset_id)
-                .bind(version)
-                .bind(now)
-                .execute(&mut *self.transaction)
-                .await
-                .map_err(|error| {
-                    if error
-                        .as_database_error()
-                        .is_some_and(|database| database.code().as_deref() == Some("23505"))
-                    {
-                        AssetApplicationError::VersionConflict
-                    } else {
-                        AssetApplicationError::StoreUnavailable
-                    }
-                })?
-                .rows_affected(),
-            )?;
-            insert_definition(
-                &mut self.transaction,
-                self.asset_id,
-                version,
-                &plan.definition,
-            )
-            .await?;
-        } else {
-            require_one_row(
-                sqlx::query(
-                    "UPDATE asset_versions
-                     SET updated_at = $3, reviewed_by = NULL, reviewed_at = NULL
-                     WHERE asset_id = $1 AND version = $2 AND state = 'draft'",
-                )
-                .bind(self.asset_id)
-                .bind(version)
-                .bind(now)
-                .execute(&mut *self.transaction)
-                .await
-                .map_err(|_| AssetApplicationError::StoreUnavailable)?
-                .rows_affected(),
-            )?;
-            update_definition(
-                &mut self.transaction,
-                self.asset_id,
-                version,
-                &plan.definition,
-            )
-            .await?;
-        }
-        self.touch_asset(now).await?;
-        record_audit(
-            &mut self.transaction,
-            "asset.draft",
-            &context,
-            now,
-            audit_details(
-                &context,
-                self.asset_id,
-                plan.version,
-                diff_json(&plan.diff),
-                None,
-            ),
-        )
-        .await?;
-        self.current_asset().await
-    }
-
-    async fn publication_asset(&mut self, kind: AssetKind, id: Uuid) -> AssetResult<Option<Asset>> {
+    async fn asset_by_id(&mut self, kind: AssetKind, id: Uuid) -> AssetResult<Option<Asset>> {
         fetch_asset(&mut self.transaction, kind, id, false).await
     }
 
@@ -1287,13 +1026,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             "SELECT EXISTS (
                 SELECT 1
                 FROM assets route
-                JOIN asset_versions current_version
-                  ON current_version.asset_id = route.id
-                 AND current_version.version = route.current_version
-                 AND current_version.state = 'published'
-                JOIN route_asset_versions definition
-                  ON definition.asset_id = route.id
-                 AND definition.version = current_version.version
+                JOIN route_assets definition ON definition.asset_id = route.id
                 WHERE route.kind = 'route'
                   AND route.id <> $2
                   AND route.disabled_at IS NULL
@@ -1310,16 +1043,11 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
     async fn provider_models_in_use(&mut self, provider_id: Uuid) -> AssetResult<Vec<Uuid>> {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT DISTINCT candidate.provider_model_id
-             FROM route_asset_candidates candidate
+             FROM route_candidates candidate
              JOIN assets route
                ON route.id = candidate.asset_id
               AND route.kind = 'route'
               AND route.disabled_at IS NULL
-             JOIN asset_versions current_version
-               ON current_version.asset_id = route.id
-              AND current_version.version = route.current_version
-              AND current_version.version = candidate.version
-              AND current_version.state = 'published'
              WHERE candidate.provider_asset_id = $1
                AND candidate.provider_model_id IS NOT NULL",
         )
@@ -1329,137 +1057,117 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         .map_err(|_| AssetApplicationError::StoreUnavailable)
     }
 
-    async fn apply_publish(
+    async fn provider_credential(
+        &mut self,
+        provider_id: Uuid,
+    ) -> AssetResult<Option<StoredProviderCredential>> {
+        let row = sqlx::query_as::<_, ProviderCredentialRow>(
+            "SELECT origin, nonce, ciphertext, updated_at
+             FROM provider_credentials
+             WHERE provider_id = $1",
+        )
+        .bind(provider_id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        Ok(row.map(stored_credential))
+    }
+
+    async fn set_provider_credential(
         &mut self,
         context: AuditContext,
-        plan: PublishPlan,
-    ) -> AssetResult<(Asset, u64)> {
-        self.target_matches(&plan.definition)?;
-        if plan.published_by != context.actor_user_id {
+        provider_id: Uuid,
+        credential: EncryptedProviderCredential,
+    ) -> AssetResult<()> {
+        if self.kind != AssetKind::Provider || provider_id != self.asset_id {
             return unavailable();
         }
-        if !plan.changed {
-            let release_version = self.locked_release_version()?;
-            return Ok((self.current_asset().await?, release_version));
-        }
-        let version = database_version(plan.version)?;
-        require_one_row(
-            sqlx::query(
-                "UPDATE asset_versions
-                 SET state = 'published', published_by = $3, published_at = $4, updated_at = $4
-                 WHERE asset_id = $1 AND version = $2 AND state = 'draft'",
-            )
-            .bind(self.asset_id)
-            .bind(version)
-            .bind(plan.published_by)
-            .bind(plan.published_at)
-            .execute(&mut *self.transaction)
-            .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
-            .rows_affected(),
-        )?;
-        require_one_row(
-            sqlx::query(
-                "UPDATE assets
-                 SET current_version = $2, disabled_at = NULL, updated_at = $3
-                 WHERE id = $1 AND kind = $4",
-            )
-            .bind(self.asset_id)
-            .bind(version)
-            .bind(plan.published_at)
-            .bind(self.kind.as_str())
-            .execute(&mut *self.transaction)
-            .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
-            .rows_affected(),
-        )?;
-        let release_version = self.advance_release().await?;
-        let diff = diff_json(&plan.diff);
-        insert_release_history(
-            &mut self.transaction,
-            NewReleaseHistory {
-                release_version,
-                asset_id: self.asset_id,
-                asset_version: plan.version,
-                event_type: "asset.publish",
-                context: &context,
-                diff: diff.clone(),
-                created_at: plan.published_at,
-            },
+        let now = OffsetDateTime::now_utc();
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM assets WHERE id = $1 AND kind = 'provider'
+             )",
         )
-        .await?;
+        .bind(provider_id)
+        .fetch_one(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        if !exists {
+            return Err(AssetApplicationError::NotFound);
+        }
+        sqlx::query(
+            "INSERT INTO provider_credentials (
+                provider_id, origin, nonce, ciphertext, updated_by, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (provider_id) DO UPDATE
+             SET origin = EXCLUDED.origin,
+                 nonce = EXCLUDED.nonce,
+                 ciphertext = EXCLUDED.ciphertext,
+                 updated_by = EXCLUDED.updated_by,
+                 updated_at = EXCLUDED.updated_at",
+        )
+        .bind(provider_id)
+        .bind(credential.origin())
+        .bind(credential.nonce())
+        .bind(credential.ciphertext())
+        .bind(context.actor_user_id)
+        .bind(now)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        let details = BTreeMap::from([
+            (
+                "actor_user_id".to_owned(),
+                context.actor_user_id.to_string().into(),
+            ),
+            ("request_id".to_owned(), context.request_id.clone().into()),
+            ("provider_id".to_owned(), provider_id.to_string().into()),
+            ("origin".to_owned(), credential.origin().to_owned().into()),
+            ("configured".to_owned(), true.into()),
+        ]);
         record_audit(
             &mut self.transaction,
-            "asset.publish",
+            "provider.credential.update",
             &context,
-            plan.published_at,
-            audit_details(
-                &context,
-                self.asset_id,
-                plan.version,
-                diff,
-                Some(release_version),
-            ),
+            now,
+            details,
         )
-        .await?;
-        Ok((self.current_asset().await?, release_version))
+        .await
     }
 
     async fn apply_disable(
         &mut self,
         context: AuditContext,
         plan: DisablePlan,
-    ) -> AssetResult<(Asset, u64)> {
+    ) -> AssetResult<Asset> {
         if !plan.changed {
-            let release_version = self.locked_release_version()?;
-            return Ok((self.current_asset().await?, release_version));
+            return self.current_asset().await;
         }
-        let version = database_version(plan.version)?;
         require_one_row(
             sqlx::query(
                 "UPDATE assets
                  SET disabled_at = $3, updated_at = $3
-                 WHERE id = $1 AND kind = $2 AND current_version = $4",
+                 WHERE id = $1 AND kind = $2 AND disabled_at IS NULL",
             )
             .bind(self.asset_id)
             .bind(self.kind.as_str())
             .bind(plan.disabled_at)
-            .bind(version)
             .execute(&mut *self.transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?
             .rows_affected(),
         )?;
-        let release_version = self.advance_release().await?;
-        let diff = disabled_diff_json(&plan);
-        insert_release_history(
-            &mut self.transaction,
-            NewReleaseHistory {
-                release_version,
-                asset_id: self.asset_id,
-                asset_version: plan.version,
-                event_type: "asset.disable",
-                context: &context,
-                diff: diff.clone(),
-                created_at: plan.disabled_at,
-            },
-        )
-        .await?;
+        self.advance_change().await?;
+        let asset = self.current_asset().await?;
         record_audit(
             &mut self.transaction,
             "asset.disable",
             &context,
             plan.disabled_at,
-            audit_details(
-                &context,
-                self.asset_id,
-                plan.version,
-                diff,
-                Some(release_version),
-            ),
+            audit_details(&context, &asset, true),
         )
         .await?;
-        Ok((self.current_asset().await?, release_version))
+        Ok(asset)
     }
 
     async fn commit(self: Box<Self>) -> AssetResult<()> {
@@ -1482,20 +1190,18 @@ impl AssetSnapshotStore for PostgresStore {
             .execute(&mut *transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        let release_version = sqlx::query_scalar::<_, i64>(
-            "SELECT version FROM asset_release_state WHERE singleton = true",
+        let revision = sqlx::query_scalar::<_, i64>(
+            "SELECT revision FROM asset_change_state WHERE singleton = true",
         )
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        let release_version = domain_version(release_version)?;
-        let rows = sqlx::query_as::<_, SnapshotAssetRow>(
-            "SELECT a.id, t.slug AS tenant, a.kind, a.name,
-                    av.version, av.state, a.disabled_at
+        let revision = domain_u64(revision)?;
+        let rows = sqlx::query_as::<_, AssetRow>(
+            "SELECT a.id, t.slug AS tenant, a.kind, a.name, a.disabled_at,
+                    a.created_at, a.updated_at
              FROM assets a
              JOIN tenants t ON t.id = a.tenant_id
-             JOIN asset_versions av
-               ON av.asset_id = a.id AND av.version = a.current_version
              ORDER BY a.kind, a.id",
         )
         .fetch_all(&mut *transaction)
@@ -1505,15 +1211,9 @@ impl AssetSnapshotStore for PostgresStore {
         for row in rows {
             let kind =
                 AssetKind::from_str(&row.kind).ok_or(AssetApplicationError::StoreUnavailable)?;
-            let state =
-                ReviewState::from_str(&row.state).ok_or(AssetApplicationError::StoreUnavailable)?;
-            if state != ReviewState::Published {
-                return unavailable();
-            }
             validate_asset_name(kind, &row.name)
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-            let version = domain_version(row.version)?;
-            let definition = load_definition(&mut transaction, kind, row.id, row.version).await?;
+            let definition = load_definition(&mut transaction, kind, row.id).await?;
             definition
                 .validate()
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?;
@@ -1525,7 +1225,6 @@ impl AssetSnapshotStore for PostgresStore {
                 tenant: row.tenant,
                 kind,
                 name: row.name,
-                version,
                 disabled: row.disabled_at.is_some(),
                 definition,
             });
@@ -1534,10 +1233,7 @@ impl AssetSnapshotStore for PostgresStore {
             .commit()
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        Ok(SnapshotData {
-            release_version,
-            assets,
-        })
+        Ok(SnapshotData { revision, assets })
     }
 }
 
@@ -1552,7 +1248,8 @@ mod tests {
     use super::*;
     use crate::{
         application::asset::{
-            AssetChangeNotifier, AssetService, NotificationError, ProviderTargetError,
+            AssetChangeNotifier, AssetService, CredentialCipherError, EncryptedProviderCredential,
+            NotificationError, ProviderCredentialCipher, ProviderTargetError,
             ProviderTargetValidator,
         },
         domain::{
@@ -1649,27 +1346,56 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingNotifier {
-        versions: Mutex<Vec<u64>>,
+        calls: Mutex<u64>,
     }
 
     impl AssetChangeNotifier for RecordingNotifier {
-        fn notify(&self, release_version: u64) -> Result<(), NotificationError> {
-            self.versions
-                .lock()
-                .map_err(|_| NotificationError)?
-                .push(release_version);
+        fn notify(&self) -> Result<(), NotificationError> {
+            let mut calls = self.calls.lock().map_err(|_| NotificationError)?;
+            *calls += 1;
             Ok(())
         }
     }
 
     fn service(store: Arc<PostgresStore>, notifier: Arc<RecordingNotifier>) -> AssetService {
-        AssetService::new(store, notifier, Arc::new(AllowTargets))
+        AssetService::new(
+            store,
+            notifier,
+            Arc::new(AllowTargets),
+            Arc::new(TestCipher),
+        )
     }
 
-    fn model_definition() -> AssetDefinition {
+    struct TestCipher;
+
+    impl ProviderCredentialCipher for TestCipher {
+        fn seal(
+            &self,
+            _: &str,
+            origin: &str,
+            api_key: &str,
+        ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
+            Ok(EncryptedProviderCredential::new(
+                api_key.as_bytes().to_vec(),
+                vec![0; 12],
+                origin.to_owned(),
+            ))
+        }
+
+        fn open(
+            &self,
+            _: &str,
+            _: &str,
+            credential: &EncryptedProviderCredential,
+        ) -> Result<String, CredentialCipherError> {
+            Ok(String::from_utf8_lossy(credential.ciphertext()).into_owned())
+        }
+    }
+
+    fn model_definition(max_context_tokens: u32) -> AssetDefinition {
         AssetDefinition::Model(ModelDefinition {
             capabilities: BTreeSet::from([ModelCapability::TextChat]),
-            max_context_tokens: 32_000,
+            max_context_tokens,
             max_request_bytes: 1024 * 1024,
         })
     }
@@ -1681,7 +1407,6 @@ mod tests {
                 protocol: crate::domain::asset::ProviderProtocol::AnthropicMessages,
                 base_url: ProviderBaseUrl::parse("https://provider.example.com")
                     .expect("valid URL"),
-                credential_ref: "providers/primary".to_owned(),
                 display_name: Some("Primary Provider".to_owned()),
                 models: vec![ProviderModelDefinition {
                     provider_model_id,
@@ -1698,7 +1423,7 @@ mod tests {
         )
     }
 
-    async fn create_published(
+    async fn create(
         service: &AssetService,
         principal: &Principal,
         kind: AssetKind,
@@ -1711,32 +1436,64 @@ mod tests {
                 kind,
                 name.to_owned(),
                 definition,
+                None,
                 "req-create".to_owned(),
             )
             .await
-            .expect("create and publish asset");
-        assert!(created.release_version.is_some());
-        assert_eq!(created.asset.current_version, Some(1));
+            .expect("create asset");
+        assert!(created.changed);
         created.asset
+    }
+
+    async fn audit_count(database: &TestDatabase, event_type: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE event_type = $1")
+            .bind(event_type)
+            .fetch_one(&database.store.pool)
+            .await
+            .expect("audit count")
+    }
+
+    async fn revision(database: &TestDatabase) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT revision FROM asset_change_state WHERE singleton = true",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("revision")
+    }
+
+    fn route_definition(
+        model_id: Uuid,
+        provider_id: Uuid,
+        provider_model_id: Uuid,
+    ) -> AssetDefinition {
+        AssetDefinition::Route(RouteDefinition {
+            model_id,
+            candidates: vec![RouteCandidate {
+                provider_id,
+                provider_model_id: Some(provider_model_id),
+                weight: 1,
+            }],
+        })
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn postgres_release_workflow_is_transactional_and_immutable() {
+    async fn postgres_asset_lifecycle_updates_snapshot_and_audit() {
         let database = TestDatabase::new().await;
         let principal = database.actor().await;
         let notifier = Arc::new(RecordingNotifier::default());
         let service = service(database.store.clone(), notifier.clone());
-        let model = create_published(
+        let model = create(
             &service,
             &principal,
             AssetKind::Model,
             "chat-default",
-            model_definition(),
+            model_definition(32_000),
         )
         .await;
         let (provider_definition_value, provider_model_id) = provider_definition();
-        let provider = create_published(
+        let provider = create(
             &service,
             &principal,
             AssetKind::Provider,
@@ -1744,24 +1501,17 @@ mod tests {
             provider_definition_value,
         )
         .await;
-        create_published(
+        let route = create(
             &service,
             &principal,
             AssetKind::Route,
             "chat-route",
-            AssetDefinition::Route(RouteDefinition {
-                model_id: model.id,
-                candidates: vec![RouteCandidate {
-                    provider_id: provider.id,
-                    provider_model_id: Some(provider_model_id),
-                    weight: 1,
-                }],
-            }),
+            route_definition(model.id, provider.id, provider_model_id),
         )
         .await;
 
-        let data = database.store.load_snapshot().await.expect("load release");
-        assert_eq!(data.release_version, 3);
+        let data = database.store.load_snapshot().await.expect("load snapshot");
+        assert_eq!(data.revision, 3);
         let snapshot = AssetSnapshot::build(data).expect("valid snapshot");
         assert_eq!(
             snapshot
@@ -1770,16 +1520,10 @@ mod tests {
                 .provider_id,
             provider.id
         );
-        let publish_audits = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM audit_events WHERE event_type = 'asset.publish'",
-        )
-        .fetch_one(&database.store.pool)
-        .await
-        .expect("count publish audits");
-        assert_eq!(publish_audits, 3);
+        assert_eq!(audit_count(&database, "asset.create").await, 3);
         let audit_details_text = sqlx::query_scalar::<_, String>(
             "SELECT details::text FROM audit_events
-             WHERE event_type = 'asset.publish' AND request_id = 'req-create'
+             WHERE event_type = 'asset.create' AND request_id = 'req-create'
              ORDER BY occurred_at LIMIT 1",
         )
         .fetch_one(&database.store.pool)
@@ -1791,24 +1535,35 @@ mod tests {
             audit_details["actor_user_id"],
             principal.user_id.to_string()
         );
-        assert_eq!(audit_details["asset_version"], 1);
-        assert!(audit_details["release_version"].is_number());
-        assert!(audit_details["diff"]["changes"].is_array());
-        let immutable = sqlx::query(
-            "UPDATE provider_asset_versions SET credential_ref = 'tampered'
-             WHERE asset_id = $1 AND version = 1",
-        )
-        .bind(provider.id)
-        .execute(&database.store.pool)
-        .await;
-        assert!(immutable.is_err(), "published details must be immutable");
+        assert_eq!(audit_details["changed"], true);
+        assert!(audit_details["asset_id"].is_string());
+        assert!(audit_details["kind"].is_string());
+        assert!(audit_details["name"].is_string());
+
+        let updated_model = service
+            .update_asset(
+                &principal,
+                AssetKind::Model,
+                model.id,
+                model_definition(64_000),
+                None,
+                "req-update".to_owned(),
+            )
+            .await
+            .expect("update model");
+        assert!(updated_model.changed);
+        let AssetDefinition::Model(definition) = &updated_model.asset.definition else {
+            panic!("model definition");
+        };
+        assert_eq!(definition.max_context_tokens, 64_000);
+        assert_eq!(audit_count(&database, "asset.update").await, 1);
+        assert_eq!(revision(&database).await, 4);
 
         service
             .disable(
                 &principal,
                 AssetKind::Provider,
                 provider.id,
-                1,
                 "req-disable".to_owned(),
             )
             .await
@@ -1817,262 +1572,136 @@ mod tests {
             .store
             .load_snapshot()
             .await
-            .expect("load disabled release");
-        assert_eq!(disabled_data.release_version, 4);
+            .expect("load disabled snapshot");
+        assert_eq!(disabled_data.revision, 5);
         let disabled_snapshot =
             AssetSnapshot::build(disabled_data).expect("valid disabled snapshot");
         assert_eq!(
             disabled_snapshot.select_route("chat-default", 0).err(),
             Some(SnapshotResolveError::RouteUnavailable)
         );
+        assert_eq!(audit_count(&database, "asset.disable").await, 1);
+
         service
-            .update_draft(
+            .update_asset(
                 &principal,
                 AssetKind::Provider,
                 provider.id,
-                provider_definition().0,
-                crate::application::asset::DraftUpdateOptions {
-                    expected_open_version: Some(1),
-                    expected_source_state: ReviewState::Published,
-                    preserve_provider_catalog: true,
-                },
-                "req-disabled-republish".to_owned(),
+                provider.definition.clone(),
+                None,
+                "req-reenable".to_owned(),
             )
             .await
-            .expect("editing a disabled asset publishes and re-enables its recovery version");
-        let draft_page = service
-            .list_assets(
-                &principal,
-                AssetKind::Provider,
-                AssetListQuery {
-                    page: 1,
-                    page_size: 20,
-                    query: None,
-                    status: Some(AssetStatusFilter::Draft),
-                },
-            )
-            .await
-            .expect("draft filter");
-        assert_eq!(
-            draft_page.total, 0,
-            "disabled assets must not leak into open-state filters"
-        );
-        let disabled_page = service
-            .list_assets(
-                &principal,
-                AssetKind::Provider,
-                AssetListQuery {
-                    page: 1,
-                    page_size: 20,
-                    query: None,
-                    status: Some(AssetStatusFilter::Disabled),
-                },
-            )
-            .await
-            .expect("disabled filter");
-        assert_eq!(disabled_page.total, 0);
-        let data = database
+            .expect("saving a disabled asset re-enables it");
+        let enabled_data = database
             .store
             .load_snapshot()
             .await
-            .expect("load republished release");
-        assert_eq!(data.release_version, 5);
-        let snapshot = AssetSnapshot::build(data).expect("valid republished snapshot");
+            .expect("load re-enabled snapshot");
+        assert_eq!(enabled_data.revision, 6);
+        let enabled_snapshot = AssetSnapshot::build(enabled_data).expect("valid snapshot");
         assert_eq!(
-            snapshot
+            enabled_snapshot
                 .select_route("chat-default", 0)
                 .expect("restored route")
                 .provider_id,
             provider.id
         );
+        assert_eq!(audit_count(&database, "asset.update").await, 2);
+        assert_eq!(*notifier.calls.lock().expect("notifications"), 6);
         assert_eq!(
-            notifier.versions.lock().expect("notifications").as_slice(),
-            &[1, 2, 3, 4, 5]
+            route.id,
+            enabled_snapshot
+                .select_route("chat-default", 0)
+                .expect("route")
+                .route_id
         );
         database.cleanup().await;
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn provider_update_ignores_models_referenced_only_by_historical_routes() {
+    async fn provider_model_removal_ignores_disabled_routes() {
         let database = TestDatabase::new().await;
         let principal = database.actor().await;
         let notifier = Arc::new(RecordingNotifier::default());
-        let service = service(database.store.clone(), notifier.clone());
-        let model = create_published(
+        let service = service(database.store.clone(), notifier);
+        let model = create(
             &service,
             &principal,
             AssetKind::Model,
             "chat-default",
-            model_definition(),
+            model_definition(32_000),
         )
         .await;
-        let (provider_a_definition, provider_a_model_id) = provider_definition();
-        let provider_a = create_published(
+        let (provider_definition_value, provider_model_id) = provider_definition();
+        let provider = create(
             &service,
             &principal,
             AssetKind::Provider,
             "provider-a",
-            provider_a_definition,
+            provider_definition_value,
         )
         .await;
-        let (provider_b_definition, provider_b_model_id) = provider_definition();
-        let provider_b = create_published(
-            &service,
-            &principal,
-            AssetKind::Provider,
-            "provider-b",
-            provider_b_definition,
-        )
-        .await;
-        let route = create_published(
+        let route = create(
             &service,
             &principal,
             AssetKind::Route,
             "chat-route",
-            AssetDefinition::Route(RouteDefinition {
-                model_id: model.id,
-                candidates: vec![RouteCandidate {
-                    provider_id: provider_a.id,
-                    provider_model_id: Some(provider_a_model_id),
-                    weight: 1,
-                }],
-            }),
+            route_definition(model.id, provider.id, provider_model_id),
         )
         .await;
-
-        let route_update = service
-            .update_draft(
+        service
+            .disable(
                 &principal,
                 AssetKind::Route,
                 route.id,
-                AssetDefinition::Route(RouteDefinition {
-                    model_id: model.id,
-                    candidates: vec![RouteCandidate {
-                        provider_id: provider_b.id,
-                        provider_model_id: Some(provider_b_model_id),
-                        weight: 1,
-                    }],
-                }),
-                crate::application::asset::DraftUpdateOptions {
-                    expected_open_version: Some(1),
-                    expected_source_state: ReviewState::Published,
-                    preserve_provider_catalog: false,
-                },
-                "req-route-v2".to_owned(),
+                "req-disable-route".to_owned(),
             )
             .await
-            .expect("publish route v2 with provider B");
-        assert_eq!(route_update.asset.current_version, Some(2));
-        assert_eq!(route_update.release_version, Some(5));
-        let historical_route = route_update
-            .asset
-            .version(1)
-            .expect("route v1 remains stored");
-        let AssetDefinition::Route(historical_route) = &historical_route.definition else {
-            panic!("route v1 must retain a route definition");
-        };
-        assert_eq!(historical_route.candidates.len(), 1);
-        assert_eq!(
-            historical_route.candidates[0].provider_id, provider_a.id,
-            "the regression setup requires route v1 to keep its historical provider A reference"
-        );
-        assert_eq!(
-            historical_route.candidates[0].provider_model_id,
-            Some(provider_a_model_id)
-        );
+            .expect("disable route");
 
-        let mut empty_provider_a = provider_a
-            .current_definition()
-            .expect("provider A v1 definition")
-            .clone();
-        let AssetDefinition::Provider(provider_a_definition) = &mut empty_provider_a else {
-            panic!("provider A must retain a provider definition");
+        let AssetDefinition::Provider(mut provider_def) = provider.definition.clone() else {
+            panic!("provider definition");
         };
-        provider_a_definition.models.clear();
-        let provider_a_update = service
-            .update_draft(
+        provider_def.models.clear();
+        service
+            .update_asset(
                 &principal,
                 AssetKind::Provider,
-                provider_a.id,
-                empty_provider_a,
-                crate::application::asset::DraftUpdateOptions {
-                    expected_open_version: Some(1),
-                    expected_source_state: ReviewState::Published,
-                    preserve_provider_catalog: false,
-                },
-                "req-provider-a-v2".to_owned(),
+                provider.id,
+                AssetDefinition::Provider(provider_def),
+                None,
+                "req-empty-provider".to_owned(),
             )
             .await
-            .expect("historical route v1 references must not block provider A v2");
-        assert_eq!(provider_a_update.asset.current_version, Some(2));
-        assert_eq!(provider_a_update.release_version, Some(6));
-        assert!(provider_a_update.asset.open_version().is_none());
-        let AssetDefinition::Provider(current_provider_a) = provider_a_update
-            .asset
-            .current_definition()
-            .expect("provider A v2 definition")
-        else {
-            panic!("provider A v2 must contain a provider definition");
-        };
-        assert!(current_provider_a.models.is_empty());
+            .expect("disabled routes do not block catalog changes");
 
-        let data = database
-            .store
-            .load_snapshot()
-            .await
-            .expect("load release 6");
-        assert_eq!(data.release_version, 6);
-        let snapshot = AssetSnapshot::build(data).expect("valid release 6 snapshot");
-        assert_eq!(snapshot.release_version(), 6);
-        let selection = snapshot
-            .select_route("chat-default", 0)
-            .expect("route v2 selects provider B");
-        assert_eq!(selection.route_id, route.id);
-        assert_eq!(selection.route_version, 2);
-        assert_eq!(selection.provider_id, provider_b.id);
-        assert_eq!(selection.provider_version, 1);
-        assert!(selection.provider.model(provider_b_model_id).is_some());
-
-        let releases = sqlx::query_scalar::<_, i64>(
-            "SELECT release_version FROM asset_release_history ORDER BY release_version",
-        )
-        .fetch_all(&database.store.pool)
-        .await
-        .expect("list release history");
-        assert_eq!(releases, vec![1, 2, 3, 4, 5, 6]);
+        let data = database.store.load_snapshot().await.expect("load snapshot");
+        let snapshot = AssetSnapshot::build(data).expect("valid snapshot");
         assert_eq!(
-            notifier.versions.lock().expect("notifications").as_slice(),
-            &[1, 2, 3, 4, 5, 6]
+            snapshot.select_route("chat-default", 0).err(),
+            Some(SnapshotResolveError::RouteUnavailable)
         );
         database.cleanup().await;
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn concurrent_publish_of_one_version_creates_one_release_and_audit() {
+    async fn concurrent_identical_updates_write_one_audit_and_revision() {
         let database = TestDatabase::new().await;
         let principal = database.actor().await;
         let notifier = Arc::new(RecordingNotifier::default());
         let service = service(database.store.clone(), notifier.clone());
-        let mut create = database
-            .store
-            .begin_asset_create(AssetKind::Model)
-            .await
-            .expect("begin create");
-        create.lock_release().await.expect("lock release");
-        let created = create
-            .create_draft(
-                AuditContext {
-                    actor_user_id: principal.user_id,
-                    request_id: "req-create".to_owned(),
-                },
-                "chat-default".to_owned(),
-                model_definition(),
-            )
-            .await
-            .expect("create legacy draft");
-        create.commit().await.expect("commit legacy draft");
+        let model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-default",
+            model_definition(32_000),
+        )
+        .await;
+        assert_eq!(revision(&database).await, 1);
 
         let barrier = Arc::new(Barrier::new(2));
         let first = {
@@ -2082,11 +1711,12 @@ mod tests {
             async move {
                 barrier.wait().await;
                 service
-                    .publish(
+                    .update_asset(
                         &principal,
                         AssetKind::Model,
-                        created.id,
-                        1,
+                        model.id,
+                        model_definition(64_000),
+                        None,
                         "req-first".to_owned(),
                     )
                     .await
@@ -2099,11 +1729,12 @@ mod tests {
             async move {
                 barrier.wait().await;
                 service
-                    .publish(
+                    .update_asset(
                         &principal,
                         AssetKind::Model,
-                        created.id,
-                        1,
+                        model.id,
+                        model_definition(64_000),
+                        None,
                         "req-second".to_owned(),
                     )
                     .await
@@ -2111,28 +1742,13 @@ mod tests {
         };
         let (first, second) = tokio::join!(first, second);
         let changed = [
-            first.expect("first publish").changed,
-            second.expect("second publish").changed,
+            first.expect("first update").changed,
+            second.expect("second update").changed,
         ];
         assert_eq!(changed.iter().filter(|changed| **changed).count(), 1);
-        let release = sqlx::query_scalar::<_, i64>(
-            "SELECT version FROM asset_release_state WHERE singleton = true",
-        )
-        .fetch_one(&database.store.pool)
-        .await
-        .expect("release version");
-        assert_eq!(release, 1);
-        let audits = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM audit_events WHERE event_type = 'asset.publish'",
-        )
-        .fetch_one(&database.store.pool)
-        .await
-        .expect("audit count");
-        assert_eq!(audits, 1);
-        assert_eq!(
-            notifier.versions.lock().expect("notifications").as_slice(),
-            &[1]
-        );
+        assert_eq!(revision(&database).await, 2);
+        assert_eq!(audit_count(&database, "asset.update").await, 1);
+        assert_eq!(*notifier.calls.lock().expect("notifications"), 2);
         database.cleanup().await;
     }
 }

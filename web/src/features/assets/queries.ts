@@ -3,7 +3,7 @@ import {
   useQuery,
   type QueryClient,
 } from '@tanstack/react-query';
-import { diffAsset, getAsset, getAssetSnapshot, listAssets } from './api';
+import { getAsset, getAssetSnapshot, listAssets } from './api';
 import type { AssetKind, AssetListQuery } from './types';
 
 const assetsQueryRoot = ['admin', 'assets'] as const;
@@ -13,28 +13,12 @@ export function assetListQueryKey(kind: AssetKind, query: AssetListQuery) {
   return [...assetsQueryRoot, 'list', kind, query] as const;
 }
 
-export function publishedAssetsQueryKey(kind: AssetKind) {
-  return [...assetsQueryRoot, 'published-options', kind] as const;
+export function enabledAssetsQueryKey(kind: AssetKind) {
+  return [...assetsQueryRoot, 'enabled-options', kind] as const;
 }
 
 export function assetDetailQueryKey(kind: AssetKind, id: string) {
   return [...assetsQueryRoot, 'detail', kind, id] as const;
-}
-
-export function assetDiffQueryKey(
-  kind: AssetKind,
-  id: string,
-  fromVersion?: number,
-  toVersion?: number,
-) {
-  return [
-    ...assetsQueryRoot,
-    'diff',
-    kind,
-    id,
-    fromVersion ?? null,
-    toVersion ?? null,
-  ] as const;
 }
 
 export function useAssetsQuery(kind: AssetKind, query: AssetListQuery) {
@@ -45,20 +29,21 @@ export function useAssetsQuery(kind: AssetKind, query: AssetListQuery) {
   });
 }
 
-export function usePublishedAssetsQuery(kind: AssetKind) {
-  // A published current version can coexist with an open recovery draft.
-  // Filter client-side by disabled_at/current_version instead of the narrower
-  // status=published list filter, which intentionally excludes open drafts.
+export function useEnabledAssetsQuery(kind: AssetKind) {
   return useQuery({
-    queryKey: publishedAssetsQueryKey(kind),
+    queryKey: enabledAssetsQueryKey(kind),
     queryFn: async ({ signal }) => {
-      const first = await listAssets(kind, { page: 1, page_size: 100 }, signal);
+      const first = await listAssets(
+        kind,
+        { page: 1, page_size: 100, status: 'enabled' },
+        signal,
+      );
       const items = [...first.items];
       const pageCount = Math.ceil(first.total / first.page_size);
       for (let page = 2; page <= pageCount; page += 1) {
         const next = await listAssets(
           kind,
-          { page, page_size: first.page_size },
+          { page, page_size: first.page_size, status: 'enabled' },
           signal,
         );
         items.push(...next.items);
@@ -73,21 +58,6 @@ export function useAssetQuery(kind: AssetKind, id: string) {
     queryKey: assetDetailQueryKey(kind, id),
     queryFn: ({ signal }) => getAsset(kind, id, signal),
     enabled: id.length > 0,
-  });
-}
-
-export function useAssetDiffQuery(
-  kind: AssetKind,
-  id: string,
-  fromVersion?: number,
-  toVersion?: number,
-  enabled = true,
-) {
-  return useQuery({
-    queryKey: assetDiffQueryKey(kind, id, fromVersion, toVersion),
-    queryFn: ({ signal }) =>
-      diffAsset(kind, id, fromVersion, toVersion, signal),
-    enabled,
   });
 }
 

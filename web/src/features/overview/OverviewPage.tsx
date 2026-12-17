@@ -60,7 +60,7 @@ export function OverviewPage() {
             <Typography.Text type="secondary">当前阶段</Typography.Text>
             <div className="overview-metric__value">资产控制面</div>
             <Typography.Text type="secondary">
-              版本化模型、Provider 与路由资产及本地快照已接入
+              模型、Provider 与路由资产及本地快照已接入
             </Typography.Text>
           </Card>
         </Col>
@@ -110,7 +110,7 @@ export function OverviewPage() {
         type="info"
         showIcon
         title="资产控制面已接入"
-        description="模型、Provider 和路由资产支持草稿、审核、发布、禁用及快照校准；真实 Provider 转发、数据面授权与凭证管理仍在后续安全边界实现。"
+        description="模型、Provider 和路由资产支持创建、编辑、禁用及快照校准；真实聊天转发、数据面授权与 Casbin 策略仍由后续能力实现。"
       />
     </div>
   );

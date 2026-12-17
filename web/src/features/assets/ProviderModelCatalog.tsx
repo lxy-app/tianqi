@@ -221,7 +221,7 @@ export function ProviderModelCatalog({
           <Tooltip
             title={
               discoveryDisabledReason ??
-              '从当前已发布连接发现模型；选择后只更新本地目录。'
+              '从当前已连接 Provider 发现模型；选择后只更新本地目录。'
             }
           >
             <Button
@@ -235,8 +235,7 @@ export function ProviderModelCatalog({
         </Space>
       </Flex>
       <Typography.Text type="secondary">
-        未加入目录的上游模型不会被路由使用。模型目录随 Provider
-        新版本一起保存并发布。
+        未加入目录的上游模型不会被路由使用。模型目录随 Provider 定义一起保存。
       </Typography.Text>
 
       {models.length === 0 ? (

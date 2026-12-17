@@ -28,7 +28,6 @@ function discoveryResult(
 ): ModelDiscoveryResponse {
   return {
     provider_id: 'provider-1',
-    connection_version: 1,
     protocol: 'openai_compatible',
     items,
     truncated: false,
@@ -183,7 +182,7 @@ describe('ModelDiscoveryModal', () => {
     await user.type(screen.getByLabelText('搜索当前结果'), 'first-new');
     const nextResult = discoveryResult(
       [discoveredModel('existing'), discoveredModel('second-new')],
-      { connection_version: 2, fetched_at: '2026-12-13T03:01:00Z' },
+      { fetched_at: '2026-12-13T03:01:00Z' },
     );
     rerender(<ModelDiscoveryModal {...props} result={nextResult} />);
 

@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use super::{AssetApplicationError, AssetListQuery, AssetPage, AuditContext};
+use super::{
+    AssetApplicationError, AssetListQuery, AssetPage, AuditContext, EncryptedProviderCredential,
+    StoredProviderCredential,
+};
 use crate::domain::{
-    asset::{
-        Asset, AssetDefinition, AssetKind, DisablePlan, DraftPlan, ProviderBaseUrl, PublishPlan,
-    },
+    asset::{Asset, AssetDefinition, AssetKind, DisablePlan, ProviderBaseUrl, UpdatePlan},
     snapshot::SnapshotData,
 };
 
@@ -33,28 +34,33 @@ pub(crate) trait AssetStore: Send + Sync {
         kind: AssetKind,
         id: Uuid,
     ) -> Result<Box<dyn AssetWriteTransaction>, AssetApplicationError>;
+
+    async fn provider_credential(
+        &self,
+        provider_id: Uuid,
+    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError>;
 }
 
 #[async_trait]
 pub(crate) trait AssetWriteTransaction: Send {
-    async fn lock_release(&mut self) -> Result<(), AssetApplicationError>;
+    async fn lock_change(&mut self) -> Result<(), AssetApplicationError>;
 
     async fn asset(&mut self) -> Result<Option<Asset>, AssetApplicationError>;
 
-    async fn create_draft(
+    async fn create_asset(
         &mut self,
         context: AuditContext,
         name: String,
         definition: AssetDefinition,
     ) -> Result<Asset, AssetApplicationError>;
 
-    async fn apply_draft(
+    async fn apply_update(
         &mut self,
         context: AuditContext,
-        plan: DraftPlan,
+        plan: UpdatePlan,
     ) -> Result<Asset, AssetApplicationError>;
 
-    async fn publication_asset(
+    async fn asset_by_id(
         &mut self,
         kind: AssetKind,
         id: Uuid,
@@ -71,17 +77,23 @@ pub(crate) trait AssetWriteTransaction: Send {
         provider_id: Uuid,
     ) -> Result<Vec<Uuid>, AssetApplicationError>;
 
-    async fn apply_publish(
+    async fn provider_credential(
+        &mut self,
+        provider_id: Uuid,
+    ) -> Result<Option<StoredProviderCredential>, AssetApplicationError>;
+
+    async fn set_provider_credential(
         &mut self,
         context: AuditContext,
-        plan: PublishPlan,
-    ) -> Result<(Asset, u64), AssetApplicationError>;
+        provider_id: Uuid,
+        credential: EncryptedProviderCredential,
+    ) -> Result<(), AssetApplicationError>;
 
     async fn apply_disable(
         &mut self,
         context: AuditContext,
         plan: DisablePlan,
-    ) -> Result<(Asset, u64), AssetApplicationError>;
+    ) -> Result<Asset, AssetApplicationError>;
 
     async fn commit(self: Box<Self>) -> Result<(), AssetApplicationError>;
 }
@@ -109,5 +121,5 @@ pub(crate) trait ProviderTargetValidator: Send + Sync {
 pub(crate) struct NotificationError;
 
 pub(crate) trait AssetChangeNotifier: Send + Sync {
-    fn notify(&self, release_version: u64) -> Result<(), NotificationError>;
+    fn notify(&self) -> Result<(), NotificationError>;
 }

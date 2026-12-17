@@ -298,7 +298,7 @@
         },
         "responses": {
           "200": {
-            "description": "Created and published model version",
+            "description": "Created model asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -338,7 +338,7 @@
             }
           },
           "409": {
-            "description": "Model name or version conflict",
+            "description": "Model name conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -440,228 +440,12 @@
             }
           }
         }
-      }
-    },
-    "/api/admin/v1/models/{id}/diff": {
-      "get": {
-        "tags": [
-          "Models"
-        ],
-        "operationId": "diff_model",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Model asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "from_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          },
-          {
-            "name": "to_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Model definition diff",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetDiffResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path or diff query",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "No management role",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Model asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Requested model versions cannot be diffed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/models/{id}/disable": {
-      "post": {
-        "tags": [
-          "Models"
-        ],
-        "operationId": "disable_model",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Model asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Model asset disabled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetMutationResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path, body, or model version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Platform administrator required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Model asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Model current-version conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/models/{id}/draft": {
+      },
       "put": {
         "tags": [
           "Models"
         ],
-        "operationId": "update_model_draft",
+        "operationId": "update_model",
         "parameters": [
           {
             "name": "id",
@@ -678,7 +462,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateModelDraftRequest"
+                "$ref": "#/components/schemas/UpdateModelRequest"
               }
             }
           },
@@ -686,7 +470,7 @@
         },
         "responses": {
           "200": {
-            "description": "Updated and published model version",
+            "description": "Updated model asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -736,7 +520,7 @@
             }
           },
           "409": {
-            "description": "Model version or publication state conflict",
+            "description": "Model references or concurrent change conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -758,12 +542,12 @@
         }
       }
     },
-    "/api/admin/v1/models/{id}/publish": {
+    "/api/admin/v1/models/{id}/disable": {
       "post": {
         "tags": [
           "Models"
         ],
-        "operationId": "publish_model",
+        "operationId": "disable_model",
         "parameters": [
           {
             "name": "id",
@@ -776,19 +560,9 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
-            "description": "Model version published",
+            "description": "Model asset disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -798,7 +572,7 @@
             }
           },
           "400": {
-            "description": "Invalid path, body, or model version",
+            "description": "Invalid path",
             "content": {
               "application/json": {
                 "schema": {
@@ -829,16 +603,6 @@
           },
           "404": {
             "description": "Model asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Model version, publication state, or release conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -1028,7 +792,7 @@
         },
         "responses": {
           "200": {
-            "description": "Created and published provider version",
+            "description": "Created provider asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -1068,7 +832,7 @@
             }
           },
           "409": {
-            "description": "Provider name or version conflict",
+            "description": "Provider name conflict or unsafe target",
             "content": {
               "application/json": {
                 "schema": {
@@ -1170,228 +934,12 @@
             }
           }
         }
-      }
-    },
-    "/api/admin/v1/providers/{id}/diff": {
-      "get": {
-        "tags": [
-          "Providers"
-        ],
-        "operationId": "diff_provider",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Provider asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "from_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          },
-          {
-            "name": "to_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Provider definition diff",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetDiffResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path or diff query",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "No management role",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Provider asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Requested provider versions cannot be diffed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/providers/{id}/disable": {
-      "post": {
-        "tags": [
-          "Providers"
-        ],
-        "operationId": "disable_provider",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Provider asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Provider asset disabled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetMutationResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path, body, or provider version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Platform administrator required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Provider asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Provider current-version conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/providers/{id}/draft": {
+      },
       "put": {
         "tags": [
           "Providers"
         ],
-        "operationId": "update_provider_draft",
+        "operationId": "update_provider",
         "parameters": [
           {
             "name": "id",
@@ -1408,7 +956,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateProviderDraftRequest"
+                "$ref": "#/components/schemas/UpdateProviderRequest"
               }
             }
           },
@@ -1416,7 +964,7 @@
         },
         "responses": {
           "200": {
-            "description": "Updated and published provider version",
+            "description": "Updated provider asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -1466,7 +1014,89 @@
             }
           },
           "409": {
-            "description": "Provider version or publication state conflict",
+            "description": "Provider references, target, or concurrent change conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Asset storage or target validation unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/providers/{id}/disable": {
+      "post": {
+        "tags": [
+          "Providers"
+        ],
+        "operationId": "disable_provider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Provider asset ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider asset disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider asset not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1506,16 +1136,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ModelDiscoveryRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Discovered upstream models",
@@ -1528,7 +1148,7 @@
             }
           },
           "400": {
-            "description": "Invalid provider ID or connection version",
+            "description": "Invalid provider ID",
             "content": {
               "application/json": {
                 "schema": {
@@ -1568,7 +1188,7 @@
             }
           },
           "409": {
-            "description": "Provider connection is unpublished, disabled, changed, or unsupported",
+            "description": "Provider connection is disabled, changed, or unsupported",
             "content": {
               "application/json": {
                 "schema": {
@@ -1609,108 +1229,6 @@
           },
           "504": {
             "description": "Upstream discovery timed out",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/providers/{id}/publish": {
-      "post": {
-        "tags": [
-          "Providers"
-        ],
-        "operationId": "publish_provider",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Provider asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Provider version published",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetMutationResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path, body, or provider version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Platform administrator required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Provider asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Provider version, target, or release conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage or target validation unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1839,7 +1357,7 @@
         },
         "responses": {
           "200": {
-            "description": "Created and published route version",
+            "description": "Created route asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -1879,7 +1397,7 @@
             }
           },
           "409": {
-            "description": "Route name or version conflict",
+            "description": "Route name or reference conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -1981,228 +1499,12 @@
             }
           }
         }
-      }
-    },
-    "/api/admin/v1/routes/{id}/diff": {
-      "get": {
-        "tags": [
-          "Routes"
-        ],
-        "operationId": "diff_route",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Route asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "from_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          },
-          {
-            "name": "to_version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Route definition diff",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetDiffResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path or diff query",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "No management role",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Route asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Requested route versions cannot be diffed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/routes/{id}/disable": {
-      "post": {
-        "tags": [
-          "Routes"
-        ],
-        "operationId": "disable_route",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Route asset ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Route asset disabled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetMutationResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid path, body, or route version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No valid session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Platform administrator required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Route asset not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Route current-version conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Asset storage unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/v1/routes/{id}/draft": {
+      },
       "put": {
         "tags": [
           "Routes"
         ],
-        "operationId": "update_route_draft",
+        "operationId": "update_route",
         "parameters": [
           {
             "name": "id",
@@ -2219,7 +1521,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateRouteDraftRequest"
+                "$ref": "#/components/schemas/UpdateRouteRequest"
               }
             }
           },
@@ -2227,7 +1529,7 @@
         },
         "responses": {
           "200": {
-            "description": "Updated and published route version",
+            "description": "Updated route asset",
             "content": {
               "application/json": {
                 "schema": {
@@ -2277,7 +1579,7 @@
             }
           },
           "409": {
-            "description": "Route version or publication state conflict",
+            "description": "Route references or concurrent change conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -2299,12 +1601,12 @@
         }
       }
     },
-    "/api/admin/v1/routes/{id}/publish": {
+    "/api/admin/v1/routes/{id}/disable": {
       "post": {
         "tags": [
           "Routes"
         ],
-        "operationId": "publish_route",
+        "operationId": "disable_route",
         "parameters": [
           {
             "name": "id",
@@ -2317,19 +1619,9 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetVersionRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
-            "description": "Route version published",
+            "description": "Route asset disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -2339,7 +1631,7 @@
             }
           },
           "400": {
-            "description": "Invalid path, body, or route version",
+            "description": "Invalid path",
             "content": {
               "application/json": {
                 "schema": {
@@ -2378,18 +1670,8 @@
               }
             }
           },
-          "409": {
-            "description": "Route version, references, or release conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Asset storage or target validation unavailable",
+            "description": "Asset storage unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2958,29 +2240,6 @@
   },
   "components": {
     "schemas": {
-      "AssetChangeResponse": {
-        "type": "object",
-        "required": [
-          "field"
-        ],
-        "properties": {
-          "after": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "before": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "field": {
-            "type": "string"
-          }
-        }
-      },
       "AssetDefinitionResponse": {
         "oneOf": [
           {
@@ -2993,39 +2252,6 @@
             "$ref": "#/components/schemas/RouteDefinitionResponse"
           }
         ]
-      },
-      "AssetDiffResponse": {
-        "type": "object",
-        "required": [
-          "asset_id",
-          "to_version",
-          "changes"
-        ],
-        "properties": {
-          "asset_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "changes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AssetChangeResponse"
-            }
-          },
-          "from_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
-          "to_version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
-        }
       },
       "AssetKindDto": {
         "type": "string",
@@ -3079,14 +2305,6 @@
           },
           "changed": {
             "type": "boolean"
-          },
-          "release_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
           }
         }
       },
@@ -3097,7 +2315,7 @@
           "tenant",
           "kind",
           "name",
-          "versions",
+          "definition",
           "created_at",
           "updated_at"
         ],
@@ -3105,13 +2323,18 @@
           "created_at": {
             "type": "string"
           },
-          "current_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
+          "credential": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderCredentialStatusResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "definition": {
+            "$ref": "#/components/schemas/AssetDefinitionResponse"
           },
           "disabled_at": {
             "type": [
@@ -3134,12 +2357,6 @@
           },
           "updated_at": {
             "type": "string"
-          },
-          "versions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VersionResponse"
-            }
           }
         }
       },
@@ -3174,7 +2391,7 @@
               "null"
             ]
           },
-          "version": {
+          "revision": {
             "type": [
               "integer",
               "null"
@@ -3187,8 +2404,7 @@
       "AssetStatusDto": {
         "type": "string",
         "enum": [
-          "draft",
-          "published",
+          "enabled",
           "disabled"
         ]
       },
@@ -3205,14 +2421,6 @@
         "properties": {
           "created_at": {
             "type": "string"
-          },
-          "current_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
           },
           "disabled_at": {
             "type": [
@@ -3236,24 +2444,6 @@
           "name": {
             "type": "string"
           },
-          "open_state": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ReviewStateDto"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "open_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
           "status": {
             "$ref": "#/components/schemas/AssetStatusDto"
           },
@@ -3261,20 +2451,6 @@
             "type": "string"
           }
         }
-      },
-      "AssetVersionRequest": {
-        "type": "object",
-        "required": [
-          "version"
-        ],
-        "properties": {
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          }
-        },
-        "additionalProperties": false
       },
       "AuditEventResponse": {
         "type": "object",
@@ -3395,14 +2571,16 @@
         "required": [
           "name",
           "protocol",
-          "base_url",
-          "credential_ref"
+          "base_url"
         ],
         "properties": {
-          "base_url": {
-            "type": "string"
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "credential_ref": {
+          "base_url": {
             "type": "string"
           },
           "display_name": {
@@ -3570,36 +2748,16 @@
           }
         }
       },
-      "ModelDiscoveryRequest": {
-        "type": "object",
-        "required": [
-          "connection_version"
-        ],
-        "properties": {
-          "connection_version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
-          }
-        },
-        "additionalProperties": false
-      },
       "ModelDiscoveryResponse": {
         "type": "object",
         "required": [
           "provider_id",
-          "connection_version",
           "protocol",
           "items",
           "truncated",
           "fetched_at"
         ],
         "properties": {
-          "connection_version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
           "fetched_at": {
             "type": "string"
           },
@@ -3644,19 +2802,38 @@
           }
         }
       },
+      "ProviderCredentialStatusResponse": {
+        "type": "object",
+        "required": [
+          "configured"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ProviderDefinitionResponse": {
         "type": "object",
         "required": [
           "protocol",
           "base_url",
-          "credential_ref",
           "models"
         ],
         "properties": {
           "base_url": {
-            "type": "string"
-          },
-          "credential_ref": {
             "type": "string"
           },
           "display_name": {
@@ -3868,13 +3045,6 @@
           "max"
         ]
       },
-      "ReviewStateDto": {
-        "type": "string",
-        "enum": [
-          "draft",
-          "published"
-        ]
-      },
       "RouteCandidateRequest": {
         "type": "object",
         "required": [
@@ -3976,11 +3146,9 @@
           "unavailable"
         ]
       },
-      "UpdateModelDraftRequest": {
+      "UpdateModelRequest": {
         "type": "object",
         "required": [
-          "version",
-          "source_state",
           "capabilities",
           "max_context_tokens",
           "max_request_bytes"
@@ -4002,32 +3170,25 @@
             "format": "int32",
             "maximum": 4194304,
             "minimum": 1
-          },
-          "source_state": {
-            "$ref": "#/components/schemas/ReviewStateDto"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
           }
         },
         "additionalProperties": false
       },
-      "UpdateProviderDraftRequest": {
+      "UpdateProviderRequest": {
         "type": "object",
         "required": [
-          "version",
-          "source_state",
           "protocol",
           "base_url",
-          "credential_ref"
+          "models"
         ],
         "properties": {
-          "base_url": {
-            "type": "string"
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "credential_ref": {
+          "base_url": {
             "type": "string"
           },
           "display_name": {
@@ -4037,24 +3198,13 @@
             ]
           },
           "models": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ProviderModelRequest"
             }
           },
           "protocol": {
             "$ref": "#/components/schemas/ProviderProtocolDto"
-          },
-          "source_state": {
-            "$ref": "#/components/schemas/ReviewStateDto"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -4073,11 +3223,9 @@
           }
         }
       },
-      "UpdateRouteDraftRequest": {
+      "UpdateRouteRequest": {
         "type": "object",
         "required": [
-          "version",
-          "source_state",
           "model_id",
           "candidates"
         ],
@@ -4091,14 +3239,6 @@
           "model_id": {
             "type": "string",
             "format": "uuid"
-          },
-          "source_state": {
-            "$ref": "#/components/schemas/ReviewStateDto"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -4245,66 +3385,6 @@
           "active",
           "disabled"
         ]
-      },
-      "VersionResponse": {
-        "type": "object",
-        "required": [
-          "version",
-          "state",
-          "definition"
-        ],
-        "properties": {
-          "definition": {
-            "$ref": "#/components/schemas/AssetDefinitionResponse"
-          },
-          "published_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "published_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "reviewed_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reviewed_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "state": {
-            "$ref": "#/components/schemas/ReviewStateDto"
-          },
-          "submitted_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "submitted_by": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          }
-        }
       }
     }
   },
@@ -4327,15 +3407,15 @@
     },
     {
       "name": "Models",
-      "description": "Versioned logical model assets"
+      "description": "Logical model assets"
     },
     {
       "name": "Providers",
-      "description": "Versioned fixed-target model providers"
+      "description": "Fixed-target model providers"
     },
     {
       "name": "Routes",
-      "description": "Versioned model-to-provider route policies"
+      "description": "Model-to-provider route policies"
     },
     {
       "name": "Assets",

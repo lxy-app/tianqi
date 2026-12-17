@@ -133,7 +133,7 @@ flowchart TB
 ### 4.2 数据面职责
 
 - 验证 Token，构建用户、Agent、租户和会话上下文。
-- 从本地快照解析模型路由、工具定义和资产版本。
+- 从本地快照解析模型路由、工具定义和资产当前定义。
 - 执行 Casbin 授权、参数校验、配额和限流。
 - 转发模型请求，处理 SSE、取消、超时和上游错误。
 - 将 MCP 工具调用映射为固定 REST 请求，注入受控凭证。
@@ -176,16 +176,16 @@ flowchart TB
 | 资产 | 关键内容 |
 |---|---|
 | ModelAsset | 逻辑模型、能力、模态、上下文限制、启用状态 |
-| ProviderAsset | Provider 类型、协议、固定端点、凭证引用、限流策略 |
-| RoutePolicy | 模型到 Provider 的路由、权重、降级和版本 |
+| ProviderAsset | Provider 类型、协议、固定端点、加密存储的凭证或引用、限流策略 |
+| RoutePolicy | 模型到 Provider 的路由、权重、降级和启用状态 |
 | RestApiAsset | 上游系统、OpenAPI 版本、固定 Base URL、凭证引用 |
 | McpToolAsset | 稳定工具 ID、名称、描述、输入输出 Schema、风险等级 |
 | ToolBinding | 工具版本到固定 REST operation 的参数和响应映射 |
 | Principal | 用户、分组、Agent、服务账号、租户关系 |
 | PolicyRelease | Casbin 模型、策略、版本、审核和生效状态 |
-| ExecutionRecord | 调用主体、资产版本、决策、执行状态、耗时和对账信息 |
+| ExecutionRecord | 调用主体、资产定义或修订号、决策、执行状态、耗时和对账信息 |
 
-### 6.2 资产发布流程
+### 6.2 资产变更流程（目标流程）
 
 ```text
 导入或登记资产
@@ -198,6 +198,8 @@ flowchart TB
 → 原子替换本地快照
 → 生效并记录版本
 ```
+
+当前已实施的 ModelAsset、ProviderAsset、RoutePolicy 只有一份当前定义，创建/编辑直接保存生效，禁用是生命周期操作；不存在资产版本、差异、发布和 release。上述“预览差异、发布新版本、release”流程只面向后续仍需重新确认授权的资产（如工具绑定和策略发布），不适用于当前模型、Provider 和路由资产。
 
 工具的 Schema、目标接口、凭证、风险等级或副作用发生变化时，不得只修改名称后继续沿用旧授权，应生成新版本并由管理员重新确认发布。当前前期流程不设置独立人工审核状态。
 
@@ -309,7 +311,7 @@ effect: read
 | object | `model:model-a`、`mcp:erp/tool:invoice.query@1` |
 | action | `chat`、`discover`、`invoke`、`publish`、`manage` |
 | arguments | 金额、部门、域名、资源范围等规范化参数 |
-| context | Agent、任务、风险、资产版本、策略版本等 |
+| context | Agent、任务、风险、资产修订号、策略版本等 |
 
 建议采用 RBAC 为主、ABAC 为补充、Domain 隔离租户：
 
@@ -402,7 +404,7 @@ sequenceDiagram
 - 最低要求 PostgreSQL 18，主键 ID 统一使用数据库侧 `DEFAULT uuidv7()` 生成；应用侧 INSERT 省略 `id` 列（复合主键除外）。
 - 工具 ID、租户、版本、状态、执行时间等常用过滤字段独立成列并建立索引。
 - OpenAPI 原文、工具 Schema 可保存 JSONB，但不用 JSONB 替代所有关系字段。
-- 资产版本、策略版本和变更事件尽量在同一事务提交。
+- 资产定义变更、策略版本和变更事件尽量在同一事务提交。
 - 控制 `单实例池上限 × 节点数`，必要时再引入 PgBouncer。
 - 审计和调用流水提前设计分区、归档和保留策略。
 - SQLx 编译期查询检查不能替代运行时事务、索引和权限验证。

@@ -32,7 +32,7 @@ pub(crate) enum SnapshotFailure {
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotStatusView {
     pub(crate) health: SnapshotHealth,
-    pub(crate) version: Option<u64>,
+    pub(crate) revision: Option<u64>,
     pub(crate) refreshed_at: Option<OffsetDateTime>,
     pub(crate) max_staleness_seconds: u64,
     pub(crate) last_failure: Option<SnapshotFailure>,
@@ -108,13 +108,13 @@ impl AssetSnapshotService {
         let result = self.load_complete().await;
         match result {
             Ok(snapshot) => {
-                let version = snapshot.release_version();
+                let revision = snapshot.revision();
                 let mut state = self.write_state()?;
                 state.snapshot = Some(Arc::new(snapshot));
                 state.refreshed_at = Some(now);
                 state.last_failure = None;
                 drop(state);
-                tracing::info!(release_version = version, "asset snapshot activated");
+                tracing::info!(revision, "asset snapshot activated");
                 Ok(self.status_at(now))
             }
             Err(error) => {
@@ -180,7 +180,7 @@ impl AssetSnapshotService {
         let Ok(state) = self.state.read() else {
             return SnapshotStatusView {
                 health: SnapshotHealth::Unavailable,
-                version: None,
+                revision: None,
                 refreshed_at: None,
                 max_staleness_seconds: self.max_staleness.as_secs(),
                 last_failure: Some(SnapshotFailure::Validation),
@@ -196,10 +196,7 @@ impl AssetSnapshotService {
         };
         SnapshotStatusView {
             health,
-            version: state
-                .snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.release_version()),
+            revision: state.snapshot.as_ref().map(|snapshot| snapshot.revision()),
             refreshed_at: state.refreshed_at,
             max_staleness_seconds: self.max_staleness.as_secs(),
             last_failure: state.last_failure,
@@ -225,28 +222,25 @@ fn is_stale(now: OffsetDateTime, refreshed_at: OffsetDateTime, maximum: Duration
 }
 
 pub(crate) struct LocalAssetChangeNotifier {
-    sender: watch::Sender<u64>,
+    sender: watch::Sender<()>,
 }
 
 impl LocalAssetChangeNotifier {
-    pub(crate) fn new() -> (Self, watch::Receiver<u64>) {
-        let (sender, receiver) = watch::channel(0);
+    pub(crate) fn new() -> (Self, watch::Receiver<()>) {
+        let (sender, receiver) = watch::channel(());
         (Self { sender }, receiver)
     }
 }
 
 impl AssetChangeNotifier for LocalAssetChangeNotifier {
-    fn notify(&self, release_version: u64) -> Result<(), NotificationError> {
-        self.sender
-            .send(release_version)
-            .map(|_| ())
-            .map_err(|_| NotificationError)
+    fn notify(&self) -> Result<(), NotificationError> {
+        self.sender.send(()).map_err(|_| NotificationError)
     }
 }
 
 pub(crate) async fn run_snapshot_worker(
     service: Arc<AssetSnapshotService>,
-    mut notifications: watch::Receiver<u64>,
+    mut notifications: watch::Receiver<()>,
     mut shutdown: watch::Receiver<bool>,
     refresh_interval: Duration,
 ) {
@@ -346,13 +340,12 @@ mod tests {
 
     fn invalid_data(version: u64) -> SnapshotData {
         SnapshotData {
-            release_version: version,
+            revision: version,
             assets: vec![SnapshotAsset {
                 id: Uuid::new_v4(),
                 tenant: "default".to_owned(),
-                kind: AssetKind::Model,
+                kind: AssetKind::Provider,
                 name: "broken".to_owned(),
-                version: 0,
                 disabled: false,
                 definition: AssetDefinition::Model(ModelDefinition {
                     capabilities: std::collections::BTreeSet::from([ModelCapability::TextChat]),
@@ -367,17 +360,11 @@ mod tests {
     async fn invalid_or_lost_refreshes_preserve_the_last_good_snapshot_until_stale() {
         let started = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("timestamp");
         let (service, store) = service(SnapshotData {
-            release_version: 1,
+            revision: 1,
             assets: Vec::new(),
         });
         service.refresh_at(started).await.expect("initial refresh");
-        assert_eq!(
-            service
-                .current_at(started)
-                .expect("snapshot")
-                .release_version(),
-            1
-        );
+        assert_eq!(service.current_at(started).expect("snapshot").revision(), 1);
 
         store.replace(invalid_data(2));
         assert_eq!(
@@ -387,20 +374,14 @@ mod tests {
                 .err(),
             Some(SnapshotRefreshError::Validation)
         );
-        assert_eq!(
-            service
-                .current_at(started)
-                .expect("retained")
-                .release_version(),
-            1
-        );
+        assert_eq!(service.current_at(started).expect("retained").revision(), 1);
         assert_eq!(
             service.status_at(started).last_failure,
             Some(SnapshotFailure::Validation)
         );
 
         store.replace(SnapshotData {
-            release_version: 2,
+            revision: 2,
             assets: Vec::new(),
         });
         service
@@ -411,7 +392,7 @@ mod tests {
             service
                 .current_at(started + time::Duration::seconds(20))
                 .expect("new")
-                .release_version(),
+                .revision(),
             2
         );
 
@@ -427,7 +408,7 @@ mod tests {
             service
                 .current_at(started + time::Duration::seconds(30))
                 .expect("warm")
-                .release_version(),
+                .revision(),
             2
         );
         assert_eq!(
@@ -447,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn no_successful_load_means_no_available_snapshot() {
         let (service, _) = service(SnapshotData {
-            release_version: 0,
+            revision: 0,
             assets: Vec::new(),
         });
         assert_eq!(service.current().err(), Some(SnapshotUseError::Unavailable));

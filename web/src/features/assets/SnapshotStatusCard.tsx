@@ -98,8 +98,8 @@ export function SnapshotStatusCard() {
         items={[
           {
             key: 'version',
-            label: '当前实例版本',
-            children: data.version == null ? '—' : <Tag>{data.version}</Tag>,
+            label: '当前实例修订号',
+            children: data.revision == null ? '—' : <Tag>{data.revision}</Tag>,
           },
           {
             key: 'health',

@@ -1,3 +1,4 @@
+mod credential;
 mod discovery;
 mod error;
 mod model;
@@ -5,6 +6,10 @@ mod port;
 mod service;
 mod snapshot;
 
+pub(crate) use credential::{
+    CredentialCipherError, EncryptedProviderCredential, ProviderCredentialCipher,
+    ProviderCredentialStatus, StoredProviderCredential, provider_origin, validate_provider_api_key,
+};
 pub(crate) use discovery::{
     CredentialResolver, DiscoverProviderModels, DiscoveredModel, DiscoveredModels,
     DiscoveredReasoningLevel, DiscoveryAudit, DiscoveryAuditStore, DiscoveryError, ProviderApiKey,
@@ -12,8 +17,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use error::AssetApplicationError;
 pub(crate) use model::{
-    AssetDiffQuery, AssetDiffView, AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter,
-    AssetSummary, AuditContext, DraftUpdateOptions,
+    AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter, AssetSummary, AuditContext,
 };
 pub(crate) use port::{
     AssetChangeNotifier, AssetSnapshotStore, AssetStore, AssetWriteTransaction, NotificationError,

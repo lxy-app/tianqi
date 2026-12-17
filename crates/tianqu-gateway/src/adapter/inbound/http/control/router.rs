@@ -18,31 +18,22 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/models",
             get(assets::handler::list_models).post(assets::handler::create_model),
         )
-        .route("/models/{id}", get(assets::handler::get_model))
         .route(
-            "/models/{id}/draft",
-            put(assets::handler::update_model_draft),
+            "/models/{id}",
+            get(assets::handler::get_model).put(assets::handler::update_model),
         )
-        .route("/models/{id}/diff", get(assets::handler::diff_model))
-        .route("/models/{id}/publish", post(assets::handler::publish_model))
         .route("/models/{id}/disable", post(assets::handler::disable_model))
         .route(
             "/providers",
             get(assets::handler::list_providers).post(assets::handler::create_provider),
         )
-        .route("/providers/{id}", get(assets::handler::get_provider))
+        .route(
+            "/providers/{id}",
+            get(assets::handler::get_provider).put(assets::handler::update_provider),
+        )
         .route(
             "/providers/{id}/model-discovery",
             post(assets::handler::discover_provider_models),
-        )
-        .route(
-            "/providers/{id}/draft",
-            put(assets::handler::update_provider_draft),
-        )
-        .route("/providers/{id}/diff", get(assets::handler::diff_provider))
-        .route(
-            "/providers/{id}/publish",
-            post(assets::handler::publish_provider),
         )
         .route(
             "/providers/{id}/disable",
@@ -52,13 +43,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/routes",
             get(assets::handler::list_routes).post(assets::handler::create_route),
         )
-        .route("/routes/{id}", get(assets::handler::get_route))
         .route(
-            "/routes/{id}/draft",
-            put(assets::handler::update_route_draft),
+            "/routes/{id}",
+            get(assets::handler::get_route).put(assets::handler::update_route),
         )
-        .route("/routes/{id}/diff", get(assets::handler::diff_route))
-        .route("/routes/{id}/publish", post(assets::handler::publish_route))
         .route("/routes/{id}/disable", post(assets::handler::disable_route))
         .route("/asset-snapshot", get(assets::handler::get_asset_snapshot))
         .fallback(not_found)

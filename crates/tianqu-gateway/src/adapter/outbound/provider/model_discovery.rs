@@ -58,7 +58,18 @@ impl HttpProviderModelDiscovery {
                 self.discover_openai(connection, credential).await
             }
             ProviderProtocol::AnthropicMessages => {
-                self.discover_anthropic(connection, credential).await
+                match self.discover_anthropic(connection, credential).await {
+                    Err(DiscoveryError::Unsupported) => {
+                        // Some Anthropic-compatible endpoints (for example DeepSeek's
+                        // /anthropic base URL) do not implement Anthropic's Models List
+                        // operation but expose the OpenAI-compatible model list at the
+                        // same origin. Keep the credential bound to that already
+                        // validated origin and use the fixed /models operation there.
+                        let origin = provider_origin_url(&connection.base_url)?;
+                        self.discover_openai_at(&origin, credential).await
+                    }
+                    result => result,
+                }
             }
         }
     }
@@ -68,9 +79,18 @@ impl HttpProviderModelDiscovery {
         connection: &ProviderConnection,
         credential: &ProviderApiKey,
     ) -> Result<DiscoveredModels, DiscoveryError> {
+        self.discover_openai_at(connection.base_url.url(), credential)
+            .await
+    }
+
+    async fn discover_openai_at(
+        &self,
+        base: &Url,
+        credential: &ProviderApiKey,
+    ) -> Result<DiscoveredModels, DiscoveryError> {
         let response = self
             .client
-            .get(openai_models_url(&connection.base_url)?)
+            .get(openai_models_url_at(base)?)
             .bearer_auth(credential.as_str())
             .send()
             .await
@@ -218,8 +238,12 @@ fn map_reqwest_error(error: reqwest::Error) -> DiscoveryError {
     DiscoveryError::UpstreamUnavailable
 }
 
-fn openai_models_url(base: &ProviderBaseUrl) -> Result<Url, DiscoveryError> {
+fn openai_models_url_at(base: &Url) -> Result<Url, DiscoveryError> {
     append_url_segments(base, &["models"])
+}
+
+fn provider_origin_url(base: &ProviderBaseUrl) -> Result<Url, DiscoveryError> {
+    Url::parse(&base.url().origin().ascii_serialization()).map_err(|_| DiscoveryError::Unsupported)
 }
 
 fn anthropic_models_url(
@@ -228,9 +252,9 @@ fn anthropic_models_url(
 ) -> Result<Url, DiscoveryError> {
     let path_is_v1 = base.url().path().trim_end_matches('/').ends_with("/v1");
     let mut url = if path_is_v1 {
-        append_url_segments(base, &["models"])?
+        append_url_segments(base.url(), &["models"])?
     } else {
-        append_url_segments(base, &["v1", "models"])?
+        append_url_segments(base.url(), &["v1", "models"])?
     };
     let mut query = url.query_pairs_mut();
     query.clear().append_pair("limit", ANTHROPIC_PAGE_LIMIT);
@@ -241,8 +265,8 @@ fn anthropic_models_url(
     Ok(url)
 }
 
-fn append_url_segments(base: &ProviderBaseUrl, appended: &[&str]) -> Result<Url, DiscoveryError> {
-    let mut url = base.url().clone();
+fn append_url_segments(base: &Url, appended: &[&str]) -> Result<Url, DiscoveryError> {
+    let mut url = base.clone();
     {
         let mut path = url
             .path_segments_mut()
@@ -613,10 +637,94 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                openai_models_url(&base(input)).expect("build URL").as_str(),
+                openai_models_url_at(base(input).url())
+                    .expect("build URL")
+                    .as_str(),
                 expected
             );
         }
+    }
+
+    #[test]
+    fn provider_origin_url_drops_the_configured_base_path() {
+        assert_eq!(
+            provider_origin_url(&base("https://api.deepseek.com/anthropic"))
+                .expect("origin")
+                .as_str(),
+            "https://api.deepseek.com/"
+        );
+        assert_eq!(
+            openai_models_url_at(
+                &provider_origin_url(&base("https://api.deepseek.com/anthropic/v1"))
+                    .expect("origin")
+            )
+            .expect("models URL")
+            .as_str(),
+            "https://api.deepseek.com/models"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_discovery_falls_back_to_same_origin_openai_models() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode},
+            routing::get,
+        };
+
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed_route = observed.clone();
+        let app = Router::new()
+            .route(
+                "/anthropic/v1/models",
+                get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/models",
+                get(move |headers: HeaderMap| {
+                    let observed = observed_route.clone();
+                    async move {
+                        observed.lock().expect("observed headers").push(
+                            headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok())
+                                .unwrap_or_default()
+                                .to_owned(),
+                        );
+                        axum::Json(serde_json::json!({
+                            "data": [{"id": "deepseek-v4.1-flash"}]
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock provider");
+        let address = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("serve mock provider");
+        });
+        let connection = ProviderConnection {
+            provider_id: uuid::Uuid::new_v4(),
+            provider_name: "deepseek".to_owned(),
+            protocol: ProviderProtocol::AnthropicMessages,
+            base_url: base(&format!("http://{address}/anthropic")),
+        };
+        let discovery = HttpProviderModelDiscovery::new().expect("construct bounded HTTP client");
+
+        let result = discovery
+            .discover(&connection, &ProviderApiKey::new("sk-test".to_owned()))
+            .await
+            .expect("Anthropic discovery should fall back to same-origin /models");
+
+        assert_eq!(result.items, vec![model("deepseek-v4.1-flash")]);
+        assert_eq!(
+            observed.lock().expect("observed headers").as_slice(),
+            &["Bearer sk-test"]
+        );
+        server.abort();
     }
 
     #[test]

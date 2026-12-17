@@ -37,15 +37,15 @@
 - 网关使用 `tracing` 输出结构化日志；`logging.format` 支持 `pretty` 与 `json`，缺省为 `pretty`。每个 HTTP 请求产生一条完成事件，包含请求 ID、方法、匹配路由模板、状态码和耗时，默认不采集原始 URL 查询参数或请求/响应内容。
 - 网关使用 `utoipa` 生成服务自身的 OpenAPI 文档；`docs.enabled=true` 时挂载 `/docs` 与 `/api-docs/openapi.json`，关闭时这些路径返回 404。`web/openapi.json` 和 `web/src/shared/api/generated.ts` 是受校验的生成契约。
 - `healthz` 始终只表示进程存活；生产组合根在启动时加载完整资产快照，`readyz` 同时检查停机状态和快照是否存在且未超过配置的陈旧阈值，不检查 Provider 上游。无快照或快照陈旧时失败关闭。
-- 管理 API 包含 overview、用户列表/详情、用户状态/角色更新、审计查询，以及模型/Provider/路由资产的分页、详情、创建/编辑直接发布、差异、遗留草稿发布、禁用和本实例快照状态；Provider 另有绑定当前发布连接的模型发现。`/api/admin/v1/**` 统一要求 PostgreSQL 服务端会话，任一固定管理角色才可进入管理面，用户管理、资产写操作和模型发现要求 `platform_admin`，审计查询允许 `platform_admin` 或 `auditor`，资产读操作允许任一管理角色。匿名返回 JSON 401，已认证未授权返回 403，未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
+- 管理 API 包含 overview、用户列表/详情、用户状态/角色更新、审计查询，以及模型/Provider/路由资产的分页、详情、创建/编辑直接保存、禁用和本实例快照状态；Provider 另有按当前已启用连接执行的模型发现。`/api/admin/v1/**` 统一要求 PostgreSQL 服务端会话，任一固定管理角色才可进入管理面，用户管理、资产写操作和模型发现要求 `platform_admin`，审计查询允许 `platform_admin` 或 `auditor`，资产读操作允许任一管理角色。匿名返回 JSON 401，已认证未授权返回 403，未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
 - Dex OIDC Authorization Code + S256 PKCE 已接入；ID Token 固定 RS256，并校验签名、`iss`、`aud`、`exp` 与 nonce。登录事务短时且一次性，并以独立预登录 Cookie 绑定浏览器；回调同时匹配 state 与该 Cookie 的哈希。会话 Cookie 为 HttpOnly/SameSite=Lax，生产必须 Secure；数据库只保存会话 Token 的 SHA-256 哈希。用户禁用、角色变化、最后管理员保护、会话撤销和审计在 PostgreSQL 事务中完成。非回环部署必须通过受控 secret 文件提供数据库 URL 与 Dex client secret。
 - 启用后的 `/docs` 与 `/api-docs/openapi.json` 也要求管理会话；探针保持匿名。当前明确采用仅本地登出，不把原始 ID Token 以 `id_token_hint` 放入 URL；Dex/上游 IdP 会话由其自身管理。
 - `tianqu-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；充值 `amount` 仍是 `String`，单位、精度和范围等待正式 API 契约。
 - 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQU_*` 环境变量。实际启动需要 `database` 与 `auth` 配置，缺失会在监听前失败，不存在匿名管理面回退。
-- 模型、Provider 和路由资产已使用 PostgreSQL 关系表实现不可变版本、创建/编辑直接发布、遗留草稿直接发布、禁用和结构化审计；创建、更新、发布与禁用同全局 release、历史和审计同事务提交，不再存在人工审核状态。Provider 保存不透明 `credential_ref` 与版本化上游模型目录，路由候选绑定 Provider 当前发布目录中的 `provider_model_id`，删除被启用路由引用的模型会拒绝整个保存操作。KMS/Vault 密文凭证管理仍由后续 Issue 实现。
+- 模型、Provider 和路由资产已使用 PostgreSQL 关系表保存每个资产的一份当前定义，支持创建、编辑直接保存生效、禁用和审计；资产定义或生命周期变更与审计同事务提交，不再存在资产版本、版本差异、发布/人工审核状态、遗留草稿或全局 release。Provider 保存当前上游模型目录，路由候选绑定 Provider 当前目录中的 `provider_model_id`，删除被启用路由引用的模型会拒绝整个保存操作。Provider API Key 由全局主密钥加密后单独按 Provider 存入 PostgreSQL，资产定义不保存密钥；KMS/Vault 托管主密钥仍由后续 Issue 实现。
 - 本地资产快照通过 `READ ONLY REPEATABLE READ` 全量加载，完整校验后原子替换；进程内 watch 通知只加速刷新，周期全量校准保证通知丢失后的收敛。上一良好快照在数据库故障时保留，超过配置的陈旧阈值后失败关闭。
-- 管理后台 `/admin/assets` 已提供模型、Provider、路由的列表/详情、直接发布表单、版本差异、遗留草稿发布、禁用和当前实例快照状态；写按钮由角色控制展示但服务端授权仍为最终边界。Provider 表单维护 `credential_ref`、显示名称和上游模型目录，支持手动添加与已发布连接发现；路由候选级联选择上游模型。左侧导航按运行观测、模型接入、系统管理分组，桌面折叠 64px。
-- Provider 聊天转发、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出均尚未实现；多租户管理、SCIM、数据面 Token 校验与可配置角色集也不在本期现状内。模型发现已使用静态服务端密钥文件、固定协议 operation、连接时 DNS/IP 校验和结果审计，但不代表真实聊天链路已实现。当前没有跨实例可靠通知或集中式快照节点注册表。
+- 管理后台 `/admin/assets` 已提供模型、Provider、路由的列表/详情、直接编辑保存、禁用和当前实例快照状态；写按钮由角色控制展示但服务端授权仍为最终边界。Provider 表单维护只写 API Key、显示名称和上游模型目录，支持手动添加与已启用连接发现；路由候选级联选择上游模型。左侧导航按运行观测、模型接入、系统管理分组，桌面折叠 64px。
+- Provider 聊天转发、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出均尚未实现；多租户管理、SCIM、数据面 Token 校验与可配置角色集也不在本期现状内。模型发现已使用数据库加密的 Provider API Key、固定协议 operation、连接时 DNS/IP 校验和结果审计，但不代表真实聊天链路已实现。当前没有跨实例可靠通知或集中式快照节点注册表。
 
 新增代码不得擅自改变这些行为。需求确实要求改变时，应同步修改调用方、测试、README、示例配置和本文相关事实。
 
@@ -84,14 +84,14 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 | `adapter/inbound/http/control/` | 管理面入站适配器 | DTO、错误、Handler 和子路由；Serde/utoipa 不进入 Application |
 | `application/control/overview.rs` | application query | 接收服务元数据和 ready，返回 `OverviewView`，不依赖 HTTP 或 `AppState` |
 | `domain/identity.rs` | domain | 用户、Principal、固定管理角色与最后平台管理员 invariant，不依赖 Web/DB/Tokio |
-| `domain/asset.rs` + `domain/snapshot.rs` | domain | 资产定义、草稿/发布状态、引用/权重/目标 invariant、完整快照与权重选择 |
-| `application/asset/` | application use case + port | 直接发布事务、模型发现、通知、凭证/上游/目标验证 Port 和快照刷新 |
+| `domain/asset.rs` + `domain/snapshot.rs` | domain | 资产当前定义、启用状态、引用/权重/目标 invariant、完整快照与权重选择 |
+| `application/asset/` | application use case + port | 直接保存/禁用事务、模型发现、通知、凭证/上游/目标验证 Port 和快照刷新 |
 | `application/identity/` | application use case + port | OIDC 登录、会话认证、用户/角色/审计用例；Port 由消费方定义 |
 | `adapter/inbound/http/auth/` | inbound HTTP adapter | 登录/回调/登出、Cookie、认证中间件和写请求同源校验 |
 | `adapter/outbound/oidc.rs` | outbound OIDC adapter | Dex Discovery、PKCE、Token 协议防腐与 RS256 验证 |
-| `adapter/outbound/postgres/` + `migrations/` | outbound PostgreSQL adapter | SQL、Row 映射、事务、会话撤销、资产 release 和审计持久化 |
-| `adapter/outbound/provider_target.rs` | outbound target validator | 发布和全量校准执行有界 DNS/IP 检查；发现 Client 复用同一地址策略 |
-| `adapter/outbound/credential.rs` + `provider/model_discovery.rs` | outbound credential/provider adapter | 静态密钥文件解析、共享 Client、连接时地址校验、固定发现协议与有界响应 |
+| `adapter/outbound/postgres/` + `migrations/` | outbound PostgreSQL adapter | SQL、Row 映射、事务、会话撤销、资产定义/修订号和审计持久化 |
+| `adapter/outbound/provider_target.rs` | outbound target validator | 保存和全量校准执行有界 DNS/IP 检查；发现 Client 复用同一地址策略 |
+| `adapter/outbound/credential.rs` + `provider/model_discovery.rs` | outbound credential/provider adapter | 主密钥 AEAD 加解密、按 Provider 解析数据库凭证、共享 Client、连接时地址校验、固定发现协议与有界响应 |
 | `state.rs` | 进程运行态与部署侧元数据 | 显式保存认证/用户/资产应用服务与不可变快照句柄，不是无边界全局容器 |
 | `tianqu-cli/src/commands/` | CLI adapter 占位分发 | 不得在占位命令中伪造额度或充值结果 |
 
@@ -100,8 +100,8 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 ```text
 启动：main → AppConfig::load → telemetry::init → app::run → PostgreSQL migrate + 初始完整快照 → 有界刷新 worker + build_router_with_docs → axum::serve
 概览：认证/管理角色中间件 → HTTP Handler → application::control::get_overview(ServiceMetadata, ready) → OverviewView → OverviewResponse
-资产保存：认证/同源中间件 → AssetService → 候选定义 DNS 预检 → AssetWriteTransaction 锁内复核 Domain/引用 → 资产版本 + 全局 release + 历史 + 结构化审计单事务提交 → 有界通知
-模型发现：认证/同源中间件 → DiscoverProviderModels → 当前发布版本与限流检查 → 目标复核 + 文件 CredentialResolver → 固定协议 ProviderModelDiscovery → 版本复核 + PostgreSQL 审计
+资产保存：认证/同源中间件 → AssetService → 候选定义 DNS 预检 → AssetWriteTransaction 锁内复核 Domain/引用 → 当前定义/生命周期 + 审计单事务提交并递增快照修订号 → 有界通知
+模型发现：认证/同源中间件 → DiscoverProviderModels → 当前 Provider 与限流检查 → 目标复核 + 数据库 CredentialResolver → 固定协议 ProviderModelDiscovery → 定义复核 + PostgreSQL 审计
 快照刷新：通知或周期 tick → AssetSnapshotStore::load_snapshot（只读 Repeatable Read）→ DNS/IP + Domain 完整校验 → 原子替换上一良好快照；失败保留并计算陈旧时间
 登录：GET /auth/login → AuthService → OidcProvider + AuthStore → 一次性登录事务 → Dex 302
 回调：GET /auth/callback → 原子消费 state → Dex code+PKCE 交换 → ID Token 验证 → PostgreSQL JIT/bootstrap + 会话 + 审计事务 → Set-Cookie + 站内 303
@@ -147,7 +147,7 @@ crates/tianqu-gateway/
 │   │   │   ├── port.rs             # 本用例消费的 RouteProvider、ProviderClient 等
 │   │   │   └── error.rs
 │   │   ├── mcp/                    # tools/list、tools/call 等独立用例
-│   │   ├── snapshot/               # 完整版本加载、校验、原子发布流程
+│   │   ├── snapshot/               # 完整快照加载、校验、原子发布流程
 │   │   └── audit/                  # 审计记录用例；不等同于日志中间件
 │   │
 │   └── adapter/
@@ -169,7 +169,7 @@ crates/tianqu-gateway/
 │           ├── redis/              # 可重建缓存、限流、通知
 │           ├── provider/           # 各模型 Provider 协议实现
 │           ├── rest/               # 已审核固定资产的 REST 执行器
-│           └── kms/                # 凭证引用解析，不暴露给内部层
+│           └── kms/                # 凭证解析与加密，不暴露给内部层
 └── tests/                          # 对外 HTTP/库 facade 的集成测试
 ```
 
@@ -257,7 +257,7 @@ main.rs / app.rs
 补充规则：
 
 - Application Query 在没有 invariant 可保护时可不经过 Domain，但必须通过查询端口获取数据，不能因此让 Handler 或 Application 直接依赖 SQLx。
-- Outbound Adapter 可以做协议防腐、技术重试和错误转换，不得擅自改变授权、资产版本、审批或业务幂等语义。
+- Outbound Adapter 可以做协议防腐、技术重试和错误转换，不得擅自改变授权、资产定义/启用状态、审批或业务幂等语义。
 - 同 crate 内的模块也不能循环依赖。能通过编译不代表依赖方向合理。
 - `lib.rs` 只公开集成测试或其他 crate 必需的 facade。内部实现优先使用私有模块或 `pub(crate)`，禁止为了“以后可能用到”把所有模块设为 `pub`。
 - 注意 Rust 的 lib/bin 是不同 crate：`main.rs` 只能访问库公开 API，因此通常只公开 `app::run`、配置和遥测入口，不公开内部领域实现。
@@ -335,7 +335,7 @@ Handler 应按以下顺序保持薄层：
 Domain 应尽量同步、确定、可单元测试。适合放入：
 
 - ID、版本、金额、风险等级等值对象及其构造校验；
-- 资产发布、策略生效、执行状态转换等 invariant；
+- 资产保存/启用、策略生效、执行状态转换等 invariant；
 - 不依赖 I/O 的路由筛选、权限组合和配额计算规则；
 - 有业务含义的 `XxxError`。
 
@@ -415,7 +415,7 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 
 | 层 | 错误风格 | 示例语义 |
 |---|---|---|
-| Domain | 小而具体的业务 enum | 非法版本转换、工具禁用、配额不足 |
+| Domain | 小而具体的业务 enum | 非法状态转换、工具禁用、配额不足 |
 | Application | 用例错误 enum，保留授权/冲突/不可用/未知结果等区别 | `InvokeToolError`、`PublishAssetError` |
 | Inbound Adapter | 将用例错误映射为 HTTP/MCP/CLI 契约 | 状态码、稳定错误码、非零退出码 |
 | Outbound Adapter | 保留技术 source，再映射到端口错误 | 超时、连接失败、协议错误、上游拒绝 |
@@ -455,17 +455,17 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 ### 6.2 资产与上游
 
 - 禁止实现 `rest.invoke(url, method, headers, body)` 形式的任意转发入口。
-- 上游 Base URL、方法、路径映射、凭证引用、允许的 Header 和资产版本来自已审核注册表，调用方不得覆盖。
+- 上游 Base URL、方法、路径映射、凭证解析结果、允许的 Header 和资产定义来自已登记启用的注册表，调用方不得覆盖。
 - 新 Provider、REST 工具或协议变体必须进入显式 registry/映射，不接受请求中任意实现名或目标地址。
 - 重定向、DNS/IP、端口和出站限制需要按 SSRF 威胁模型验证，不能只做字符串前缀检查。
-- 凭证按最小权限解析和使用，不进入 Domain、普通 DTO、Trace 标签或前端响应。
+- 凭证按最小权限解析和使用，不进入 Domain、资产定义、响应 DTO、Trace 标签或前端响应；仅允许通过显式只写凭证字段提交，并由服务端加密持久化。
 
 ### 6.3 快照、存储与写操作
 
 - PostgreSQL 是权威业务数据；Redis 只存可重建或短时数据，不作为唯一权限、审计、幂等或账本副本。
 - PostgreSQL 最低版本为 18，以利用内置 `uuidv7()` 函数生成时间有序的主键 ID。所有 `uuid PRIMARY KEY` 列统一使用 `DEFAULT uuidv7()`，应用侧 INSERT 省略 `id` 列；复合主键（如 `login_attempts.state_hash`）不受此约束。
-- 热路径优先使用完整、不可变、带版本的本地快照；不得每请求重载全部资产和 Casbin 策略。
-- 快照必须完整校验后原子替换；通知丢失仍能通过版本检查和周期全量校准恢复。
+- 热路径优先使用完整、不可变的本地快照；不得每请求重载全部资产和 Casbin 策略。
+- 快照必须完整校验后原子替换；通知丢失仍能通过修订号检查和周期全量校准恢复。
 - 高风险写操作必须明确授权、审批、幂等、执行记录、审计、超时对账和紧急撤权策略。
 - 不因超时自动重放非幂等写操作；先记录 `unknown` 并查询对账。
 
@@ -536,7 +536,7 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 - MCP：未知工具、Schema 绕过、工具禁用、版本变化、调用时重新授权。
 - 流式：背压、客户端断连、空闲超时、上游中断、禁止无界缓冲和拼接降级。
 - 写操作：重复请求、审批参数变化、超时 `unknown`、对账和禁止盲目重试。
-- 快照/存储：半版本、通知丢失、缓存未失效、连接耗尽、快照陈旧与恢复。
+- 快照/存储：半份快照、通知丢失、缓存未失效、连接耗尽、快照陈旧与恢复。
 - 遥测：敏感字段不输出、标签低基数、导出故障不改变业务结果。
 
 Mock/fake 只替代外部边界，不得通过预设“授权永远允许”来证明授权链路正确。
@@ -631,7 +631,7 @@ Mock/fake 只替代外部边界，不得通过预设“授权永远允许”来�
 额外反例：
 
 - **伪分层**：Handler → Service → Repository 都只是单行转发，却没有任何用例或边界价值。应合并无意义层次，而不是增加调用深度。
-- **贫血模型 + 规则外溢**：所有 struct 都是 public fields，授权、状态转换和版本校验散落在适配器。应让拥有 invariant 的模块提供构造和转换方法。
+- **贫血模型 + 规则外溢**：所有 struct 都是 public fields，授权、状态转换和引用校验散落在适配器。应让拥有 invariant 的模块提供构造和转换方法。
 - **接口泛滥**：每个 struct 都有同名 trait 和 `Impl`，没有第二个实现、外部边界或测试需要。应删除抽象。
 - **查询穿透**：为了 CQRS“允许绕 Domain”，Handler 直接查询数据库。正确做法是通过 Application Query Port。
 - **技术异常即业务结果**：把 reqwest 超时直接当成上游未执行。写操作必须保留未知结果语义。

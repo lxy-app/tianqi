@@ -12,33 +12,32 @@ pub(crate) enum AssetApplicationError {
     InvalidDefinition(#[from] AssetError),
     #[error("the asset name is already registered")]
     NameConflict,
-    #[error("the asset source version or publication state conflicts with this operation")]
-    VersionConflict,
+    #[error("the asset or its references changed concurrently")]
+    Conflict,
     #[error("asset storage is unavailable")]
     StoreUnavailable,
     #[error("the provider target was rejected by the network policy")]
     TargetRejected,
     #[error("provider target validation is unavailable")]
     TargetValidationUnavailable,
+    #[error("changing the provider origin requires a new API key")]
+    CredentialRequiredForOriginChange,
+    #[error("the server credential master key is unavailable")]
+    CredentialKeyUnavailable,
 }
 
 impl AssetApplicationError {
     pub(crate) fn is_conflict(&self) -> bool {
         match self {
-            Self::VersionConflict | Self::NameConflict | Self::TargetRejected => true,
+            Self::Conflict | Self::NameConflict | Self::TargetRejected => true,
             Self::InvalidDefinition(error) => matches!(
                 error,
-                AssetError::VersionConflict { .. }
-                    | AssetError::VersionNotFound { .. }
-                    | AssetError::InvalidVersionState { .. }
-                    | AssetError::NoOpenAssetVersion { .. }
-                    | AssetError::MissingAssetReference { .. }
+                AssetError::MissingAssetReference { .. }
                     | AssetError::AssetTenantMismatch { .. }
                     | AssetError::UnexpectedAssetKind { .. }
                     | AssetError::RouteModelMismatch { .. }
                     | AssetError::CandidateProviderMismatch { .. }
                     | AssetError::CandidateProviderCountMismatch { .. }
-                    | AssetError::UnpublishedAssetReference { .. }
                     | AssetError::DisabledAssetReference { .. }
                     | AssetError::MissingProviderModelBinding { .. }
                     | AssetError::ProviderModelNotInCatalog { .. }

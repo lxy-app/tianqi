@@ -23,8 +23,6 @@ import {
   assetStatusLabels,
   assetStatusOptions,
   isAssetKind,
-  reviewStateColors,
-  reviewStateLabels,
 } from './config';
 import { invalidateAssetQueries, useAssetsQuery } from './queries';
 import type {
@@ -36,8 +34,7 @@ import type {
 } from './types';
 
 const assetStatusColors: Record<AssetStatus, string> = {
-  draft: 'default',
-  published: 'green',
+  enabled: 'green',
   disabled: 'red',
 };
 
@@ -58,32 +55,6 @@ const columns: TableProps<AssetSummary>['columns'] = [
         ) : null}
       </div>
     ),
-  },
-  {
-    title: '当前版本',
-    dataIndex: 'current_version',
-    key: 'current_version',
-    width: 110,
-    render: (version: number | null | undefined) =>
-      version == null ? '—' : `v${version}`,
-  },
-  {
-    title: '开放版本',
-    key: 'open_version',
-    width: 150,
-    render: (_, asset) =>
-      asset.open_version == null ? (
-        '—'
-      ) : (
-        <Space size={4}>
-          <span>v{asset.open_version}</span>
-          {asset.open_state && (
-            <Tag color={reviewStateColors[asset.open_state]}>
-              {reviewStateLabels[asset.open_state]}
-            </Tag>
-          )}
-        </Space>
-      ),
   },
   {
     title: '状态',
@@ -227,7 +198,7 @@ export function AssetsPage() {
           showIcon
           closable
           title="已保存并生效"
-          description={`后端已确认发布${assetKindConfigs[createdAsset.kind].title}「${createdAsset.name}」当前版本 v${createdAsset.current_version ?? '—'}。本实例将按通知与周期机制刷新快照。`}
+          description={`${assetKindConfigs[createdAsset.kind].title}「${createdAsset.name}」已保存。本实例将按通知与周期机制刷新快照。`}
           action={
             <Link
               to={`/admin/assets/${createdAsset.kind}/${encodeURIComponent(createdAsset.id)}`}

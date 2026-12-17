@@ -11,15 +11,15 @@
 - CLI 编译产物名为 `tq`，当前仅提供命令解析与未实现占位分发。
 - 服务信息、存活探针和就绪探针。
 - 请求 ID、基础 HTTP Trace、panic 隔离和优雅停机。
-- React 19 + antd 6 + Vite 管理后台，提供服务概览、登录恢复、用户管理、审计查询，以及模型/Provider/路由资产、版本差异和快照状态页面。
+- React 19 + antd 6 + Vite 管理后台，提供服务概览、登录恢复、用户管理、审计查询，以及模型/Provider/路由资产和快照状态页面。
 - Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
-- 模型、Provider 与路由资产的关系化存储、创建/编辑直接发布、不可变版本、结构化差异、禁用与审计；Provider 保存不透明 `credential_ref` 和版本化上游模型目录，路由候选绑定具体上游模型。
-- PostgreSQL 一致版本加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
+- 模型、Provider 与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；Provider 保存当前上游模型目录，API Key 由服务端主密钥加密后按 Provider 存入 PostgreSQL，路由候选绑定具体上游模型。
+- PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
-当前明确不包含真实 Provider 聊天转发、MCP 协议、Casbin、Redis、KMS/Vault、OpenTelemetry 导出、SCIM 或数据面 Token 校验。Provider 支持手动登记上游模型，也支持仅由 `platform_admin` 触发的受控模型发现：服务端按 `credential_ref` 读取配置的 API Key 文件，并在读取前校验绑定的 Provider 名称与允许 Origin，通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；密钥不进入浏览器或业务数据库。多租户管理、IdP 定期对账、批量撤权和可配置角色集也尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
+当前明确不包含真实 Provider 聊天转发、MCP 协议、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或数据面 Token 校验。Provider 支持手动登记上游模型，也支持仅由 `platform_admin` 触发的受控模型发现：Provider 表单可填写 API Key，服务端用全局主密钥加密后存入 PostgreSQL，发现时按 Provider 与当前 Origin 解密并校验绑定关系，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；API Key 不回显、不进入浏览器存储、日志或审计，真正的聊天链路尚未实现。多租户管理、IdP 定期对账、批量撤权和可配置角色集也尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
 
 ## 环境要求
 
@@ -29,6 +29,12 @@
 
 ```bash
 cp config.example.toml config.toml
+# 如需在管理后台保存 Provider API Key，生成一次全局主密钥并在 config.toml 中配置
+# [credentials]
+# master_key_file = "target/dev-secrets/tianqu-provider-master-key"
+mkdir -p target/dev-secrets
+openssl rand -base64 32 > target/dev-secrets/tianqu-provider-master-key
+chmod 600 target/dev-secrets/tianqu-provider-master-key
 cargo run
 ```
 
@@ -61,18 +67,18 @@ curl http://127.0.0.1:9090/readyz
 | `PUT /api/admin/v1/users/{id}/status` | 启禁用用户；禁用同事务撤销会话 |
 | `PUT /api/admin/v1/users/{id}/roles` | 分配/回收固定管理角色，保护最后平台管理员 |
 | `GET /api/admin/v1/audit-events` | 按用户、操作者、时间查询审计；要求 `platform_admin` 或 `auditor` |
-| `GET/POST /api/admin/v1/models` | 模型资产分页/搜索/状态筛选与创建直接发布；读操作允许管理角色，写操作仅 `platform_admin` |
-| `GET/PUT/POST /api/admin/v1/models/{id}/...` | 模型详情、编辑直接发布、差异、遗留草稿发布和禁用；不再提供人工审核端点 |
-| `GET/POST /api/admin/v1/providers` 及 `/{id}/...` | Provider 的同类直接发布操作；`POST /{id}/model-discovery` 绑定已发布连接并执行受控模型发现 |
-| `GET/POST /api/admin/v1/routes` 及 `/{id}/...` | 路由策略的同类直接发布操作；保存时校验同域引用、状态和权重 |
-| `GET /api/admin/v1/asset-snapshot` | 当前进程快照版本、最近成功全量对账时间、陈旧阈值与健康状态 |
+| `GET/POST /api/admin/v1/models` | 模型资产分页/搜索/状态筛选与创建；读操作允许管理角色，写操作仅 `platform_admin` |
+| `GET/PUT /api/admin/v1/models/{id}` 与 `POST /{id}/disable` | 模型详情、直接编辑保存和禁用；不再提供版本、差异、发布或审核端点 |
+| `GET/POST /api/admin/v1/providers` 及 `/{id}/...` | Provider 的同类操作；`POST /{id}/model-discovery` 按当前 Provider 连接执行受控模型发现 |
+| `GET/POST /api/admin/v1/routes` 及 `/{id}/...` | 路由策略的同类操作；保存时校验同域引用、启用状态和权重 |
+| `GET /api/admin/v1/asset-snapshot` | 当前进程快照修订号、最近成功全量对账时间、陈旧阈值与健康状态 |
 | `GET /docs` | `docs.enabled=true` 且有管理会话时重定向到 `/docs/` |
 | `GET /docs/` | `docs.enabled=true` 且有管理会话时提供 Swagger UI |
 | `GET /api-docs/openapi.json` | `docs.enabled=true` 且有管理会话时返回服务自身的 OpenAPI 3.1 文档 |
 
 示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证与管理 API，不包含探针和服务信息路径。
 
-资产状态机、版本幂等、目标安全、审计差异、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
+资产定义、直接保存语义、目标安全、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
 
 未注册路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/healthz`、`/readyz` 保持匿名。
 
@@ -116,7 +122,7 @@ pnpm --dir web dev
 pnpm --dir web build
 ```
 
-产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 提供模型、Provider、路由的创建/编辑直接发布、版本差异、历史草稿直接发布、禁用和当前实例快照状态。发布/禁用有差异与影响确认，失败保留输入。Provider 页面维护 `credential_ref`、显示名称和上游模型目录，可手动添加或通过已发布连接发现模型，并配置上下文窗口、最大输出、输入类型和推理档位；路由候选必须绑定 Provider 当前发布目录中的上游模型。页面不包含明文凭据编辑、Casbin 策略编辑或任意模型试调。
+产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 提供模型、Provider、路由的列表、详情、创建/编辑直接保存、禁用和当前实例快照状态。禁用有影响确认，失败保留输入。Provider 页面维护显示名称、上游模型目录和只写 API Key（可轮换，详情仅显示是否已配置与更新时间），可手动添加或通过已启用连接发现模型，并配置上下文窗口、最大输出、输入类型和推理档位；路由候选必须绑定 Provider 当前目录中的上游模型。页面不包含 Casbin 策略编辑或任意模型试调。
 
 ## 配置
 
@@ -132,7 +138,7 @@ pnpm --dir web build
 | `database.max_connections` | `10` | 单实例共享连接池上限，缺省为 10 |
 | `assets.refresh_interval_seconds` | `30` | 完整资产快照周期校准间隔，缺省 30 秒且不能超过陈旧阈值 |
 | `assets.max_staleness_seconds` | `120` | 最近成功全量对账后允许使用上一良好快照的最长时间，缺省 120 秒、最长 24 小时 |
-| `provider_credentials.<引用>` | `api_key_file` + `provider` + `allowed_origin` | 可选模型发现凭证；密钥只接受服务端文件并每次重读，引用绑定不可变 Provider 名称和唯一允许的 Origin |
+| `credentials.master_key_file` | `/run/secrets/tianqu-provider-master-key` | 可选全局主密钥（32 字节 Base64 文本），用于加解密数据库中的 Provider API Key；修改 Provider Key 无需重启，未配置时禁止保存或使用 API Key |
 | `auth.issuer` | `"http://127.0.0.1:5556/dex"` | 审核后的固定 Dex issuer，与 Discovery 返回值必须完全一致 |
 | `auth.client_id` | `"tianqu-local"` | Dex 机密客户端 ID |
 | `auth.client_secret` / `auth.client_secret_file` | 本地内联 secret / 生产 secret 文件 | Dex client secret；两者恰选其一，非回环部署必须用文件，Debug 输出会脱敏 |
@@ -145,13 +151,15 @@ pnpm --dir web build
 
 `server`、`logging`、`database` 与 `auth` 是实际启动所需配置，`docs` 可省略。缺少身份配置时 `app::run` 会在监听前失败，不存在匿名管理面回退。TOML 语法错误、未知字段、非法监听地址、空日志过滤器、非法日志过滤器、未知日志格式、非法身份 URL/超时或数据库配置都会导致启动失败。非回环部署的 issuer/public origin 必须 HTTPS，并通过权限受控的 secret 文件注入数据库 URL 与 Dex secret（建议仅服务账户可读）；文件只去除末尾换行。既有配置省略 `logging.format` 时仍按 `pretty` 加载。配置仅在启动时加载，修改文件后需要重启服务，当前不支持热更新。
 
+旧版的 `[provider_credentials."..."]` 文件映射配置已移除，继续保留会导致启动失败；请删除该段并改为 `[credentials].master_key` 或 `[credentials].master_key_file`。迁移会把资产版本表折叠为每个资产一份当前定义：只迁移当前生效的定义，没有当前版本的遗留草稿资产会被删除，历史版本、差异和 release 历史不再保留；Provider 的旧 `credential_ref` 同时移除，已存在的 Provider 需在管理后台重新填写一次 API Key 后才会显示为已配置。
+
 服务启动会执行全部迁移并加载第一个完整资产快照，失败时阻止监听。运行期 PostgreSQL 故障不会立即清除上一良好快照，但管理认证和写入会按现有存储边界失败；快照超过 `assets.max_staleness_seconds` 后，数据面解析和 `readyz` 失败关闭。无快照时不会退回逐请求加载全部资产。
 
 会话 Cookie 使用 `HttpOnly`、`SameSite=Lax`，HTTPS/生产配置必须启用 `Secure`。登录另有 10 分钟有效的预登录 Cookie，回调必须同时匹配其哈希与 `state`，避免 Login CSRF/会话交换；浏览器只持有高熵随机 ID，PostgreSQL 仅保存 SHA-256 哈希。每次管理请求同时检查会话和用户状态，禁用或角色变化立即撤销全部旧会话。Cookie 认证的写操作要求精确同源 `Origin`，存在 `Sec-Fetch-Site` 时也只接受 `same-origin`，认证与管理响应均为 `Cache-Control: no-store`。应用按客户端地址限制登录/回调频率并限制跟踪表大小，生产还应在边缘代理配置按 IP 的全局限流；多实例不能只依赖进程内限流。
 
 当前明确采用仅本地登出：撤销网关会话并清 Cookie，不把原始 ID Token 以 `id_token_hint` 放入登出 URL；Dex/上游企业 IdP 会话由其自身管理，不能用 IdP 登出替代本地撤销。存储故障导致撤销失败时返回 503 并保留 Cookie，允许安全重试。
 
-审计记录包含主体、操作者、结果、`request_id`、结构化变更前后值和首管理员/失败变更事件；`details` 是 JSON 值地图，旧字符串值仍兼容。资产创建、直接发布和禁用还记录资产 ID、资产版本、release 与结构化差异；模型发现记录连接版本、协议、结果、数量、截断与耗时，Provider 只记录 `credential_ref`，不记录凭证明文。当前不采集 IP 或 User-Agent，来源信息需另行确定脱敏策略；审计分区、归档和保留任务也需在生产启用前配置，过期登录事务仅由后续登录操作触发清理。
+审计记录包含主体、操作者、结果、`request_id`、结构化变更前后值和首管理员/失败变更事件；`details` 是 JSON 值地图，旧字符串值仍兼容。资产创建、编辑和禁用还记录资产 ID、类型、名称和是否变更；模型发现记录 Provider、协议、结果、数量、截断与耗时，Provider 凭证更新只记录 Provider、Origin 与操作者，不记录 API Key 明文或密文。当前不采集 IP 或 User-Agent，来源信息需另行确定脱敏策略；审计分区、归档和保留任务也需在生产启用前配置，过期登录事务仅由后续登录操作触发清理。
 
 Swagger UI 和 OpenAPI JSON 复用管理会话与角色边界，不再匿名开放。生产仍可保持 `docs.enabled=false` 以缩小暴露面。
 
@@ -207,7 +215,7 @@ pnpm --dir web test
 pnpm --dir web build
 ```
 
-真实 PostgreSQL 迁移、事务、不可变触发器和并发发布测试使用独立环境变量并显式运行，默认 `make verify` 中显示为 ignored，不会在缺少数据库时假报通过：
+真实 PostgreSQL 迁移、事务和并发更新测试使用独立环境变量并显式运行，默认 `make verify` 中显示为 ignored，不会在缺少数据库时假报通过：
 
 ```bash
 TIANQU_TEST_DATABASE_URL=postgres://<test-user>:<test-password>@127.0.0.1:55432/<test-db> make test-postgres
@@ -230,7 +238,7 @@ crates/
 │   │   ├── telemetry.rs            # tracing 初始化；OTel 后续独立接入
 │   │   ├── lib.rs                  # 公开 facade；内部分层模块不直接暴露
 │   │   ├── domain/identity.rs      # 主体、用户状态、管理角色与最后管理员 invariant
-│   │   ├── domain/asset.rs         # 资产定义、审核状态机、差异和引用 invariant
+│   │   ├── domain/asset.rs         # 资产定义、更新/禁用和引用 invariant
 │   │   ├── domain/snapshot.rs      # 完整快照构建与权重路由选择
 │   │   ├── application/
 │   │   │   ├── asset/              # 资产工作流、存储/通知 Port、快照刷新
@@ -245,9 +253,9 @@ crates/
 │   │       │   └── control/        # 用户/审计及 assets/ 资产 DTO、Handler 和子路由
 │   │       └── outbound/
 │   │           ├── oidc.rs         # Dex Discovery、PKCE 与 ID Token 验证
-│   │           ├── provider_target.rs # 发布/校准时的 DNS/IP 目标校验
+│   │           ├── provider_target.rs # 保存/校准时的 DNS/IP 目标校验
 │   │           └── postgres/       # SQL、Row 映射、事务与迁移执行
-│   ├── migrations/                 # 身份、审计、资产版本和全局 release 表
+│   ├── migrations/                 # 身份、审计、资产当前定义和快照修订表
 │   ├── examples/
 │   │   └── export-openapi.rs       # 离线导出 OpenAPI JSON
 │   └── tests/                      # 网关路由、文档与生成契约集成测试

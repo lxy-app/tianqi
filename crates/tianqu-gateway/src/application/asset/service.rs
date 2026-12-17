@@ -4,14 +4,15 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AssetApplicationError, AssetChangeNotifier, AssetDiffQuery, AssetDiffView, AssetListQuery,
-    AssetMutation, AssetPage, AssetStore, AuditContext, DraftUpdateOptions, ProviderTargetError,
-    ProviderTargetValidator, validate_page,
+    AssetApplicationError, AssetChangeNotifier, AssetListQuery, AssetMutation, AssetPage,
+    AssetStore, AuditContext, CredentialCipherError, EncryptedProviderCredential,
+    ProviderCredentialCipher, ProviderCredentialStatus, ProviderTargetError,
+    ProviderTargetValidator, provider_origin, validate_page, validate_provider_api_key,
 };
 use crate::domain::{
     asset::{
-        Asset, AssetDefinition, AssetError, AssetKind, ProviderDefinition, ReviewState,
-        validate_asset_name, validate_route_publication,
+        Asset, AssetDefinition, AssetError, AssetKind, ProviderDefinition, validate_asset_name,
+        validate_route_definition,
     },
     identity::{ManagementRole, Principal},
 };
@@ -21,10 +22,10 @@ pub(crate) struct AssetService {
     store: Arc<dyn AssetStore>,
     notifier: Arc<dyn AssetChangeNotifier>,
     target_validator: Arc<dyn ProviderTargetValidator>,
+    credential_cipher: Arc<dyn ProviderCredentialCipher>,
 }
 
 struct ProviderTargetPreflight {
-    version: u64,
     definition: ProviderDefinition,
 }
 
@@ -33,11 +34,13 @@ impl AssetService {
         store: Arc<dyn AssetStore>,
         notifier: Arc<dyn AssetChangeNotifier>,
         target_validator: Arc<dyn ProviderTargetValidator>,
+        credential_cipher: Arc<dyn ProviderCredentialCipher>,
     ) -> Self {
         Self {
             store,
             notifier,
             target_validator,
+            credential_cipher,
         }
     }
 
@@ -71,6 +74,7 @@ impl AssetService {
         kind: AssetKind,
         name: String,
         mut definition: AssetDefinition,
+        provider_api_key: Option<String>,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
@@ -84,35 +88,39 @@ impl AssetService {
         }
         normalize_provider_model_identities(&mut definition, None)?;
         definition.validate()?;
+        let sealed_credential =
+            self.seal_provider_credential(&name, &definition, provider_api_key)?;
         let provider_targets = self
             .preflight_provider_targets_for_definition(&definition)
             .await?;
         let mut transaction = self.store.begin_asset_create(kind).await?;
-        transaction.lock_release().await?;
+        transaction.lock_change().await?;
         let context = audit_context(principal, request_id);
-        let mut asset = transaction
-            .create_draft(context.clone(), name, definition)
+        let asset = transaction
+            .create_asset(context.clone(), name, definition)
             .await?;
-        self.validate_publication(&mut *transaction, &asset, &provider_targets)
+        if let Some(credential) = sealed_credential {
+            transaction
+                .set_provider_credential(context, asset.id, credential)
+                .await?;
+        }
+        self.validate_references(&mut *transaction, &asset, &provider_targets)
             .await?;
-        let plan = asset.prepare_publish(1, principal.user_id, OffsetDateTime::now_utc())?;
-        let (asset, release_version) = transaction.apply_publish(context, plan).await?;
         transaction.commit().await?;
-        self.notify(release_version);
+        self.notify();
         Ok(AssetMutation {
             asset,
-            release_version: Some(release_version),
             changed: true,
         })
     }
 
-    pub(crate) async fn update_draft(
+    pub(crate) async fn update_asset(
         &self,
         principal: &Principal,
         kind: AssetKind,
         id: Uuid,
-        definition: AssetDefinition,
-        options: DraftUpdateOptions,
+        mut definition: AssetDefinition,
+        provider_api_key: Option<String>,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
@@ -128,140 +136,69 @@ impl AssetService {
             .asset_detail(kind, id)
             .await?
             .ok_or(AssetApplicationError::NotFound)?;
-        let expected_source_version = options
-            .expected_open_version
-            .ok_or(AssetApplicationError::InvalidQuery)?;
-        let expected_open_version = resolve_expected_open_version(
-            &preflight_asset,
-            expected_source_version,
-            options.expected_source_state,
-        )?;
-        let mut preflight_definition = merge_provider_catalog(
-            &preflight_asset,
-            kind,
-            definition,
-            options.preserve_provider_catalog,
-        );
-        normalize_provider_model_identities(&mut preflight_definition, Some(&preflight_asset))?;
+        normalize_provider_model_identities(&mut definition, Some(&preflight_asset))?;
+        definition.validate()?;
         let mut preflight_candidate = preflight_asset.clone();
-        let preflight_plan = preflight_candidate.prepare_draft(
-            expected_open_version,
-            preflight_definition,
-            OffsetDateTime::now_utc(),
-        )?;
+        let preflight_plan =
+            preflight_candidate.update(definition.clone(), OffsetDateTime::now_utc())?;
         let provider_targets = self
             .preflight_provider_targets_for_definition(&preflight_plan.definition)
             .await?;
+        let preflight_credential = self.seal_provider_credential(
+            &preflight_asset.name,
+            &preflight_plan.definition,
+            provider_api_key,
+        )?;
 
         let mut transaction = self.store.begin_asset_write(kind, id).await?;
-        transaction.lock_release().await?;
+        transaction.lock_change().await?;
         let mut asset = transaction
             .asset()
             .await?
             .ok_or(AssetApplicationError::NotFound)?;
-        let expected_open_version = resolve_expected_open_version(
-            &asset,
-            expected_source_version,
-            options.expected_source_state,
-        )?;
-        let mut definition = merge_provider_catalog(
-            &asset,
-            kind,
-            preflight_plan.definition.clone(),
-            options.preserve_provider_catalog,
-        );
         normalize_provider_model_identities(&mut definition, Some(&asset))?;
-        let plan =
-            asset.prepare_draft(expected_open_version, definition, OffsetDateTime::now_utc())?;
-        if plan.version != preflight_plan.version || plan.definition != preflight_plan.definition {
-            return Err(AssetApplicationError::VersionConflict);
+        let plan = asset.update(definition, OffsetDateTime::now_utc())?;
+        if plan.definition != preflight_plan.definition {
+            return Err(AssetApplicationError::Conflict);
         }
         let context = audit_context(principal, request_id);
-        if plan.changed {
-            asset = transaction.apply_draft(context.clone(), plan).await?;
+        if let AssetDefinition::Provider(provider) = &plan.definition
+            && preflight_credential.is_none()
+            && let Some(existing) = transaction.provider_credential(id).await?
+            && existing.credential.origin() != provider_origin(&provider.base_url)
+        {
+            return Err(AssetApplicationError::CredentialRequiredForOriginChange);
         }
-        self.validate_publication(&mut *transaction, &asset, &provider_targets)
+        let definition_changed = plan.changed;
+        let credential_changed = preflight_credential.is_some();
+        if definition_changed {
+            asset = transaction.apply_update(context.clone(), plan).await?;
+        }
+        if let Some(credential) = preflight_credential {
+            transaction
+                .set_provider_credential(context, id, credential)
+                .await?;
+        }
+        self.validate_references(&mut *transaction, &asset, &provider_targets)
             .await?;
-        let version = asset
-            .open_version()
-            .map(|version| version.version)
-            .ok_or(AssetApplicationError::VersionConflict)?;
-        let plan = asset.prepare_publish(version, principal.user_id, OffsetDateTime::now_utc())?;
-        let (asset, release_version) = transaction.apply_publish(context, plan).await?;
         transaction.commit().await?;
-        self.notify(release_version);
+        if definition_changed || credential_changed {
+            self.notify();
+        }
         Ok(AssetMutation {
             asset,
-            release_version: Some(release_version),
-            changed: true,
+            changed: definition_changed || credential_changed,
         })
     }
 
-    pub(crate) async fn publish(
+    pub(crate) async fn provider_credential_status(
         &self,
         principal: &Principal,
-        kind: AssetKind,
-        id: Uuid,
-        version: u64,
-        request_id: String,
-    ) -> Result<AssetMutation, AssetApplicationError> {
-        require_administrator(principal)?;
-        // DNS never runs while the global release row or an asset row is locked.
-        // The locked transaction below proves that the checked versions did not change.
-        let preflight_asset = self
-            .store
-            .asset_detail(kind, id)
-            .await?
-            .ok_or(AssetApplicationError::NotFound)?;
-        let preflight_version = preflight_asset
-            .version(version)
-            .map(|version| (version.state, version.definition.clone()));
-        let provider_targets = match preflight_version.as_ref() {
-            Some((ReviewState::Draft, definition)) => {
-                self.preflight_provider_targets_for_definition(definition)
-                    .await?
-            }
-            _ => BTreeMap::new(),
-        };
-
-        let mut transaction = self.store.begin_asset_write(kind, id).await?;
-        transaction.lock_release().await?;
-        let mut asset = transaction
-            .asset()
-            .await?
-            .ok_or(AssetApplicationError::NotFound)?;
-        let is_current = asset.current_version_number() == Some(version);
-        if !is_current {
-            let Some((state, definition)) = preflight_version else {
-                return Err(AssetApplicationError::VersionConflict);
-            };
-            let current = asset
-                .version(version)
-                .ok_or(AssetApplicationError::VersionConflict)?;
-            if current.state != state || current.definition != definition {
-                return Err(AssetApplicationError::VersionConflict);
-            }
-        }
-
-        if !is_current {
-            self.validate_publication(&mut *transaction, &asset, &provider_targets)
-                .await?;
-        }
-
-        let plan = asset.prepare_publish(version, principal.user_id, OffsetDateTime::now_utc())?;
-        if !plan.changed {
-            return Ok(unchanged(asset));
-        }
-        let (asset, release_version) = transaction
-            .apply_publish(audit_context(principal, request_id), plan)
-            .await?;
-        transaction.commit().await?;
-        self.notify(release_version);
-        Ok(AssetMutation {
-            asset,
-            release_version: Some(release_version),
-            changed: true,
-        })
+        provider_id: Uuid,
+    ) -> Result<ProviderCredentialStatus, AssetApplicationError> {
+        require_reader(principal)?;
+        let stored = self.store.provider_credential(provider_id).await?;
+        Ok(ProviderCredentialStatus::from_stored(stored.as_ref()))
     }
 
     pub(crate) async fn disable(
@@ -269,53 +206,28 @@ impl AssetService {
         principal: &Principal,
         kind: AssetKind,
         id: Uuid,
-        version: u64,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
         let mut transaction = self.store.begin_asset_write(kind, id).await?;
-        transaction.lock_release().await?;
+        transaction.lock_change().await?;
         let mut asset = transaction
             .asset()
             .await?
             .ok_or(AssetApplicationError::NotFound)?;
-        let plan = asset.prepare_disable(version, OffsetDateTime::now_utc())?;
+        let plan = asset.disable(OffsetDateTime::now_utc());
         if !plan.changed {
             return Ok(unchanged(asset));
         }
-        let (asset, release_version) = transaction
+        let asset = transaction
             .apply_disable(audit_context(principal, request_id), plan)
             .await?;
         transaction.commit().await?;
-        self.notify(release_version);
+        self.notify();
         Ok(AssetMutation {
             asset,
-            release_version: Some(release_version),
             changed: true,
         })
-    }
-
-    pub(crate) async fn diff(
-        &self,
-        principal: &Principal,
-        kind: AssetKind,
-        id: Uuid,
-        query: AssetDiffQuery,
-    ) -> Result<AssetDiffView, AssetApplicationError> {
-        require_reader(principal)?;
-        let asset = self
-            .store
-            .asset_detail(kind, id)
-            .await?
-            .ok_or(AssetApplicationError::NotFound)?;
-        let to_version = query
-            .to_version
-            .or_else(|| asset.open_version().map(|version| version.version))
-            .or(asset.current_version_number())
-            .ok_or(AssetApplicationError::VersionConflict)?;
-        let from_version = query.from_version.or(asset.current_version_number());
-        let diff = asset.diff(from_version, to_version)?;
-        Ok(AssetDiffView { asset_id: id, diff })
     }
 
     async fn preflight_provider_targets_for_definition(
@@ -332,17 +244,12 @@ impl AssetService {
                         .asset_detail(AssetKind::Provider, candidate.provider_id)
                         .await?;
                     if let Some(AssetDefinition::Provider(definition)) =
-                        provider.as_ref().and_then(Asset::current_definition)
+                        provider.as_ref().map(|asset| &asset.definition)
                     {
                         self.validate_provider(definition).await?;
-                        let version = provider
-                            .as_ref()
-                            .and_then(Asset::current_version_number)
-                            .ok_or(AssetApplicationError::StoreUnavailable)?;
                         targets.insert(
                             candidate.provider_id,
                             ProviderTargetPreflight {
-                                version,
                                 definition: definition.clone(),
                             },
                         );
@@ -354,16 +261,13 @@ impl AssetService {
         Ok(targets)
     }
 
-    async fn validate_publication(
+    async fn validate_references(
         &self,
         transaction: &mut dyn super::AssetWriteTransaction,
         asset: &Asset,
         provider_targets: &BTreeMap<Uuid, ProviderTargetPreflight>,
     ) -> Result<(), AssetApplicationError> {
-        let Some(open) = asset.open_version() else {
-            return Ok(());
-        };
-        match &open.definition {
+        match &asset.definition {
             AssetDefinition::Provider(provider) => {
                 let in_use = transaction.provider_models_in_use(asset.id).await?;
                 if let Some(provider_model_id) = in_use
@@ -379,24 +283,22 @@ impl AssetService {
             }
             AssetDefinition::Route(route) => {
                 let model = transaction
-                    .publication_asset(AssetKind::Model, route.model_id)
+                    .asset_by_id(AssetKind::Model, route.model_id)
                     .await?;
                 let mut providers = Vec::with_capacity(route.candidates.len());
                 for candidate in &route.candidates {
                     let provider = transaction
-                        .publication_asset(AssetKind::Provider, candidate.provider_id)
+                        .asset_by_id(AssetKind::Provider, candidate.provider_id)
                         .await?;
-                    let current_definition = provider.as_ref().and_then(Asset::current_definition);
+                    let current_definition = provider.as_ref().map(|asset| &asset.definition);
                     match (
                         provider_targets.get(&candidate.provider_id),
                         current_definition,
                     ) {
                         (Some(expected), Some(AssetDefinition::Provider(actual)))
-                            if provider.as_ref().and_then(Asset::current_version_number)
-                                == Some(expected.version)
-                                && actual == &expected.definition => {}
+                            if &expected.definition == actual => {}
                         (None, None) => {}
-                        _ => return Err(AssetApplicationError::VersionConflict),
+                        _ => return Err(AssetApplicationError::Conflict),
                     }
                     providers.push(provider);
                 }
@@ -404,7 +306,7 @@ impl AssetService {
                 let another_route = transaction
                     .another_enabled_route_exists(route.model_id, asset.id)
                     .await?;
-                validate_route_publication(
+                validate_route_definition(
                     &asset.tenant,
                     asset,
                     model.as_ref(),
@@ -432,12 +334,43 @@ impl AssetService {
             })
     }
 
-    fn notify(&self, release_version: u64) {
-        if self.notifier.notify(release_version).is_err() {
-            tracing::warn!(
-                release_version,
-                "asset release committed but local refresh notification failed"
-            );
+    fn seal_provider_credential(
+        &self,
+        provider_name: &str,
+        definition: &AssetDefinition,
+        api_key: Option<String>,
+    ) -> Result<Option<EncryptedProviderCredential>, AssetApplicationError> {
+        let Some(api_key) = api_key else {
+            return Ok(None);
+        };
+        let AssetDefinition::Provider(provider) = definition else {
+            return Err(AssetApplicationError::InvalidDefinition(
+                AssetError::DefinitionKindMismatch {
+                    expected: AssetKind::Provider,
+                    actual: definition.kind(),
+                },
+            ));
+        };
+        validate_provider_api_key(&api_key).map_err(AssetApplicationError::InvalidDefinition)?;
+        let origin = provider_origin(&provider.base_url);
+        self.credential_cipher
+            .seal(provider_name, &origin, &api_key)
+            .map(Some)
+            .map_err(map_credential_cipher_error)
+    }
+
+    fn notify(&self) {
+        if self.notifier.notify().is_err() {
+            tracing::warn!("asset change committed but local refresh notification failed");
+        }
+    }
+}
+
+fn map_credential_cipher_error(error: CredentialCipherError) -> AssetApplicationError {
+    match error {
+        CredentialCipherError::Unavailable => AssetApplicationError::CredentialKeyUnavailable,
+        CredentialCipherError::SealFailed | CredentialCipherError::OpenFailed => {
+            AssetApplicationError::StoreUnavailable
         }
     }
 }
@@ -452,20 +385,18 @@ fn normalize_provider_model_identities(
     let mut upstream_ids = BTreeMap::<String, Uuid>::new();
     let mut id_upstreams = BTreeMap::<Uuid, String>::new();
     if let Some(asset) = asset {
-        for version in asset.versions.values() {
-            let AssetDefinition::Provider(historical) = &version.definition else {
+        let AssetDefinition::Provider(existing) = &asset.definition else {
+            return Err(AssetApplicationError::StoreUnavailable);
+        };
+        for model in &existing.models {
+            if upstream_ids
+                .insert(model.upstream_model.clone(), model.provider_model_id)
+                .is_some_and(|existing| existing != model.provider_model_id)
+                || id_upstreams
+                    .insert(model.provider_model_id, model.upstream_model.clone())
+                    .is_some_and(|existing| existing != model.upstream_model)
+            {
                 return Err(AssetApplicationError::StoreUnavailable);
-            };
-            for model in &historical.models {
-                if upstream_ids
-                    .insert(model.upstream_model.clone(), model.provider_model_id)
-                    .is_some_and(|existing| existing != model.provider_model_id)
-                    || id_upstreams
-                        .insert(model.provider_model_id, model.upstream_model.clone())
-                        .is_some_and(|existing| existing != model.upstream_model)
-                {
-                    return Err(AssetApplicationError::StoreUnavailable);
-                }
             }
         }
     }
@@ -493,56 +424,9 @@ fn normalize_provider_model_identities(
     Ok(())
 }
 
-fn resolve_expected_open_version(
-    asset: &Asset,
-    expected_source_version: u64,
-    expected_source_state: ReviewState,
-) -> Result<Option<u64>, AssetApplicationError> {
-    match (expected_source_state, asset.open_version()) {
-        (ReviewState::Draft, Some(open))
-            if open.version == expected_source_version && open.state == ReviewState::Draft =>
-        {
-            Ok(Some(open.version))
-        }
-        (ReviewState::Published, None)
-            if asset.current_version_number() == Some(expected_source_version)
-                && asset
-                    .current_version()
-                    .is_some_and(|current| current.state == ReviewState::Published) =>
-        {
-            Ok(None)
-        }
-        _ => Err(AssetApplicationError::VersionConflict),
-    }
-}
-
-fn merge_provider_catalog(
-    asset: &Asset,
-    kind: AssetKind,
-    mut definition: AssetDefinition,
-    preserve_provider_catalog: bool,
-) -> AssetDefinition {
-    if preserve_provider_catalog && kind == AssetKind::Provider {
-        let existing = asset
-            .open_version()
-            .or_else(|| asset.current_version())
-            .map(|version| version.definition.clone());
-        if let (AssetDefinition::Provider(provider), Some(AssetDefinition::Provider(existing))) =
-            (&mut definition, existing)
-        {
-            provider.models = existing.models;
-            if provider.display_name.is_none() {
-                provider.display_name = existing.display_name;
-            }
-        }
-    }
-    definition
-}
-
 fn unchanged(asset: Asset) -> AssetMutation {
     AssetMutation {
         asset,
-        release_version: None,
         changed: false,
     }
 }
@@ -580,11 +464,12 @@ mod tests {
     use crate::{
         application::asset::{
             AssetListQuery, AssetPage, AssetWriteTransaction, AuditContext, NotificationError,
+            StoredProviderCredential,
         },
         domain::asset::{
-            AssetDefinition, AssetKind, DisablePlan, DraftPlan, InputModality, ModelCapability,
+            AssetDefinition, AssetKind, DisablePlan, InputModality, ModelCapability,
             ModelDefinition, ProviderBaseUrl, ProviderModelDefinition, ProviderProtocol,
-            PublishPlan, ReviewState,
+            UpdatePlan,
         },
     };
 
@@ -594,7 +479,6 @@ mod tests {
         asset: Asset,
         events: Events,
         fail_commit: bool,
-        hide_version_in_preflight: bool,
     }
 
     #[async_trait]
@@ -614,12 +498,7 @@ mod tests {
         ) -> Result<Option<Asset>, AssetApplicationError> {
             self.events.lock().expect("events").push("preflight");
             if kind == self.asset.kind && id == self.asset.id {
-                let mut asset = self.asset.clone();
-                if self.hide_version_in_preflight {
-                    asset.versions.clear();
-                    asset.current_version = None;
-                }
-                Ok(Some(asset))
+                Ok(Some(self.asset.clone()))
             } else {
                 Ok(None)
             }
@@ -644,6 +523,13 @@ mod tests {
                 fail_commit: self.fail_commit,
             }))
         }
+
+        async fn provider_credential(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+            Ok(None)
+        }
     }
 
     struct FakeTransaction {
@@ -660,7 +546,7 @@ mod tests {
 
     #[async_trait]
     impl AssetWriteTransaction for FakeTransaction {
-        async fn lock_release(&mut self) -> Result<(), AssetApplicationError> {
+        async fn lock_change(&mut self) -> Result<(), AssetApplicationError> {
             self.log("lock");
             Ok(())
         }
@@ -670,7 +556,7 @@ mod tests {
             Ok(Some(self.asset.clone()))
         }
 
-        async fn create_draft(
+        async fn create_asset(
             &mut self,
             _: AuditContext,
             _: String,
@@ -679,15 +565,18 @@ mod tests {
             Err(AssetApplicationError::StoreUnavailable)
         }
 
-        async fn apply_draft(
+        async fn apply_update(
             &mut self,
             _: AuditContext,
-            _: DraftPlan,
+            plan: UpdatePlan,
         ) -> Result<Asset, AssetApplicationError> {
-            Err(AssetApplicationError::StoreUnavailable)
+            self.log("apply");
+            self.asset
+                .update(plan.definition, OffsetDateTime::now_utc())?;
+            Ok(self.asset.clone())
         }
 
-        async fn publication_asset(
+        async fn asset_by_id(
             &mut self,
             _: AssetKind,
             _: Uuid,
@@ -710,21 +599,31 @@ mod tests {
             Ok(Vec::new())
         }
 
-        async fn apply_publish(
+        async fn provider_credential(
+            &mut self,
+            _: Uuid,
+        ) -> Result<Option<StoredProviderCredential>, AssetApplicationError> {
+            Ok(None)
+        }
+
+        async fn set_provider_credential(
             &mut self,
             _: AuditContext,
-            _: PublishPlan,
-        ) -> Result<(Asset, u64), AssetApplicationError> {
-            self.log("apply");
-            Ok((self.asset.clone(), 1))
+            _: Uuid,
+            _: EncryptedProviderCredential,
+        ) -> Result<(), AssetApplicationError> {
+            Ok(())
         }
 
         async fn apply_disable(
             &mut self,
             _: AuditContext,
-            _: DisablePlan,
-        ) -> Result<(Asset, u64), AssetApplicationError> {
-            Err(AssetApplicationError::StoreUnavailable)
+            plan: DisablePlan,
+        ) -> Result<Asset, AssetApplicationError> {
+            self.log("apply");
+            self.asset.disabled_at = Some(plan.disabled_at);
+            self.asset.updated_at = plan.disabled_at;
+            Ok(self.asset.clone())
         }
 
         async fn commit(self: Box<Self>) -> Result<(), AssetApplicationError> {
@@ -742,13 +641,39 @@ mod tests {
     }
 
     impl AssetChangeNotifier for FailingNotifier {
-        fn notify(&self, _: u64) -> Result<(), NotificationError> {
+        fn notify(&self) -> Result<(), NotificationError> {
             self.events.lock().expect("events").push("notify");
             Err(NotificationError)
         }
     }
 
     struct AllowTargets;
+
+    struct TestCipher;
+
+    impl ProviderCredentialCipher for TestCipher {
+        fn seal(
+            &self,
+            _: &str,
+            origin: &str,
+            api_key: &str,
+        ) -> Result<EncryptedProviderCredential, CredentialCipherError> {
+            Ok(EncryptedProviderCredential::new(
+                api_key.as_bytes().to_vec(),
+                vec![0; 12],
+                origin.to_owned(),
+            ))
+        }
+
+        fn open(
+            &self,
+            _: &str,
+            _: &str,
+            credential: &EncryptedProviderCredential,
+        ) -> Result<String, CredentialCipherError> {
+            Ok(String::from_utf8_lossy(credential.ciphertext()).into_owned())
+        }
+    }
 
     #[async_trait]
     impl ProviderTargetValidator for AllowTargets {
@@ -784,65 +709,70 @@ mod tests {
         }
     }
 
-    fn draft_asset() -> Asset {
-        draft_asset_with_definition(
+    fn model_asset(max_context_tokens: u32) -> Asset {
+        asset_with_definition(
             AssetKind::Model,
             "chat-default",
             AssetDefinition::Model(ModelDefinition {
                 capabilities: BTreeSet::from([ModelCapability::TextChat]),
-                max_context_tokens: 32_000,
+                max_context_tokens,
                 max_request_bytes: 1024,
             }),
         )
     }
 
-    fn draft_provider_asset() -> Asset {
-        draft_asset_with_definition(
+    fn provider_asset(display_name: Option<&str>) -> Asset {
+        asset_with_definition(
             AssetKind::Provider,
             "primary",
             AssetDefinition::Provider(ProviderDefinition {
                 protocol: ProviderProtocol::AnthropicMessages,
                 base_url: ProviderBaseUrl::parse("https://provider.example.com")
                     .expect("valid URL"),
-                credential_ref: "providers/primary".to_owned(),
-                display_name: None,
+                display_name: display_name.map(str::to_owned),
                 models: Vec::new(),
             }),
         )
     }
 
-    fn draft_asset_with_definition(
-        kind: AssetKind,
-        name: &str,
-        definition: AssetDefinition,
-    ) -> Asset {
-        let now = OffsetDateTime::now_utc();
-        let (asset, _) = Asset::create(
+    fn asset_with_definition(kind: AssetKind, name: &str, definition: AssetDefinition) -> Asset {
+        Asset::create(
             Uuid::new_v4(),
             "default".to_owned(),
             kind,
             name.to_owned(),
             definition,
-            now,
+            OffsetDateTime::now_utc(),
         )
-        .expect("asset");
-        assert_eq!(
-            asset.open_version().map(|version| version.state),
-            Some(ReviewState::Draft)
-        );
-        asset
+        .expect("asset")
+    }
+
+    fn model_definition(max_context_tokens: u32) -> AssetDefinition {
+        AssetDefinition::Model(ModelDefinition {
+            capabilities: BTreeSet::from([ModelCapability::TextChat]),
+            max_context_tokens,
+            max_request_bytes: 1024,
+        })
+    }
+
+    fn provider_definition(display_name: Option<&str>) -> AssetDefinition {
+        AssetDefinition::Provider(ProviderDefinition {
+            protocol: ProviderProtocol::AnthropicMessages,
+            base_url: ProviderBaseUrl::parse("https://provider.example.com").expect("valid URL"),
+            display_name: display_name.map(str::to_owned),
+            models: Vec::new(),
+        })
     }
 
     #[tokio::test]
-    async fn publish_commits_before_a_best_effort_notification() {
+    async fn update_commits_before_a_best_effort_notification() {
         let events = Events::default();
-        let asset = draft_asset();
+        let asset = model_asset(32_000);
         let id = asset.id;
         let store = Arc::new(FakeStore {
             asset,
             events: events.clone(),
             fail_commit: false,
-            hide_version_in_preflight: false,
         });
         let service = AssetService::new(
             store,
@@ -850,19 +780,21 @@ mod tests {
                 events: events.clone(),
             }),
             Arc::new(AllowTargets),
+            Arc::new(TestCipher),
         );
         let result = service
-            .publish(
+            .update_asset(
                 &principal(ManagementRole::PlatformAdmin),
                 AssetKind::Model,
                 id,
-                1,
-                "req-publish".to_owned(),
+                model_definition(64_000),
+                None,
+                "req-update".to_owned(),
             )
             .await;
         assert!(
             result.is_ok(),
-            "a committed publication remains successful when notification fails"
+            "a committed update remains successful when notification fails"
         );
         assert_eq!(
             events.lock().expect("events").as_slice(),
@@ -871,15 +803,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_dns_validation_finishes_before_the_release_lock() {
+    async fn provider_dns_validation_finishes_before_the_change_lock() {
         let events = Events::default();
-        let asset = draft_provider_asset();
+        let asset = provider_asset(None);
         let id = asset.id;
         let store = Arc::new(FakeStore {
             asset,
             events: events.clone(),
             fail_commit: false,
-            hide_version_in_preflight: false,
         });
         let service = AssetService::new(
             store,
@@ -889,17 +820,19 @@ mod tests {
             Arc::new(RecordingValidator {
                 events: events.clone(),
             }),
+            Arc::new(TestCipher),
         );
         service
-            .publish(
+            .update_asset(
                 &principal(ManagementRole::PlatformAdmin),
                 AssetKind::Provider,
                 id,
-                1,
-                "req-publish".to_owned(),
+                provider_definition(Some("Updated")),
+                None,
+                "req-update".to_owned(),
             )
             .await
-            .expect("publish provider");
+            .expect("update provider");
         assert_eq!(
             events.lock().expect("events").as_slice(),
             &[
@@ -915,54 +848,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_preflight_version_cannot_bypass_dns_validation() {
+    async fn commit_failure_does_not_notify_and_forbidden_update_does_not_write() {
         let events = Events::default();
-        let asset = draft_provider_asset();
-        let id = asset.id;
-        let store = Arc::new(FakeStore {
-            asset,
-            events: events.clone(),
-            fail_commit: false,
-            hide_version_in_preflight: true,
-        });
-        let service = AssetService::new(
-            store,
-            Arc::new(FailingNotifier {
-                events: events.clone(),
-            }),
-            Arc::new(RecordingValidator {
-                events: events.clone(),
-            }),
-        );
-        assert_eq!(
-            service
-                .publish(
-                    &principal(ManagementRole::PlatformAdmin),
-                    AssetKind::Provider,
-                    id,
-                    1,
-                    "req-publish".to_owned(),
-                )
-                .await
-                .err(),
-            Some(AssetApplicationError::VersionConflict)
-        );
-        assert_eq!(
-            events.lock().expect("events").as_slice(),
-            &["preflight", "lock", "read"]
-        );
-    }
-
-    #[tokio::test]
-    async fn commit_failure_does_not_notify_and_forbidden_publish_does_not_write() {
-        let events = Events::default();
-        let asset = draft_asset();
+        let asset = model_asset(32_000);
         let id = asset.id;
         let store = Arc::new(FakeStore {
             asset,
             events: events.clone(),
             fail_commit: true,
-            hide_version_in_preflight: false,
         });
         let service = AssetService::new(
             store,
@@ -970,15 +863,17 @@ mod tests {
                 events: events.clone(),
             }),
             Arc::new(AllowTargets),
+            Arc::new(TestCipher),
         );
         assert_eq!(
             service
-                .publish(
+                .update_asset(
                     &principal(ManagementRole::PlatformAdmin),
                     AssetKind::Model,
                     id,
-                    1,
-                    "req-publish".to_owned(),
+                    model_definition(64_000),
+                    None,
+                    "req-update".to_owned(),
                 )
                 .await
                 .err(),
@@ -990,33 +885,17 @@ mod tests {
         );
 
         let result = service
-            .publish(
+            .update_asset(
                 &principal(ManagementRole::Viewer),
                 AssetKind::Model,
                 id,
-                1,
+                model_definition(64_000),
+                None,
                 "req-forbidden".to_owned(),
             )
             .await;
         assert_eq!(result.err(), Some(AssetApplicationError::Forbidden));
         assert_eq!(events.lock().expect("events").len(), 5);
-    }
-
-    #[test]
-    fn a_draft_source_cannot_be_reinterpreted_after_same_version_publication() {
-        let mut asset = draft_asset();
-        asset
-            .prepare_publish(1, Uuid::new_v4(), OffsetDateTime::now_utc())
-            .expect("publish legacy draft");
-
-        assert_eq!(
-            resolve_expected_open_version(&asset, 1, ReviewState::Draft),
-            Err(AssetApplicationError::VersionConflict)
-        );
-        assert_eq!(
-            resolve_expected_open_version(&asset, 1, ReviewState::Published),
-            Ok(None)
-        );
     }
 
     #[test]
@@ -1026,7 +905,6 @@ mod tests {
                 protocol: ProviderProtocol::AnthropicMessages,
                 base_url: ProviderBaseUrl::parse("https://provider.example.com")
                     .expect("valid URL"),
-                credential_ref: "providers/primary".to_owned(),
                 display_name: None,
                 models: vec![ProviderModelDefinition {
                     provider_model_id: id,
@@ -1042,21 +920,21 @@ mod tests {
         }
 
         let existing_id = Uuid::new_v4();
-        let historical = draft_asset_with_definition(
+        let current = asset_with_definition(
             AssetKind::Provider,
             "primary",
-            provider_with(existing_id, "historic-model"),
+            provider_with(existing_id, "existing-model"),
         );
-        let mut reused = provider_with(Uuid::nil(), "historic-model");
-        normalize_provider_model_identities(&mut reused, Some(&historical))
-            .expect("reuse historical identity");
+        let mut reused = provider_with(Uuid::nil(), "existing-model");
+        normalize_provider_model_identities(&mut reused, Some(&current))
+            .expect("reuse existing identity");
         let AssetDefinition::Provider(reused) = reused else {
             unreachable!();
         };
         assert_eq!(reused.models[0].provider_model_id, existing_id);
 
         let mut added = provider_with(Uuid::nil(), "new-model");
-        normalize_provider_model_identities(&mut added, Some(&historical))
+        normalize_provider_model_identities(&mut added, Some(&current))
             .expect("assign a new identity");
         let AssetDefinition::Provider(added) = added else {
             unreachable!();
@@ -1066,7 +944,7 @@ mod tests {
 
         let mut conflicting = provider_with(existing_id, "different-model");
         assert!(matches!(
-            normalize_provider_model_identities(&mut conflicting, Some(&historical)),
+            normalize_provider_model_identities(&mut conflicting, Some(&current)),
             Err(AssetApplicationError::InvalidDefinition(
                 AssetError::ProviderModelIdentityConflict { provider_model_id }
             )) if provider_model_id == existing_id

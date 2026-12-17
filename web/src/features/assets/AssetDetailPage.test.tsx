@@ -4,26 +4,18 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../shared/api/errors';
 import { SessionContext } from '../auth/session-context';
-import type { Session } from '../auth/types';
-import type { Role } from '../auth/types';
+import type { Role, Session } from '../auth/types';
 import { renderWithProviders } from '../../test/render';
-import { diffAsset, getAsset, mutateAssetVersion } from './api';
+import { disableAsset, getAsset } from './api';
 import { AssetDetailPage } from './AssetDetailPage';
-import type {
-  Asset,
-  AssetKind,
-  AssetVersion,
-  AssetVersionAction,
-  ReviewState,
-} from './types';
+import type { Asset, AssetKind } from './types';
 
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>();
   return {
     ...actual,
     getAsset: vi.fn(),
-    diffAsset: vi.fn(),
-    mutateAssetVersion: vi.fn(),
+    disableAsset: vi.fn(),
   };
 });
 
@@ -33,13 +25,11 @@ vi.mock('./AssetFormModal', () => ({
     open,
     mode,
     asset,
-    version,
   }: {
     kind: AssetKind;
     open: boolean;
     mode: 'edit';
     asset: Asset;
-    version: AssetVersion;
     onClose: () => void;
     onSuccess: () => void;
   }) =>
@@ -49,49 +39,63 @@ vi.mock('./AssetFormModal', () => ({
         data-kind={kind}
         data-mode={mode}
         data-asset-id={asset.id}
-        data-version={version.version}
-        data-version-state={version.state}
       />
     ) : null,
 }));
 
 const getAssetMock = vi.mocked(getAsset);
-const diffAssetMock = vi.mocked(diffAsset);
-const mutateAssetVersionMock = vi.mocked(mutateAssetVersion);
+const disableAssetMock = vi.mocked(disableAsset);
 
-function modelVersion(version: number, state: ReviewState): AssetVersion {
-  return {
-    version,
-    state,
-    definition: {
-      capabilities: ['text_chat'],
-      max_context_tokens: 8192,
-      max_request_bytes: 4096,
-    },
-    submitted_by: null,
-    submitted_at: null,
-    reviewed_by: null,
-    reviewed_at: null,
-    published_by: state === 'published' ? `publisher-${version}` : null,
-    published_at: state === 'published' ? '2026-12-12T03:00:00Z' : null,
-  };
-}
-
-function modelAsset(
-  versions: AssetVersion[],
-  currentVersion?: number,
-  disabledAt?: string,
-): Asset {
+function modelAsset(disabledAt?: string): Asset {
   return {
     id: 'asset-1',
     kind: 'model',
     name: 'support-chat',
     tenant: 'default',
-    current_version: currentVersion ?? null,
     disabled_at: disabledAt ?? null,
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T03:00:00Z',
-    versions,
+    definition: {
+      capabilities: ['text_chat'],
+      max_context_tokens: 8192,
+      max_request_bytes: 4096,
+    },
+  };
+}
+
+function providerAsset(): Asset {
+  return {
+    id: 'provider-1',
+    kind: 'provider',
+    name: 'provider-a',
+    tenant: 'default',
+    disabled_at: null,
+    created_at: '2026-12-12T00:00:00Z',
+    updated_at: '2026-12-12T03:00:00Z',
+    credential: {
+      configured: false,
+      origin: null,
+      updated_at: null,
+    },
+    definition: {
+      protocol: 'openai_compatible',
+      base_url: 'https://provider.example.com',
+      display_name: 'Provider A',
+      models: [
+        {
+          provider_model_id: 'provider-model-1',
+          upstream_model: 'upstream-chat',
+          display_name: 'Upstream Chat',
+          max_context_tokens: 32_000,
+          max_output_tokens: 8_000,
+          input_modalities: ['text'],
+          reasoning: {
+            levels: [{ level: 'low', api_value: 'low' }],
+          },
+          position: 0,
+        },
+      ],
+    },
   };
 }
 
@@ -125,284 +129,83 @@ function renderDetail(kind = 'model', id = 'asset-1', role: Role = 'platform_adm
   );
 }
 
-function expectNoReviewActions() {
-  expect(
-    screen.queryByRole('button', { name: /送审|审核|拒绝/ }),
-  ).not.toBeInTheDocument();
-}
-
 describe('AssetDetailPage', () => {
   beforeEach(() => {
     getAssetMock.mockReset();
-    diffAssetMock.mockReset();
-    mutateAssetVersionMock.mockReset();
-    diffAssetMock.mockImplementation(async (_kind, id, fromVersion, toVersion) => ({
-      asset_id: id,
-      from_version: fromVersion ?? null,
-      to_version: toVersion ?? 1,
-      changes: [
-        {
-          field: 'max_context_tokens',
-          before: fromVersion == null ? null : '4096',
-          after: '8192',
-        },
-      ],
-    }));
+    disableAssetMock.mockReset();
   });
 
-  it('completes draft → publish → disable with backend-confirmed releases', async () => {
+  it('opens the direct edit form and disables the asset after confirmation', async () => {
     const user = userEvent.setup();
-    let current = modelAsset([modelVersion(1, 'draft')]);
+    let current = modelAsset();
     getAssetMock.mockImplementation(async () => current);
-    mutateAssetVersionMock.mockImplementation(
-      async (_kind, _id, action: AssetVersionAction, versionNumber) => {
-        const versions = current.versions.map((version) =>
-          version.version === versionNumber && action === 'publish'
-            ? {
-                ...version,
-                state: 'published' as const,
-                published_by: 'publisher-1',
-                published_at: '2026-12-12T03:00:00Z',
-              }
-            : version,
-        );
-        current = {
-          ...current,
-          versions,
-          current_version:
-            action === 'publish' ? versionNumber : current.current_version,
-          disabled_at:
-            action === 'disable' ? '2026-12-12T04:00:00Z' : current.disabled_at,
-        };
-        return {
-          asset: current,
-          changed: true,
-          release_version: action === 'publish' ? 41 : 42,
-        };
-      },
-    );
-    renderDetail();
-
-    await user.click(await screen.findByRole('button', { name: '发布 v1' }));
-    expectNoReviewActions();
-    let dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('max_context_tokens')).toBeInTheDocument();
-    expect(within(dialog).getByText(/发布后 v1 成为当前版本/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '确认发布' }));
-    expect(await screen.findByText('发布：后端已确认')).toBeInTheDocument();
-    expect(screen.getByText(/后端返回 release_version/)).toHaveTextContent('41');
-    expect(screen.getByText(/发布\/禁用审计已同事务写入/)).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: '编辑 v1 并发布新版本' }),
-    ).toBeInTheDocument();
-
-    await user.click(await screen.findByRole('button', { name: '禁用资产 v1' }));
-    dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('max_context_tokens')).toBeInTheDocument();
-    expect(within(dialog).getByText(/此模型及其关联路由不可用/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '确认禁用资产' }));
-    expect(await screen.findByText('禁用资产：后端已确认')).toBeInTheDocument();
-    expect(screen.getByText(/后端返回 release_version/)).toHaveTextContent('42');
-    expect(screen.getAllByText('已禁用').length).toBeGreaterThan(0);
-    expectNoReviewActions();
-
-    expect(
-      mutateAssetVersionMock.mock.calls.map((call) => call[2]),
-    ).toEqual(['publish', 'disable']);
-  }, 15000);
-
-  it.each([403, 409])(
-    'keeps the publish confirmation and shows backend HTTP %i failures',
-    async (status) => {
-      const user = userEvent.setup();
-      const asset = modelAsset([modelVersion(1, 'draft')]);
-      getAssetMock.mockResolvedValue(asset);
-      mutateAssetVersionMock.mockRejectedValue(
-        new ApiError(`backend rejected with ${status}`, status, 'write_failed'),
-      );
-      renderDetail();
-
-      await user.click(await screen.findByRole('button', { name: '发布 v1' }));
-      const dialog = await screen.findByRole('dialog');
-      expect(await within(dialog).findByText('max_context_tokens')).toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: '确认发布' }));
-
-      expect(
-        await within(dialog).findByText(`backend rejected with ${status}`),
-      ).toBeInTheDocument();
-      expect(
-        within(dialog).getByRole('button', { name: '确认发布' }),
-      ).toBeEnabled();
-      expect(within(dialog).getByText(/未自动重试写操作/)).toBeInTheDocument();
-      expect(screen.queryByText('发布：后端已确认')).not.toBeInTheDocument();
-      expect(mutateAssetVersionMock).toHaveBeenCalledTimes(1);
-    },
-    15000,
-  );
-
-  it('opens a published version in the form to edit and publish a new version', async () => {
-    const user = userEvent.setup();
-    const asset = modelAsset([modelVersion(1, 'published')], 1);
-    getAssetMock.mockResolvedValue(asset);
-    renderDetail();
-
-    expect(screen.queryByRole('button', { name: '编辑 v1' })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: '复制 v1 为新草稿' }),
-    ).not.toBeInTheDocument();
-    expectNoReviewActions();
-    const editAndPublish = await screen.findByRole('button', {
-      name: '编辑 v1 并发布新版本',
+    disableAssetMock.mockImplementation(async () => {
+      current = modelAsset('2026-12-12T04:00:00Z');
+      return { asset: current, changed: true };
     });
-    expect(editAndPublish).toHaveTextContent('编辑并发布新版本');
-    await user.click(editAndPublish);
+    renderDetail();
 
+    expect(await screen.findByText('模型：support-chat')).toBeInTheDocument();
+    expect(screen.getByText('8192')).toBeInTheDocument();
+    expect(screen.queryByText(/全部版本/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /编\s*辑/ }));
     const form = screen.getByTestId('asset-form-modal');
     expect(form).toHaveAttribute('data-mode', 'edit');
-    expect(form).toHaveAttribute('data-version', '1');
-    expect(form).toHaveAttribute('data-version-state', 'published');
-    expect(form).toHaveAttribute('data-asset-id', asset.id);
-    expect(mutateAssetVersionMock).not.toHaveBeenCalled();
-  });
+    expect(form).toHaveAttribute('data-kind', 'model');
+    expect(form).toHaveAttribute('data-asset-id', 'asset-1');
 
-  it('does not offer another new-version edit while a draft exists', async () => {
-    getAssetMock.mockResolvedValue(
-      modelAsset([modelVersion(1, 'published'), modelVersion(2, 'draft')], 1),
-    );
-    renderDetail();
-
-    expect(
-      await screen.findByRole('button', { name: '编辑 v2' }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: '编辑 v1 并发布新版本' }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: '复制 v1 为新草稿' }),
-    ).not.toBeInTheDocument();
-    expectNoReviewActions();
-  });
-
-  it('loads the previous-to-current diff and renders field, before and after', async () => {
-    const user = userEvent.setup();
-    const asset = modelAsset(
-      [modelVersion(1, 'published'), modelVersion(2, 'draft')],
-      1,
-    );
-    getAssetMock.mockResolvedValue(asset);
-    renderDetail();
-
-    await user.click(await screen.findByRole('button', { name: '查看 v2 差异' }));
+    await user.click(screen.getByRole('button', { name: '禁用资产' }));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('max_context_tokens')).toBeInTheDocument();
-    expect(within(dialog).getByText('4096')).toBeInTheDocument();
-    expect(within(dialog).getByText('8192')).toBeInTheDocument();
-    expect(within(dialog).getByText('v1')).toBeInTheDocument();
-    expect(within(dialog).getByText('v2')).toBeInTheDocument();
-    expect(diffAssetMock).toHaveBeenCalledWith(
-      'model',
-      asset.id,
-      1,
-      2,
-      expect.anything(),
-    );
-  });
+    expect(within(dialog).getByText('确认禁用资产')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/此模型及其关联路由在快照刷新后不可用/),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
 
-  it('uses an undefined from version for the first version', async () => {
+    expect(await screen.findByText('已禁用，后端已确认。')).toBeInTheDocument();
+    expect(disableAssetMock).toHaveBeenCalledWith('model', 'asset-1');
+    expect(screen.getAllByText('已禁用').length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole('button', { name: '禁用资产' }),
+    ).not.toBeInTheDocument();
+  }, 15000);
+
+  it('keeps the disable confirmation open and shows backend failures', async () => {
     const user = userEvent.setup();
-    const asset = modelAsset([modelVersion(1, 'draft')]);
-    getAssetMock.mockResolvedValue(asset);
+    getAssetMock.mockResolvedValue(modelAsset());
+    disableAssetMock.mockRejectedValue(
+      new ApiError('backend rejected', 409, 'asset_conflict'),
+    );
     renderDetail();
 
-    await user.click(await screen.findByRole('button', { name: '查看 v1 差异' }));
-    expect(
-      (await screen.findAllByText('初始（无前一版本）')).length,
-    ).toBeGreaterThan(0);
-    expect(diffAssetMock).toHaveBeenCalledWith(
-      'model',
-      asset.id,
-      undefined,
-      1,
-      expect.anything(),
-    );
-  });
+    await user.click(await screen.findByRole('button', { name: '禁用资产' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
 
-  it('renders only the provider field whitelist and hides every write action for viewers', async () => {
-    const provider = {
-      ...modelAsset([modelVersion(1, 'published')], 1, '2026-12-12T04:00:00Z'),
-      id: 'provider-1',
-      kind: 'provider' as const,
-      name: 'provider-a',
-      versions: [
-        {
-          ...modelVersion(1, 'published'),
-          definition: {
-            protocol: 'openai_compatible' as const,
-            base_url: 'https://provider.example.com',
-            credential_ref: 'secret-reference',
-            display_name: 'Provider A',
-            models: [
-              {
-                provider_model_id: 'provider-model-1',
-                upstream_model: 'upstream-chat',
-                display_name: 'Upstream Chat',
-                max_context_tokens: 32_000,
-                max_output_tokens: 8_000,
-                input_modalities: ['text' as const],
-                reasoning: {
-                  levels: [{ level: 'low' as const, api_value: 'low' }],
-                },
-                position: 0,
-              },
-            ],
-            credential: 'must-not-be-rendered',
-          },
-        },
-      ],
-    };
-    getAssetMock.mockResolvedValue(provider as Asset);
+    expect(await within(dialog).findByText('backend rejected')).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: '确认禁用' }),
+    ).toBeEnabled();
+    expect(within(dialog).getByText(/未自动重试写操作/)).toBeInTheDocument();
+    expect(screen.queryByText('已禁用，后端已确认。')).not.toBeInTheDocument();
+    expect(disableAssetMock).toHaveBeenCalledTimes(1);
+  }, 15000);
+
+  it('renders the provider field whitelist and hides every write action for viewers', async () => {
+    const provider = providerAsset();
+    getAssetMock.mockResolvedValue(provider);
     renderDetail('provider', provider.id, 'viewer');
 
     expect(await screen.findByText('https://provider.example.com')).toBeInTheDocument();
     expect(screen.getByText('openai_compatible')).toBeInTheDocument();
-    expect(screen.getByText('secret-reference')).toBeInTheDocument();
-    expect(screen.queryByText('must-not-be-rendered')).not.toBeInTheDocument();
+    expect(screen.getByText('未配置')).toBeInTheDocument();
     expect(screen.getByText('当前为只读模式')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /编辑/ })).not.toBeInTheDocument();
-    expectNoReviewActions();
+    expect(
+      screen.queryByRole('button', { name: /禁用资产/ }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /发布/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /禁用资产/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /复制/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '查看 v1 差异' })).toBeInTheDocument();
-  });
-
-  it('does not claim a new version or release for an idempotent publish response', async () => {
-    const user = userEvent.setup();
-    const draftAsset = modelAsset([modelVersion(1, 'draft')]);
-    const publishedAsset = modelAsset([modelVersion(1, 'published')], 1);
-    getAssetMock
-      .mockResolvedValueOnce(draftAsset)
-      .mockResolvedValue(publishedAsset);
-    mutateAssetVersionMock.mockResolvedValue({
-      asset: publishedAsset,
-      changed: false,
-      release_version: null,
-    });
-    renderDetail();
-
-    await user.click(await screen.findByRole('button', { name: '发布 v1' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText('max_context_tokens')).toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: '确认发布' }));
-
-    expect(await screen.findByText(/本次未创建新的资产版本或 release/)).toBeInTheDocument();
-    expect(screen.queryByText(/后端返回 release_version/)).not.toBeInTheDocument();
-    expect(mutateAssetVersionMock).toHaveBeenCalledWith(
-      'model',
-      draftAsset.id,
-      'publish',
-      1,
-    );
   });
 
   it('renders NotFound for an invalid asset kind without querying the API', async () => {

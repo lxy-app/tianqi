@@ -2,16 +2,14 @@ import { apiFetch } from '../../shared/api/client';
 import { assetKindConfigs } from './config';
 import type {
   Asset,
-  AssetDiff,
   AssetKind,
   AssetListQuery,
   AssetListResponse,
   AssetMutationResponse,
   AssetSnapshot,
-  AssetVersionAction,
   CreateAssetRequest,
   ModelDiscoveryResponse,
-  UpdateAssetDraftRequest,
+  UpdateAssetRequest,
 } from './types';
 
 function queryString(
@@ -57,13 +55,13 @@ export function createAsset(kind: AssetKind, body: CreateAssetRequest) {
   });
 }
 
-export function updateAssetDraft(
+export function updateAsset(
   kind: AssetKind,
   id: string,
-  body: UpdateAssetDraftRequest,
+  body: UpdateAssetRequest,
 ) {
   return apiFetch<AssetMutationResponse>(
-    `/${resource(kind)}/${encodeURIComponent(id)}/draft`,
+    `/${resource(kind)}/${encodeURIComponent(id)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -72,46 +70,17 @@ export function updateAssetDraft(
   );
 }
 
-export function diffAsset(
-  kind: AssetKind,
-  id: string,
-  fromVersion?: number,
-  toVersion?: number,
-  signal?: AbortSignal,
-) {
-  return apiFetch<AssetDiff>(
-    `/${resource(kind)}/${encodeURIComponent(id)}/diff${queryString({
-      from_version: fromVersion,
-      to_version: toVersion,
-    })}`,
-    { signal },
-  );
-}
-
-export function mutateAssetVersion(
-  kind: AssetKind,
-  id: string,
-  action: AssetVersionAction,
-  version: number,
-) {
+export function disableAsset(kind: AssetKind, id: string) {
   return apiFetch<AssetMutationResponse>(
-    `/${resource(kind)}/${encodeURIComponent(id)}/${action}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version }),
-    },
+    `/${resource(kind)}/${encodeURIComponent(id)}/disable`,
+    { method: 'POST' },
   );
 }
 
-export function discoverProviderModels(id: string, connectionVersion: number) {
+export function discoverProviderModels(id: string) {
   return apiFetch<ModelDiscoveryResponse>(
     `/providers/${encodeURIComponent(id)}/model-discovery`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ connection_version: connectionVersion }),
-    },
+    { method: 'POST' },
   );
 }
 

@@ -7,15 +7,14 @@ use uuid::Uuid;
 use super::super::dto::format_timestamp;
 use crate::{
     application::asset::{
-        AssetApplicationError, AssetDiffQuery, AssetDiffView, AssetListQuery, AssetMutation,
-        AssetPage, AssetStatusFilter, AssetSummary, DiscoveredModel, ProviderDiscoveryResult,
+        AssetApplicationError, AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter,
+        AssetSummary, DiscoveredModel, ProviderCredentialStatus, ProviderDiscoveryResult,
         SnapshotFailure, SnapshotHealth, SnapshotStatusView,
     },
     domain::asset::{
-        Asset, AssetDefinition, AssetFieldChange, AssetKind, AssetVersion, InputModality,
-        ModelCapability, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
-        ProviderModelDefinition, ProviderProtocol, ProviderReasoning, ReasoningLevel,
-        ReasoningLevelKey, ReviewState, RouteCandidate, RouteDefinition,
+        Asset, AssetDefinition, AssetKind, InputModality, ModelCapability, ModelDefinition,
+        ProviderBaseUrl, ProviderDefinition, ProviderModelDefinition, ProviderProtocol,
+        ProviderReasoning, ReasoningLevel, ReasoningLevelKey, RouteCandidate, RouteDefinition,
     },
 };
 
@@ -39,52 +38,16 @@ impl From<AssetKind> for AssetKindDto {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ReviewStateDto {
-    Draft,
-    Published,
-}
-
-impl From<ReviewState> for ReviewStateDto {
-    fn from(state: ReviewState) -> Self {
-        match state {
-            ReviewState::Draft => Self::Draft,
-            ReviewState::Published => Self::Published,
-        }
-    }
-}
-
-impl From<ReviewStateDto> for ReviewState {
-    fn from(state: ReviewStateDto) -> Self {
-        match state {
-            ReviewStateDto::Draft => Self::Draft,
-            ReviewStateDto::Published => Self::Published,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum AssetStatusDto {
-    Draft,
-    Published,
+    Enabled,
     Disabled,
 }
 
 impl From<AssetStatusDto> for AssetStatusFilter {
     fn from(status: AssetStatusDto) -> Self {
         match status {
-            AssetStatusDto::Draft => Self::Draft,
-            AssetStatusDto::Published => Self::Published,
+            AssetStatusDto::Enabled => Self::Enabled,
             AssetStatusDto::Disabled => Self::Disabled,
-        }
-    }
-}
-
-impl From<ReviewState> for AssetStatusDto {
-    fn from(state: ReviewState) -> Self {
-        match state {
-            ReviewState::Draft => Self::Draft,
-            ReviewState::Published => Self::Published,
         }
     }
 }
@@ -209,10 +172,7 @@ pub(crate) struct CreateModelRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UpdateModelDraftRequest {
-    #[schema(minimum = 1)]
-    version: u64,
-    source_state: ReviewStateDto,
+pub(crate) struct UpdateModelRequest {
     capabilities: Vec<ModelCapabilityDto>,
     #[schema(minimum = 1)]
     max_context_tokens: u32,
@@ -254,7 +214,7 @@ pub(crate) struct CreateProviderRequest {
     name: String,
     protocol: ProviderProtocolDto,
     base_url: String,
-    credential_ref: String,
+    api_key: Option<String>,
     display_name: Option<String>,
     #[serde(default)]
     models: Vec<ProviderModelRequest>,
@@ -262,15 +222,12 @@ pub(crate) struct CreateProviderRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UpdateProviderDraftRequest {
-    #[schema(minimum = 1)]
-    version: u64,
-    source_state: ReviewStateDto,
+pub(crate) struct UpdateProviderRequest {
     protocol: ProviderProtocolDto,
     base_url: String,
-    credential_ref: String,
+    api_key: Option<String>,
     display_name: Option<String>,
-    models: Option<Vec<ProviderModelRequest>>,
+    models: Vec<ProviderModelRequest>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -302,38 +259,9 @@ pub(crate) struct CreateRouteRequest {
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UpdateRouteDraftRequest {
-    #[schema(minimum = 1)]
-    version: u64,
-    source_state: ReviewStateDto,
+pub(crate) struct UpdateRouteRequest {
     model_id: Uuid,
     candidates: Vec<RouteCandidateRequest>,
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AssetVersionRequest {
-    #[schema(minimum = 1)]
-    version: u64,
-}
-
-impl AssetVersionRequest {
-    pub(crate) const fn version(self) -> u64 {
-        self.version
-    }
-}
-
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModelDiscoveryRequest {
-    #[schema(minimum = 1)]
-    connection_version: u64,
-}
-
-impl ModelDiscoveryRequest {
-    pub(crate) const fn connection_version(self) -> u64 {
-        self.connection_version
-    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -369,7 +297,6 @@ impl From<DiscoveredModel> for ModelDiscoveryItemResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ModelDiscoveryResponse {
     provider_id: Uuid,
-    connection_version: u64,
     protocol: ProviderProtocolDto,
     items: Vec<ModelDiscoveryItemResponse>,
     truncated: bool,
@@ -380,7 +307,6 @@ impl From<ProviderDiscoveryResult> for ModelDiscoveryResponse {
     fn from(result: ProviderDiscoveryResult) -> Self {
         Self {
             provider_id: result.provider_id,
-            connection_version: result.connection_version,
             protocol: result.protocol.into(),
             items: result.items.into_iter().map(Into::into).collect(),
             truncated: result.truncated,
@@ -390,17 +316,19 @@ impl From<ProviderDiscoveryResult> for ModelDiscoveryResponse {
 }
 
 pub(crate) trait CreateAssetRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError>;
+    fn into_create(
+        self,
+    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError>;
 }
 
-pub(crate) trait UpdateDraftRequest {
-    fn into_draft(
-        self,
-    ) -> Result<(Option<u64>, ReviewState, AssetDefinition, bool), AssetApplicationError>;
+pub(crate) trait UpdateAssetRequest {
+    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError>;
 }
 
 impl CreateAssetRequest for CreateModelRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(
+        self,
+    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Model(model_definition(
@@ -408,80 +336,72 @@ impl CreateAssetRequest for CreateModelRequest {
                 self.max_context_tokens,
                 self.max_request_bytes,
             )),
+            None,
         ))
     }
 }
 
-impl UpdateDraftRequest for UpdateModelDraftRequest {
-    fn into_draft(
-        self,
-    ) -> Result<(Option<u64>, ReviewState, AssetDefinition, bool), AssetApplicationError> {
+impl UpdateAssetRequest for UpdateModelRequest {
+    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
-            Some(self.version),
-            self.source_state.into(),
             AssetDefinition::Model(model_definition(
                 self.capabilities,
                 self.max_context_tokens,
                 self.max_request_bytes,
             )),
-            false,
+            None,
         ))
     }
 }
 
 impl CreateAssetRequest for CreateProviderRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(
+        self,
+    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Provider(provider_definition(
                 self.protocol,
                 self.base_url,
-                self.credential_ref,
                 self.display_name,
                 self.models,
             )?),
+            self.api_key,
         ))
     }
 }
 
-impl UpdateDraftRequest for UpdateProviderDraftRequest {
-    fn into_draft(
-        self,
-    ) -> Result<(Option<u64>, ReviewState, AssetDefinition, bool), AssetApplicationError> {
-        let preserve_catalog = self.models.is_none();
+impl UpdateAssetRequest for UpdateProviderRequest {
+    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
-            Some(self.version),
-            self.source_state.into(),
             AssetDefinition::Provider(provider_definition(
                 self.protocol,
                 self.base_url,
-                self.credential_ref,
                 self.display_name,
-                self.models.unwrap_or_default(),
+                self.models,
             )?),
-            preserve_catalog,
+            self.api_key,
         ))
     }
 }
 
 impl CreateAssetRequest for CreateRouteRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(
+        self,
+    ) -> Result<(String, AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
+            None,
         ))
     }
 }
 
-impl UpdateDraftRequest for UpdateRouteDraftRequest {
-    fn into_draft(
-        self,
-    ) -> Result<(Option<u64>, ReviewState, AssetDefinition, bool), AssetApplicationError> {
+impl UpdateAssetRequest for UpdateRouteRequest {
+    fn into_update(self) -> Result<(AssetDefinition, Option<String>), AssetApplicationError> {
         Ok((
-            Some(self.version),
-            self.source_state.into(),
             AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
-            false,
+            None,
         ))
     }
 }
@@ -510,7 +430,6 @@ fn normalized_optional_text(value: Option<String>) -> Option<String> {
 fn provider_definition(
     protocol: ProviderProtocolDto,
     base_url: String,
-    credential_ref: String,
     display_name: Option<String>,
     models: Vec<ProviderModelRequest>,
 ) -> Result<ProviderDefinition, AssetApplicationError> {
@@ -524,7 +443,6 @@ fn provider_definition(
     Ok(ProviderDefinition {
         protocol: protocol.into(),
         base_url,
-        credential_ref,
         display_name: normalized_optional_text(display_name),
         models,
     })
@@ -598,33 +516,6 @@ impl TryFrom<ListAssetsParams> for AssetListQuery {
                 .map(|query| query.trim().to_owned())
                 .filter(|query| !query.is_empty()),
             status: params.status.map(Into::into),
-        })
-    }
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct AssetDiffParams {
-    #[param(required = false, minimum = 1)]
-    from_version: Option<u64>,
-    #[param(required = false, minimum = 1)]
-    to_version: Option<u64>,
-}
-
-impl TryFrom<AssetDiffParams> for AssetDiffQuery {
-    type Error = AssetApplicationError;
-
-    fn try_from(params: AssetDiffParams) -> Result<Self, Self::Error> {
-        if [params.from_version, params.to_version]
-            .into_iter()
-            .flatten()
-            .any(|version| version == 0)
-        {
-            return Err(AssetApplicationError::InvalidQuery);
-        }
-        Ok(Self {
-            from_version: params.from_version,
-            to_version: params.to_version,
         })
     }
 }
@@ -709,7 +600,6 @@ impl From<ProviderModelDefinition> for ProviderModelResponse {
 pub(crate) struct ProviderDefinitionResponse {
     protocol: ProviderProtocolDto,
     base_url: String,
-    credential_ref: String,
     display_name: Option<String>,
     models: Vec<ProviderModelResponse>,
 }
@@ -719,7 +609,6 @@ impl From<ProviderDefinition> for ProviderDefinitionResponse {
         Self {
             protocol: definition.protocol.into(),
             base_url: definition.base_url.as_str().to_owned(),
-            credential_ref: definition.credential_ref,
             display_name: definition.display_name,
             models: definition.models.into_iter().map(Into::into).collect(),
         }
@@ -777,43 +666,15 @@ impl From<AssetDefinition> for AssetDefinitionResponse {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct VersionResponse {
-    version: u64,
-    state: ReviewStateDto,
-    definition: AssetDefinitionResponse,
-    submitted_by: Option<Uuid>,
-    submitted_at: Option<String>,
-    reviewed_by: Option<Uuid>,
-    reviewed_at: Option<String>,
-    published_by: Option<Uuid>,
-    published_at: Option<String>,
-}
-
-impl From<AssetVersion> for VersionResponse {
-    fn from(version: AssetVersion) -> Self {
-        Self {
-            version: version.version,
-            state: version.state.into(),
-            definition: version.definition.into(),
-            submitted_by: version.submitted_by,
-            submitted_at: version.submitted_at.map(format_timestamp),
-            reviewed_by: version.reviewed_by,
-            reviewed_at: version.reviewed_at.map(format_timestamp),
-            published_by: version.published_by,
-            published_at: version.published_at.map(format_timestamp),
-        }
-    }
-}
-
-#[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AssetResponse {
     id: Uuid,
     tenant: String,
     kind: AssetKindDto,
     name: String,
     disabled_at: Option<String>,
-    current_version: Option<u64>,
-    versions: Vec<VersionResponse>,
+    definition: AssetDefinitionResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<ProviderCredentialStatusResponse>,
     created_at: String,
     updated_at: String,
 }
@@ -826,10 +687,34 @@ impl From<Asset> for AssetResponse {
             kind: asset.kind.into(),
             name: asset.name,
             disabled_at: asset.disabled_at.map(format_timestamp),
-            current_version: asset.current_version,
-            versions: asset.versions.into_values().map(Into::into).collect(),
+            definition: asset.definition.into(),
+            credential: None,
             created_at: format_timestamp(asset.created_at),
             updated_at: format_timestamp(asset.updated_at),
+        }
+    }
+}
+
+impl AssetResponse {
+    pub(crate) fn with_credential(mut self, credential: ProviderCredentialStatus) -> Self {
+        self.credential = Some(credential.into());
+        self
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ProviderCredentialStatusResponse {
+    configured: bool,
+    origin: Option<String>,
+    updated_at: Option<String>,
+}
+
+impl From<ProviderCredentialStatus> for ProviderCredentialStatusResponse {
+    fn from(status: ProviderCredentialStatus) -> Self {
+        Self {
+            configured: status.configured,
+            origin: status.origin,
+            updated_at: status.updated_at.map(format_timestamp),
         }
     }
 }
@@ -841,9 +726,6 @@ pub(crate) struct AssetSummaryResponse {
     name: String,
     display_name: Option<String>,
     disabled_at: Option<String>,
-    current_version: Option<u64>,
-    open_version: Option<u64>,
-    open_state: Option<ReviewStateDto>,
     status: AssetStatusDto,
     created_at: String,
     updated_at: String,
@@ -853,10 +735,8 @@ impl From<AssetSummary> for AssetSummaryResponse {
     fn from(summary: AssetSummary) -> Self {
         let status = if summary.disabled_at.is_some() {
             AssetStatusDto::Disabled
-        } else if let Some(state) = summary.open_state {
-            state.into()
         } else {
-            AssetStatusDto::Published
+            AssetStatusDto::Enabled
         };
         Self {
             id: summary.id,
@@ -864,9 +744,6 @@ impl From<AssetSummary> for AssetSummaryResponse {
             name: summary.name,
             display_name: summary.display_name,
             disabled_at: summary.disabled_at.map(format_timestamp),
-            current_version: summary.current_version,
-            open_version: summary.open_version,
-            open_state: summary.open_state.map(Into::into),
             status,
             created_at: format_timestamp(summary.created_at),
             updated_at: format_timestamp(summary.updated_at),
@@ -896,7 +773,6 @@ impl From<AssetPage> for AssetListResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AssetMutationResponse {
     asset: AssetResponse,
-    release_version: Option<u64>,
     changed: bool,
 }
 
@@ -904,44 +780,7 @@ impl From<AssetMutation> for AssetMutationResponse {
     fn from(mutation: AssetMutation) -> Self {
         Self {
             asset: mutation.asset.into(),
-            release_version: mutation.release_version,
             changed: mutation.changed,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct AssetChangeResponse {
-    field: String,
-    before: Option<String>,
-    after: Option<String>,
-}
-
-impl From<AssetFieldChange> for AssetChangeResponse {
-    fn from(change: AssetFieldChange) -> Self {
-        Self {
-            field: change.field,
-            before: change.before,
-            after: change.after,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct AssetDiffResponse {
-    asset_id: Uuid,
-    from_version: Option<u64>,
-    to_version: u64,
-    changes: Vec<AssetChangeResponse>,
-}
-
-impl From<AssetDiffView> for AssetDiffResponse {
-    fn from(view: AssetDiffView) -> Self {
-        Self {
-            asset_id: view.asset_id,
-            from_version: view.diff.from_version,
-            to_version: view.diff.to_version,
-            changes: view.diff.changes.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -985,7 +824,7 @@ impl From<SnapshotFailure> for SnapshotFailureDto {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AssetSnapshotResponse {
     health: SnapshotHealthDto,
-    version: Option<u64>,
+    revision: Option<u64>,
     refreshed_at: Option<String>,
     max_staleness_seconds: u64,
     last_failure: Option<SnapshotFailureDto>,
@@ -995,7 +834,7 @@ impl From<SnapshotStatusView> for AssetSnapshotResponse {
     fn from(status: SnapshotStatusView) -> Self {
         Self {
             health: status.health.into(),
-            version: status.version,
+            revision: status.revision,
             refreshed_at: status.refreshed_at.map(format_timestamp),
             max_staleness_seconds: status.max_staleness_seconds,
             last_failure: status.last_failure.map(Into::into),

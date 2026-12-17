@@ -2,10 +2,8 @@ import type { components } from '../../shared/api/generated';
 
 export type AssetKind = components['schemas']['AssetKindDto'];
 export type AssetStatus = components['schemas']['AssetStatusDto'];
-export type ReviewState = components['schemas']['ReviewStateDto'];
 export type AssetSummary = components['schemas']['AssetSummaryResponse'];
 export type Asset = components['schemas']['AssetResponse'];
-export type AssetVersion = components['schemas']['VersionResponse'];
 export type AssetDefinition = components['schemas']['AssetDefinitionResponse'];
 export type ModelDefinition = components['schemas']['ModelDefinitionResponse'];
 export type ProviderDefinition = components['schemas']['ProviderDefinitionResponse'];
@@ -20,7 +18,6 @@ export type InputModality = components['schemas']['InputModalityDto'];
 export type ReasoningLevel = components['schemas']['ReasoningLevelKeyDto'];
 export type AssetListResponse = components['schemas']['AssetListResponse'];
 export type AssetMutationResponse = components['schemas']['AssetMutationResponse'];
-export type AssetDiff = components['schemas']['AssetDiffResponse'];
 export type AssetSnapshot = components['schemas']['AssetSnapshotResponse'];
 export type SnapshotHealth = components['schemas']['SnapshotHealthDto'];
 export type SnapshotFailure = components['schemas']['SnapshotFailureDto'];
@@ -30,19 +27,18 @@ export type ModelDiscoveryItem = components['schemas']['ModelDiscoveryItemRespon
 export type CreateModelRequest = components['schemas']['CreateModelRequest'];
 export type CreateProviderRequest = components['schemas']['CreateProviderRequest'];
 export type CreateRouteRequest = components['schemas']['CreateRouteRequest'];
-export type UpdateModelDraftRequest = components['schemas']['UpdateModelDraftRequest'];
-export type UpdateProviderDraftRequest = components['schemas']['UpdateProviderDraftRequest'];
-export type UpdateRouteDraftRequest = components['schemas']['UpdateRouteDraftRequest'];
+export type UpdateModelRequest = components['schemas']['UpdateModelRequest'];
+export type UpdateProviderRequest = components['schemas']['UpdateProviderRequest'];
+export type UpdateRouteRequest = components['schemas']['UpdateRouteRequest'];
 
 export type CreateAssetRequest =
   | CreateModelRequest
   | CreateProviderRequest
   | CreateRouteRequest;
-export type UpdateAssetDraftRequest =
-  | UpdateModelDraftRequest
-  | UpdateProviderDraftRequest
-  | UpdateRouteDraftRequest;
-export type AssetVersionAction = 'publish' | 'disable';
+export type UpdateAssetRequest =
+  | UpdateModelRequest
+  | UpdateProviderRequest
+  | UpdateRouteRequest;
 
 export interface AssetListQuery {
   page: number;

@@ -12,7 +12,8 @@ import {
   Typography,
 } from 'antd';
 import { ApiError, getErrorMessage } from '../../shared/api/errors';
-import { createAsset, discoverProviderModels, updateAssetDraft } from './api';
+import { DateTimeText } from '../../shared/components/DateTimeText';
+import { createAsset, discoverProviderModels, updateAsset } from './api';
 import { ModelDiscoveryModal } from './ModelDiscoveryModal';
 import { ProviderModelCatalog } from './ProviderModelCatalog';
 import {
@@ -26,17 +27,16 @@ import type {
   ProviderModelFormValue,
 } from './providerModelCatalogForm';
 import { assetKindConfigs } from './config';
-import { useAssetQuery, usePublishedAssetsQuery } from './queries';
+import { useAssetQuery, useEnabledAssetsQuery } from './queries';
 import type {
   Asset,
   AssetKind,
   AssetMutationResponse,
   AssetSummary,
-  AssetVersion,
   CreateAssetRequest,
   ModelDiscoveryResponse,
   ProviderProtocol,
-  UpdateAssetDraftRequest,
+  UpdateAssetRequest,
 } from './types';
 import {
   isModelDefinition,
@@ -52,7 +52,6 @@ export interface AssetFormModalProps {
   open: boolean;
   mode: 'create' | 'edit';
   asset?: Asset;
-  version?: AssetVersion;
   onClose: () => void;
   onSuccess: (mutation: AssetMutationResponse) => void;
 }
@@ -71,7 +70,7 @@ interface AssetFormValues {
   max_request_bytes: number | null;
   protocol: ProviderProtocol;
   base_url: string;
-  credential_ref: string;
+  api_key: string;
   providerModels: ProviderModelFormValue[];
   model_id: string;
   candidates: CandidateFormValue[];
@@ -89,7 +88,7 @@ interface AssetFormErrors {
   max_context_tokens?: string;
   max_request_bytes?: string;
   base_url?: string;
-  credential_ref?: string;
+  api_key?: string;
   model_id?: string;
   form?: string;
   providerModels: ProviderModelFormErrors;
@@ -113,7 +112,7 @@ function emptyValues(): AssetFormValues {
     max_request_bytes: null,
     protocol: 'openai_compatible',
     base_url: '',
-    credential_ref: '',
+    api_key: '',
     providerModels: [],
     model_id: '',
     candidates: [emptyCandidate()],
@@ -124,29 +123,21 @@ function initialFormState(
   kind: AssetKind,
   mode: 'create' | 'edit',
   asset?: Asset,
-  version?: AssetVersion,
 ): InitialFormState {
   const values = emptyValues();
   values.name = mode === 'edit' ? (asset?.name ?? '') : '';
 
   if (mode === 'create') return { values, error: null };
   if (!asset) return { values, error: '缺少要编辑的资产，请关闭后重试。' };
-  if (!version) return { values, error: '缺少要编辑的版本，请关闭后重试。' };
-  if (version.state !== 'draft' && version.state !== 'published') {
-    return {
-      values,
-      error: '只能编辑现有草稿，或从已发布版本复制新草稿。',
-    };
-  }
 
-  const definition = version.definition;
+  const definition = asset.definition;
   if (kind === 'model' && isModelDefinition(definition)) {
     values.max_context_tokens = definition.max_context_tokens;
     values.max_request_bytes = definition.max_request_bytes;
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
     values.protocol = definition.protocol;
     values.base_url = definition.base_url;
-    values.credential_ref = definition.credential_ref;
+    values.api_key = '';
     values.display_name = definition.display_name ?? '';
     values.providerModels = providerModelsFromDefinition(definition.models);
   } else if (kind === 'route' && isRouteDefinition(definition)) {
@@ -159,7 +150,7 @@ function initialFormState(
     }));
     if (values.candidates.length === 0) values.candidates = [emptyCandidate()];
   } else {
-    return { values, error: '版本定义与资产类型不匹配，请关闭后重试。' };
+    return { values, error: '资产定义与类型不匹配，请关闭后重试。' };
   }
 
   return { values, error: null };
@@ -175,6 +166,7 @@ function validateForm(
   kind: AssetKind,
   mode: 'create' | 'edit',
   values: AssetFormValues,
+  asset?: Asset,
 ): AssetFormErrors {
   const errors: AssetFormErrors = { candidates: {}, providerModels: {} };
 
@@ -202,8 +194,15 @@ function validateForm(
       errors.display_name = '显示名称不能超过 100 个字符。';
     }
     if (!values.base_url.trim()) errors.base_url = '请输入固定 Base URL。';
-    if (!values.credential_ref.trim()) {
-      errors.credential_ref = '请输入凭证引用。';
+    if (mode === 'create' && !values.api_key.trim()) {
+      errors.api_key = '请输入 API Key。';
+    }
+    if (
+      mode === 'edit' &&
+      !values.api_key.trim() &&
+      providerCredentialRequiredForOriginChange(asset, values)
+    ) {
+      errors.api_key = 'Base URL Origin 已修改，请重新输入 API Key。';
     }
     if (values.providerModels.length > 500) {
       errors.form = '上游模型目录最多 500 个，请减少选择后再保存。';
@@ -215,7 +214,7 @@ function validateForm(
   }
 
   if (kind === 'route') {
-    if (!values.model_id) errors.model_id = '请选择已发布且启用的 Model。';
+    if (!values.model_id) errors.model_id = '请选择已启用的 Model。';
     if (values.candidates.length === 0) {
       errors.form = '路由至少需要一个候选 Provider。';
     } else if (values.candidates.length > MAX_ROUTE_CANDIDATES) {
@@ -256,6 +255,18 @@ function validateForm(
   return errors;
 }
 
+function providerCredentialRequiredForOriginChange(
+  asset: Asset | undefined,
+  values: AssetFormValues,
+) {
+  if (!asset?.credential?.configured || !asset.credential.origin) return false;
+  try {
+    return new URL(values.base_url.trim()).origin !== asset.credential.origin;
+  } catch {
+    return false;
+  }
+}
+
 function hasValidationErrors(errors: AssetFormErrors) {
   return (
     Object.entries(errors).some(
@@ -269,20 +280,13 @@ function hasValidationErrors(errors: AssetFormErrors) {
   );
 }
 
-function isEnabledPublishedAsset(asset: AssetSummary, kind: AssetKind) {
-  return (
-    asset.kind === kind &&
-    asset.disabled_at == null &&
-    asset.current_version != null
-  );
+function isEnabledAsset(asset: AssetSummary, kind: AssetKind) {
+  return asset.kind === kind && asset.disabled_at == null;
 }
 
-function publishedOptions(
-  items: AssetSummary[] | undefined,
-  kind: AssetKind,
-) {
+function enabledOptions(items: AssetSummary[] | undefined, kind: AssetKind) {
   return (items ?? [])
-    .filter((asset) => isEnabledPublishedAsset(asset, kind))
+    .filter((asset) => isEnabledAsset(asset, kind))
     .map((asset) => ({ value: asset.id, label: asset.name }));
 }
 
@@ -303,12 +307,7 @@ function ProviderModelOptions({
 }: ProviderModelOptionsProps) {
   const providerQuery = useAssetQuery('provider', providerId);
   const provider = providerQuery.data;
-  const currentVersion = provider?.versions.find(
-    (version) =>
-      version.version === provider.current_version &&
-      version.state === 'published',
-  );
-  const definition = currentVersion?.definition;
+  const definition = provider?.definition;
   const models =
     definition && isProviderDefinition(definition) ? definition.models : [];
   const loading = providerQuery.isPending || providerQuery.isFetching;
@@ -324,7 +323,7 @@ function ProviderModelOptions({
       help={
         error ??
         (missing
-          ? '所选上游模型不在该 Provider 的当前发布目录，请重新选择。'
+          ? '所选上游模型不在该 Provider 的当前目录，请重新选择。'
           : providerQuery.isError
             ? `无法加载上游模型：${getErrorMessage(providerQuery.error)}`
             : undefined)
@@ -339,7 +338,7 @@ function ProviderModelOptions({
             : loading
               ? '正在加载上游模型'
               : models.length === 0
-                ? '该 Provider 暂无已发布上游模型'
+                ? '该 Provider 暂无上游模型'
                 : '选择上游模型'
         }
         showSearch
@@ -366,8 +365,8 @@ interface RouteFieldsProps {
 }
 
 function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
-  const modelsQuery = usePublishedAssetsQuery('model');
-  const providersQuery = usePublishedAssetsQuery('provider');
+  const modelsQuery = useEnabledAssetsQuery('model');
+  const providersQuery = useEnabledAssetsQuery('provider');
   const nextCandidateKey = useRef(values.candidates.length);
 
   const updateCandidate = (
@@ -396,19 +395,19 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
   return (
     <>
       <Form.Item
-        label="已发布启用的 Model"
+        label="已启用的 Model"
         required
         validateStatus={errors.model_id ? 'error' : undefined}
         help={errors.model_id}
       >
         <Select
-          aria-label="已发布启用的 Model"
+          aria-label="已启用的 Model"
           placeholder="选择 Model"
           showSearch
           optionFilterProp="label"
           value={values.model_id || undefined}
           loading={modelsQuery.isPending || modelsQuery.isFetching}
-          options={publishedOptions(modelsQuery.data?.items, 'model')}
+          options={enabledOptions(modelsQuery.data?.items, 'model')}
           onChange={(model_id) => onChange({ ...values, model_id })}
         />
       </Form.Item>
@@ -464,12 +463,12 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
               >
                 <Select
                   aria-label={`候选 Provider ${index + 1}`}
-                  placeholder="选择已发布且启用的 Provider"
+                  placeholder="选择已启用的 Provider"
                   showSearch
                   optionFilterProp="label"
                   value={candidate.provider_id || undefined}
                   loading={providersQuery.isPending || providersQuery.isFetching}
-                  options={publishedOptions(providersQuery.data?.items, 'provider')}
+                  options={enabledOptions(providersQuery.data?.items, 'provider')}
                   onChange={(provider_id) =>
                     updateCandidate(candidate.key, {
                       provider_id,
@@ -558,8 +557,8 @@ function RouteFields({ values, errors, onChange }: RouteFieldsProps) {
 }
 
 function AssetFormModalSession(props: AssetFormModalProps) {
-  const { kind, open, mode, asset, version, onClose, onSuccess } = props;
-  const [initial] = useState(() => initialFormState(kind, mode, asset, version));
+  const { kind, open, mode, asset, onClose, onSuccess } = props;
+  const [initial] = useState(() => initialFormState(kind, mode, asset));
   const [values, setValues] = useState<AssetFormValues>(initial.values);
   const [validated, setValidated] = useState(false);
   const [mutationError, setMutationError] = useState<unknown>(null);
@@ -576,41 +575,35 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const pendingRef = useRef(false);
   const discoveryRequest = useRef(0);
   const openedAssetId = useRef(asset?.id);
-  const openedVersion = useRef(version);
   const formId = useId();
   const errors: AssetFormErrors = validated
-    ? validateForm(kind, mode, values)
+    ? validateForm(kind, mode, values, asset)
     : { candidates: {}, providerModels: {} };
   const config = assetKindConfigs[kind];
   const unknownMutationOutcome =
     mutationError != null &&
     (!(mutationError instanceof ApiError) || mutationError.status === 503);
   const title = mode === 'create' ? config.createLabel : `编辑${config.title}`;
-  const publishedVersion =
-    kind === 'provider' && asset
-      ? asset.versions.find(
-          (candidate) =>
-            candidate.state === 'published' &&
-            candidate.version === asset.current_version,
-        )
-      : undefined;
-  const publishedProvider =
-    publishedVersion && isProviderDefinition(publishedVersion.definition)
-      ? publishedVersion.definition
+  const providerDefinition =
+    kind === 'provider' && asset && isProviderDefinition(asset.definition)
+      ? asset.definition
       : undefined;
   const discoveryDisabledReason = (() => {
     if (kind !== 'provider') return undefined;
     if (pending) return '正在保存 Provider，请稍候。';
-    if (mode === 'create' || !asset || !publishedVersion || !publishedProvider) {
+    if (mode === 'create' || !asset || !providerDefinition) {
       return '请先保存并生效 Provider 连接，再从编辑表单发现模型。';
     }
-    if (asset.disabled_at) return 'Provider 已禁用，请编辑并发布恢复后再发现模型。';
+    if (asset.disabled_at) return 'Provider 已禁用，请先保存并启用后再发现模型。';
     if (
-      values.protocol !== publishedProvider.protocol ||
-      values.base_url.trim() !== publishedProvider.base_url ||
-      values.credential_ref.trim() !== publishedProvider.credential_ref
+      values.protocol !== providerDefinition.protocol ||
+      values.base_url.trim() !== providerDefinition.base_url ||
+      values.api_key.trim() !== ''
     ) {
       return '连接信息已修改，请先保存并生效，再按新连接发现模型。';
+    }
+    if (asset.credential && !asset.credential.configured) {
+      return '请先填写并保存 API Key，再发现模型。';
     }
     return undefined;
   })();
@@ -627,7 +620,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
       discoveryDisabledReason ||
       discoveryPending ||
       !asset ||
-      !publishedVersion
+      !providerDefinition
     ) {
       return;
     }
@@ -638,12 +631,9 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     setDiscoveryResult(null);
     setDiscoveryError(null);
     try {
-      const result = await discoverProviderModels(asset.id, publishedVersion.version);
-      if (
-        result.provider_id !== asset.id ||
-        result.connection_version !== publishedVersion.version
-      ) {
-        throw new Error('发现结果与当前 Provider 连接版本不一致，请重试。');
+      const result = await discoverProviderModels(asset.id);
+      if (result.provider_id !== asset.id) {
+        throw new Error('发现结果与当前 Provider 不一致，请重试。');
       }
       if (discoveryRequest.current === request) setDiscoveryResult(result);
     } catch (error) {
@@ -663,14 +653,9 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 
   const applyDiscovery = (selected: Set<string>) => {
     if (!discoveryResult) return;
-    if (
-      !asset ||
-      !publishedVersion ||
-      discoveryResult.provider_id !== asset.id ||
-      discoveryResult.connection_version !== publishedVersion.version
-    ) {
+    if (!asset || discoveryResult.provider_id !== asset.id) {
       closeDiscovery();
-      setMutationError(new Error('Provider 连接版本已变化，请重新打开表单并发现模型。'));
+      setMutationError(new Error('Provider 连接已变化，请重新打开表单并发现模型。'));
       return;
     }
     const merged = mergeDiscoveredProviderModels(
@@ -682,7 +667,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     setCatalogSummary({
       message: `目录已更新：新增 ${merged.added} 个、保留 ${merged.retained} 个、移除 ${merged.removed} 个。${
         merged.skipped > 0 ? `因 500 个上限未加入 ${merged.skipped} 个。` : ''
-      }请点击“保存并生效”发布新版本。`,
+      }请点击“保存并生效”保存到 Provider。`,
       warning: merged.skipped > 0,
     });
     closeDiscovery();
@@ -691,7 +676,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const submit = async () => {
     if (pendingRef.current || initial.error) return;
     setValidated(true);
-    if (hasValidationErrors(validateForm(kind, mode, values))) return;
+    if (hasValidationErrors(validateForm(kind, mode, values, asset))) return;
 
     const assetId = openedAssetId.current;
     if (mode === 'edit' && !assetId) {
@@ -719,7 +704,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             display_name: values.display_name.trim() || null,
             protocol: values.protocol,
             base_url: values.base_url.trim(),
-            credential_ref: values.credential_ref.trim(),
+            api_key: values.api_key.trim(),
             models: providerModelsToRequest(values.providerModels),
           };
         } else {
@@ -735,31 +720,20 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         }
         mutation = await createAsset(kind, body);
       } else {
-        const sourceVersion = openedVersion.current;
-        if (!sourceVersion) {
-          setMutationError(new Error('缺少要编辑的版本号。'));
-          return;
-        }
-        const expectedVersion = {
-          version: sourceVersion.version,
-          source_state: sourceVersion.state,
-        };
-        let body: UpdateAssetDraftRequest;
+        let body: UpdateAssetRequest;
         if (kind === 'model') {
           body = {
             capabilities: ['text_chat'],
             max_context_tokens: values.max_context_tokens as number,
             max_request_bytes: values.max_request_bytes as number,
-            ...expectedVersion,
           };
         } else if (kind === 'provider') {
           body = {
             display_name: values.display_name.trim() || null,
             protocol: values.protocol,
             base_url: values.base_url.trim(),
-            credential_ref: values.credential_ref.trim(),
+            api_key: values.api_key.trim() || undefined,
             models: providerModelsToRequest(values.providerModels),
-            ...expectedVersion,
           };
         } else {
           body = {
@@ -769,10 +743,9 @@ function AssetFormModalSession(props: AssetFormModalProps) {
               provider_model_id: candidate.provider_model_id || null,
               weight: candidate.weight as number,
             })),
-            ...expectedVersion,
           };
         }
-        mutation = await updateAssetDraft(kind, assetId as string, body);
+        mutation = await updateAsset(kind, assetId as string, body);
       }
     } catch (error) {
       setMutationError(error);
@@ -855,7 +828,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             help={
               errors.name ??
               (kind === 'provider'
-                ? '发布后不可修改，用于唯一标识该 Provider。'
+                ? '保存后不可修改，用于唯一标识该 Provider。'
                 : undefined)
             }
           >
@@ -963,27 +936,49 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                 />
               </Form.Item>
               <Form.Item
-                label="凭证引用"
-                required
-                validateStatus={errors.credential_ref ? 'error' : undefined}
-                help={errors.credential_ref}
+                label="API Key"
+                required={
+                  mode === 'create' ||
+                  providerCredentialRequiredForOriginChange(asset, values)
+                }
+                validateStatus={errors.api_key ? 'error' : undefined}
+                help={errors.api_key}
               >
-                <Input
-                  aria-label="凭证引用"
-                  value={values.credential_ref}
-                  autoComplete="off"
+                <Input.Password
+                  aria-label="API Key"
+                  value={values.api_key}
+                  autoComplete="new-password"
+                  placeholder={
+                    mode === 'edit' && asset?.credential?.configured
+                      ? '留空则保持现有 API Key'
+                      : '输入 Provider API Key'
+                  }
                   onChange={(event) =>
                     updateValues({
                       ...values,
-                      credential_ref: event.target.value,
+                      api_key: event.target.value,
                     })
                   }
                 />
               </Form.Item>
-              <Typography.Text type="secondary">
-                此处仅登记不透明凭证引用。API Key 由服务端 provider_credentials
-                密钥文件映射提供，不进入浏览器、业务数据库或日志；每次发现会重读文件。
-              </Typography.Text>
+              {kind === 'provider' ? (
+                <Typography.Text type="secondary">
+                  {mode === 'edit' && asset?.credential?.configured ? (
+                    <>
+                      API Key 已配置
+                      {asset.credential.updated_at ? (
+                        <>
+                          （更新于{' '}
+                          <DateTimeText value={asset.credential.updated_at} />）
+                        </>
+                      ) : null}
+                      ，填写新值即可轮换，留空保持不变。
+                    </>
+                  ) : (
+                    '保存后 API Key 会加密存入服务端数据库，不会在页面或接口响应中回显。'
+                  )}
+                </Typography.Text>
+              ) : null}
               {catalogSummary ? (
                 <Alert
                   type={catalogSummary.warning ? 'warning' : 'success'}
