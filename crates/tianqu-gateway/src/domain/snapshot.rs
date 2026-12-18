@@ -377,7 +377,7 @@ mod tests {
 
     use super::*;
     use crate::domain::asset::{
-        AssetDefinition, ChannelModelDefinition, InputModality, ModelCapability, ProviderBaseUrl,
+        AssetDefinition, ChannelModelDefinition, InputModality, ProviderBaseUrl,
         ProviderDefinition, ProviderModelDefinition, ProviderProtocol, RouteCandidate,
         RouteDefinition,
     };
@@ -399,7 +399,7 @@ mod tests {
             AssetKind::Model,
             "chat-default",
             AssetDefinition::Model(ModelDefinition {
-                capabilities: BTreeSet::from([ModelCapability::TextChat]),
+                display_name: None,
                 max_context_tokens: 32_000,
                 max_request_bytes: 1024,
             }),

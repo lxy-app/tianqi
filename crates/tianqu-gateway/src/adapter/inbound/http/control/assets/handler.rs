@@ -77,10 +77,10 @@ async fn update_asset<R: UpdateAssetRequest>(
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let definition = request.into_update()?;
+    let (name, definition) = request.into_update()?;
     let mutation = state
         .assets()?
-        .update_asset(&principal, kind, id, definition, request_id(&headers))
+        .update_asset(&principal, kind, id, name, definition, request_id(&headers))
         .await?;
     Ok(Json(mutation.into()))
 }
@@ -176,9 +176,9 @@ pub(crate) async fn get_model(
         (status = 200, description = "Updated model asset", body = AssetMutationResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
-        (status = 400, description = "Invalid path, body, or model definition", body = ErrorResponse),
+        (status = 400, description = "Invalid path, body, model name, or model definition", body = ErrorResponse),
         (status = 404, description = "Model asset not found", body = ErrorResponse),
-        (status = 409, description = "Model references or concurrent change conflict", body = ErrorResponse),
+        (status = 409, description = "Model name conflict, references, or concurrent change conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
 )]

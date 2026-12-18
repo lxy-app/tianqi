@@ -18,8 +18,8 @@ x-api-key: <gateway-api-key>
 模型目录与 Messages 使用相同的双认证规则，也可用 `Authorization: Bearer <oidc-access-token>` 替代 `x-api-key`。`anthropic-version` 必须精确为 `2023-06-01`；不需要 `Content-Type`。
 
 - `limit` 缺省为 20，范围为 1–1000；`before_id` 与 `after_id` 互斥，游标是网关中 `data[].id` 返回的逻辑模型名，不是内部 UUID 或上游模型名。
-- 结果按逻辑模型名排序，只包含当前身份已获用户组授权、启用且具有 `text_chat` 能力的逻辑模型；未授权或未知游标统一按无效分页请求处理。
-- 响应采用 Anthropic Models List 的 `data`、`has_more`、`first_id`、`last_id` 信封。模型项包含 `type=model`、逻辑模型 `id` / `display_name`、资产 `created_at` 和逻辑模型 `context_window`。
+- 结果按逻辑模型名排序，只包含当前身份已获用户组授权且启用的逻辑模型；未授权或未知游标统一按无效分页请求处理。
+- 响应采用 Anthropic Models List 的 `data`、`has_more`、`first_id`、`last_id` 信封。模型项包含 `type=model`、逻辑模型 `id`、`display_name`（模型名称，未配置时回退为逻辑模型 `id`）、资产 `created_at` 和逻辑模型 `context_window`。
 - 当前不返回 `max_tokens`：有效输出上限取决于实际选中的 ProviderModel，Messages 调用仍按该上限校验，不能用逻辑模型上下文大小冒充输出上限。
 - 目录查询不调用上游、不检查余额或路由连通性，也不授予调用权限；Messages 每次调用仍执行完整认证、逐模型授权、配额和路由检查。响应不暴露内部资产 UUID、Provider、Channel、上游模型、Base URL、请求字节限制或凭证，并使用 `Cache-Control: no-store`。
 
@@ -74,7 +74,7 @@ DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例�
 
 | 路径 | 用途 |
 |---|---|
-| `GET /api/me/v1/models` | 当前用户已获组授权且启用的文本逻辑模型；不包含上游连接或凭证信息 |
+| `GET /api/me/v1/models` | 当前用户已获组授权且启用的逻辑模型（含可选 `display_name`）；不包含上游连接或凭证信息 |
 | `GET /api/me/v1/api-key-policy` | 当前用户是否可自助创建 Key，按租户与用户开关的 OR 结果返回 |
 | `GET /api/me/v1/api-keys` | 当前用户 Key 元数据列表 |
 | `POST /api/me/v1/api-keys` | 创建当前用户 Key，秘密仅返回一次 |

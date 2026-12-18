@@ -494,9 +494,8 @@ mod tests {
         domain::{
             asset::{
                 AssetDefinition, AssetKind, ChannelDefinition, ChannelModelDefinition,
-                InputModality, ModelCapability, ModelDefinition, ProviderBaseUrl,
-                ProviderDefinition, ProviderModelDefinition, ProviderProtocol, RouteCandidate,
-                RouteDefinition,
+                InputModality, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
+                ProviderModelDefinition, ProviderProtocol, RouteCandidate, RouteDefinition,
             },
             identity::{User, UserStatus},
             snapshot::{SnapshotAsset, SnapshotData},
@@ -706,7 +705,7 @@ mod tests {
                 AssetKind::Model,
                 "chat-default",
                 AssetDefinition::Model(ModelDefinition {
-                    capabilities: BTreeSet::from([ModelCapability::TextChat]),
+                    display_name: None,
                     max_context_tokens: 32_000,
                     max_request_bytes: 4096,
                 }),

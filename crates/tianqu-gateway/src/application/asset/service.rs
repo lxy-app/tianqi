@@ -110,6 +110,7 @@ impl AssetService {
         principal: &Principal,
         kind: AssetKind,
         id: Uuid,
+        name: Option<String>,
         mut definition: AssetDefinition,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
@@ -130,8 +131,11 @@ impl AssetService {
         normalize_channel_model_identities(&mut definition, Some(&preflight_asset))?;
         definition.validate()?;
         let mut preflight_candidate = preflight_asset.clone();
-        let preflight_plan =
-            preflight_candidate.update(definition.clone(), OffsetDateTime::now_utc())?;
+        let preflight_plan = preflight_candidate.update(
+            name.clone(),
+            definition.clone(),
+            OffsetDateTime::now_utc(),
+        )?;
         let targets = self.preflight_targets(&preflight_plan.definition).await?;
 
         let mut transaction = self.store.begin_asset_write(kind, id).await?;
@@ -140,12 +144,12 @@ impl AssetService {
             .asset()
             .await?
             .ok_or(AssetApplicationError::NotFound)?;
-        if asset.definition != preflight_asset.definition {
+        if asset.definition != preflight_asset.definition || asset.name != preflight_asset.name {
             return Err(AssetApplicationError::Conflict);
         }
         normalize_provider_model_identities(&mut definition, Some(&asset))?;
         normalize_channel_model_identities(&mut definition, Some(&asset))?;
-        let plan = asset.update(definition, OffsetDateTime::now_utc())?;
+        let plan = asset.update(name, definition, OffsetDateTime::now_utc())?;
         if plan.definition != preflight_plan.definition {
             return Err(AssetApplicationError::Conflict);
         }

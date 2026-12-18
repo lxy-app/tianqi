@@ -461,8 +461,8 @@ mod tests {
             .expect("insert model asset");
             sqlx::query(
                 "INSERT INTO model_assets (
-                    asset_id, text_chat, max_context_tokens, max_request_bytes
-                 ) VALUES ($1, true, 32000, 1048576)",
+                    asset_id, max_context_tokens, max_request_bytes
+                 ) VALUES ($1, 32000, 1048576)",
             )
             .bind(model_id)
             .execute(&self.store.pool)

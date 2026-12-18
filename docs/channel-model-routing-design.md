@@ -46,7 +46,7 @@
 | `ChannelCredential` | Channel 下的一个真实 API Key 或席位 Key | 稳定标签、密文、Origin 绑定、启禁用状态、轮换信息 |
 | `ProviderModel` | 供应商层面的标准模型目录项 | 稳定 ID、默认上游模型名、通用能力和限制 |
 | `ChannelModel` | 某个 Channel 实际可调用的模型 | ProviderModel 引用、实际 `upstream_model`、稳定 ID、位置和启禁用状态 |
-| `ModelAsset` | 网关对调用方暴露的稳定逻辑模型 | 对外模型名、能力、上下文和最大报文限制 |
+| `ModelAsset` | 网关对调用方暴露的逻辑模型 | 对外模型 ID、可选名称、上下文和最大报文限制 |
 | `RoutePolicy` | 将逻辑模型分配到多个 ChannelModel | 有序候选、权重、启禁用状态 |
 | `Principal` | 数据面已验证的调用主体 | 用户、应用、分组及受控租户上下文；具体 Token 契约另行确认 |
 
@@ -146,7 +146,7 @@ RouteSelection
 ```text
 上下文上限 = min(ModelAsset.max_context_tokens, ProviderModel.max_context_tokens)
 输出上限   = min(ProviderModel.max_output_tokens, ModelAsset.max_context_tokens)
-输入模态   = ModelAsset 能力 ∩ ProviderModel.input_modalities
+输入模态   = ProviderModel.input_modalities
 ```
 
 推理档位和其他协议参数采用闭集映射。不同 Provider 可以声明不同协议，但同一 Provider 的所有 Channel 共享 `Provider.protocol`；适配器按所选 ChannelModel 与 `RouteSelection` 中来自当前 Provider 的协议选择已声明的转换规则。
@@ -386,7 +386,7 @@ disabled_at、created_at、updated_at、updated_by
 ### 8.2 已实现的领域规则
 
 - ChannelModel 必须属于所选渠道，其 `provider_model_id` 必须属于渠道对应的 Provider。
-- RouteCandidate 不允许跨渠道错配 ChannelModel；路由保存要求 Model（具备 `text_chat` 能力）、渠道、Provider 和 ChannelModel 均启用且同租户。
+- RouteCandidate 不允许跨渠道错配 ChannelModel；路由保存要求 Model、渠道、Provider 和 ChannelModel 均启用且同租户。
 - 同一路由禁止重复渠道；同一 Provider 的多个不同渠道可以作为不同候选。
 - 渠道可修改 `provider_id`。切换 Provider 时允许保留 `channel_model_id` 并显式重绑新 Provider 的 `provider_model_id`；未切换 Provider 时该绑定不可修改。两种情况下都可修改渠道模型的 `upstream_model`、禁用状态和排序，且最终引用必须属于所选 Provider 当前目录。
 - 删除被任意 ChannelModel 引用的 ProviderModel 以 `provider_model_in_use` 拒绝整个更新；删除或禁用被已启用路由引用的 ChannelModel 以 `channel_model_in_use` 拒绝整个保存。

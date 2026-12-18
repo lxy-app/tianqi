@@ -168,9 +168,9 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
         column={{ xs: 1, md: 3 }}
         items={[
           {
-            key: 'capabilities',
-            label: '能力',
-            children: definition.capabilities.join('、') || '—',
+            key: 'display_name',
+            label: '模型名称',
+            children: definition.display_name ?? '—',
           },
           {
             key: 'max_context_tokens',

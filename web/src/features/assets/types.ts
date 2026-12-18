@@ -67,7 +67,7 @@ export interface AssetListQuery {
 export function isModelDefinition(
   definition: AssetDefinition,
 ): definition is ModelDefinition {
-  return 'capabilities' in definition;
+  return 'max_context_tokens' in definition && 'max_request_bytes' in definition;
 }
 
 export function isProviderDefinition(

@@ -72,10 +72,10 @@
 ```text
 上下文上限 = min(逻辑模型.max_context_tokens, ProviderModel.max_context_tokens)
 输出上限 = min(ProviderModel.max_output_tokens, 逻辑模型.max_context_tokens)
-输入类型 = 逻辑模型允许能力 ∩ ProviderModel.input_modalities
+输入类型 = ProviderModel.input_modalities
 ```
 
-P0 中逻辑模型仍只有 `text_chat` 能力；图片输入的上游配置可以先保存，但在逻辑模型能力未扩展前，不得宣称数据面已支持图片路由。当前 Messages 数据面只接受文本。
+逻辑模型不再保存能力标记，所有逻辑模型都是文本对话模型；图片输入的上游配置可以先保存，但不得宣称数据面已支持图片路由。当前 Messages 数据面只接受文本。
 
 ### 3.3 发现只返回结果，不直接写入
 

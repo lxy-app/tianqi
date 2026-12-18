@@ -55,7 +55,6 @@ async fn create_model(app: &Router, token: &str, name: &str, max_context_tokens:
         token,
         json!({
             "name": name,
-            "capabilities": ["text_chat"],
             "max_context_tokens": max_context_tokens,
             "max_request_bytes": 1048576
         }),
@@ -234,7 +233,6 @@ async fn asset_reads_and_writes_keep_existing_auth_and_csrf_boundaries() {
 
     let create = json!({
         "name": "chat-default",
-        "capabilities": ["text_chat"],
         "max_context_tokens": 32000,
         "max_request_bytes": 1048576
     });
@@ -558,7 +556,7 @@ async fn created_assets_reach_the_local_snapshot_and_updates_apply_directly() {
         &format!("/api/admin/v1/models/{model_id}"),
         Some(&token),
         Some(json!({
-            "capabilities": ["text_chat"],
+            "name": "chat-default",
             "max_context_tokens": 64000,
             "max_request_bytes": 1048576
         })),
@@ -918,7 +916,7 @@ async fn invalid_route_inputs_never_report_success() {
         "/api/admin/v1/models/00000000-0000-0000-0000-000000000001",
         Some(&token),
         Some(json!({
-            "capabilities": ["text_chat"],
+            "name": "chat-default",
             "max_context_tokens": 32000,
             "max_request_bytes": 1048576
         })),
@@ -964,7 +962,7 @@ async fn stale_version_fields_are_rejected_on_update() {
         Some(json!({
             "version": 1,
             "source_state": "published",
-            "capabilities": ["text_chat"],
+            "name": "chat-default",
             "max_context_tokens": 64000,
             "max_request_bytes": 1048576
         })),
@@ -1227,4 +1225,196 @@ async fn provider_switch_rebinds_models_without_changing_channel_model_identity(
         unchanged["definition"]["models"][0]["provider_model_id"],
         second_provider_model_id
     );
+}
+
+#[tokio::test]
+async fn model_rename_and_display_name_follow_the_admin_contract() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state);
+    let model = create_model(&app, &token, "chat-default", 32000).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID");
+    assert!(model["asset"]["definition"].get("capabilities").is_none());
+    let other = create_model(&app, &token, "chat-other", 32000).await;
+    let other_id = other["asset"]["id"].as_str().expect("other model ID");
+    let provider = create_provider(&app, &token, "primary").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let path = format!("/api/admin/v1/models/{model_id}");
+    let renamed_body = json!({
+        "name": "chat-renamed",
+        "display_name": "默认对话",
+        "max_context_tokens": 64000,
+        "max_request_bytes": 1048576
+    });
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &path,
+        Some(&token),
+        Some(renamed_body.clone()),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let renamed = json_body(response).await;
+    assert_eq!(renamed["changed"], true);
+    assert_eq!(renamed["asset"]["name"], "chat-renamed");
+    assert_eq!(renamed["asset"]["definition"]["display_name"], "默认对话");
+    assert_eq!(renamed["asset"]["definition"]["max_context_tokens"], 64000);
+
+    let response = call(app.clone(), "GET", &path, Some(&token), None, false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let detail = json_body(response).await;
+    assert_eq!(detail["name"], "chat-renamed");
+    assert_eq!(detail["definition"]["display_name"], "默认对话");
+    let definition = detail["definition"]
+        .as_object()
+        .expect("model definition object");
+    assert_eq!(definition.len(), 3);
+    assert!(definition.get("capabilities").is_none());
+
+    let response = call(
+        app.clone(),
+        "GET",
+        "/api/admin/v1/models",
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = json_body(response).await;
+    let listed = list["items"]
+        .as_array()
+        .expect("model items")
+        .iter()
+        .find(|item| item["id"] == model_id)
+        .expect("renamed model in list");
+    assert_eq!(listed["name"], "chat-renamed");
+    assert_eq!(listed["display_name"], "默认对话");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &path,
+        Some(&token),
+        Some(renamed_body),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["changed"], false);
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &path,
+        Some(&token),
+        Some(json!({
+            "name": "chat-renamed",
+            "display_name": null,
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cleared = json_body(response).await;
+    assert_eq!(cleared["changed"], true);
+    assert!(cleared["asset"]["definition"]["display_name"].is_null());
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &path,
+        Some(&token),
+        Some(json!({
+            "name": "chat-other",
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "asset_name_conflict"
+    );
+
+    for body in [
+        json!({
+            "name": "Chat Renamed",
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        }),
+        json!({
+            "name": "chat-renamed",
+            "display_name": "x".repeat(101),
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        }),
+    ] {
+        let response = call(app.clone(), "PUT", &path, Some(&token), Some(body), true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+    }
+
+    for body in [
+        json!({"max_context_tokens": 64000, "max_request_bytes": 1048576}),
+        json!({
+            "name": "chat-renamed",
+            "capabilities": ["text_chat"],
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        }),
+    ] {
+        let response = call(app.clone(), "PUT", &path, Some(&token), Some(body), true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
+    }
+
+    let mut renamed_provider = provider_request(&provider["asset"], "Primary Provider");
+    renamed_provider["name"] = json!("renamed-provider");
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        Some(renamed_provider),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
+
+    let (viewer_state, viewer_token) = authenticated_asset_state(&["viewer"]).await;
+    let response = call(
+        build_router(viewer_state),
+        "PUT",
+        &path,
+        Some(&viewer_token),
+        Some(json!({
+            "name": "chat-viewer",
+            "max_context_tokens": 64000,
+            "max_request_bytes": 1048576
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(response).await["error"]["code"], "forbidden");
+
+    let response = call(
+        app,
+        "GET",
+        &format!("/api/admin/v1/models/{other_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["name"], "chat-other");
 }

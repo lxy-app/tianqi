@@ -62,7 +62,7 @@ function modelAsset(disabledAt?: string): Asset {
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T03:00:00Z',
     definition: {
-      capabilities: ['text_chat'],
+      display_name: 'Support Chat',
       max_context_tokens: 8192,
       max_request_bytes: 4096,
     },
@@ -202,6 +202,8 @@ describe('AssetDetailPage', () => {
 
     expect(await screen.findByText('模型：support-chat')).toBeInTheDocument();
     expect(screen.getByText('8192')).toBeInTheDocument();
+    expect(screen.getByText('Support Chat')).toBeInTheDocument();
+    expect(screen.queryByText('能力')).not.toBeInTheDocument();
     expect(screen.queryByText(/全部版本/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /编\s*辑/ }));

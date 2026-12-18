@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { AssetDefinition } from './types';
-import { isChannelDefinition, isProviderDefinition } from './types';
+import {
+  isChannelDefinition,
+  isModelDefinition,
+  isProviderDefinition,
+  isRouteDefinition,
+} from './types';
+
+const model = {
+  display_name: 'Support Chat',
+  max_context_tokens: 8192,
+  max_request_bytes: 4096,
+} as AssetDefinition;
 
 const provider = {
   display_name: 'Provider A',
@@ -16,7 +27,20 @@ const channel = {
   models: [],
 } as AssetDefinition;
 
+const route = {
+  model_id: 'model-1',
+  candidates: [],
+} as AssetDefinition;
+
 describe('asset definition guards', () => {
+  it('recognizes a Model by its limits without capability fields', () => {
+    expect(isModelDefinition(model)).toBe(true);
+    expect(isModelDefinition(provider)).toBe(false);
+    expect(isModelDefinition(channel)).toBe(false);
+    expect(isModelDefinition(route)).toBe(false);
+    expect(isRouteDefinition(route)).toBe(true);
+  });
+
   it('recognizes Provider connection fields on Provider only', () => {
     expect(isProviderDefinition(provider)).toBe(true);
     expect(isChannelDefinition(provider)).toBe(false);

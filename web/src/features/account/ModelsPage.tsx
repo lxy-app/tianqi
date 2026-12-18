@@ -1,4 +1,4 @@
-import { Alert, Card, Descriptions, Empty, Space, Tag } from 'antd';
+import { Alert, Card, Descriptions, Empty, Space, Typography } from 'antd';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { CopyButton } from './CopyButton';
 import { buildMessagesCurl } from './modelsCurl';
@@ -24,8 +24,10 @@ function ModelCard({ model }: { model: AccountModel }) {
     <Card
       title={
         <Space wrap>
-          <span>{model.name}</span>
-          <Tag color="blue">文本对话</Tag>
+          <span>{model.display_name || model.name}</span>
+          {model.display_name ? (
+            <Typography.Text type="secondary">{model.name}</Typography.Text>
+          ) : null}
         </Space>
       }
     >

@@ -42,7 +42,7 @@ async fn json_body(response: Response) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn ordinary_user_can_list_only_authorized_enabled_text_chat_models() {
+async fn ordinary_user_can_list_only_authorized_enabled_models() {
     let (state, token) = authenticated_governance_state(&[]);
     let app = build_router(state);
 
@@ -53,13 +53,15 @@ async fn ordinary_user_can_list_only_authorized_enabled_text_chat_models() {
     let items = value["items"].as_array().expect("model items");
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["name"], "alpha-chat");
+    assert_eq!(items[0]["display_name"], "Alpha Chat");
     assert_eq!(items[0]["max_context_tokens"], 32_000);
     assert_eq!(items[0]["max_request_bytes"], 262_144);
     assert_eq!(items[1]["name"], "zeta-chat");
+    assert!(items[1]["display_name"].is_null());
     assert_eq!(items[1]["max_context_tokens"], 64_000);
     assert_eq!(items[1]["max_request_bytes"], 1_048_576);
     for item in items {
-        assert_eq!(item.as_object().expect("model object").len(), 3);
+        assert_eq!(item.as_object().expect("model object").len(), 4);
         for field in [
             "id",
             "provider",
@@ -72,7 +74,7 @@ async fn ordinary_user_can_list_only_authorized_enabled_text_chat_models() {
         }
     }
     let serialized = value.to_string();
-    for filtered in ["ungranted-chat", "disabled-chat", "non-text-chat"] {
+    for filtered in ["ungranted-chat", "disabled-chat"] {
         assert!(!serialized.contains(filtered));
     }
 

@@ -13,7 +13,7 @@ use crate::{
     },
     domain::asset::{
         Asset, AssetDefinition, AssetKind, ChannelDefinition, ChannelModelDefinition,
-        InputModality, ModelCapability, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
+        InputModality, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
         ProviderModelDefinition, ProviderProtocol, ProviderReasoning, ReasoningLevel,
         ReasoningLevelKey, RouteCandidate, RouteDefinition,
     },
@@ -51,28 +51,6 @@ impl From<AssetStatusDto> for AssetStatusFilter {
         match status {
             AssetStatusDto::Enabled => Self::Enabled,
             AssetStatusDto::Disabled => Self::Disabled,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ModelCapabilityDto {
-    TextChat,
-}
-
-impl From<ModelCapabilityDto> for ModelCapability {
-    fn from(capability: ModelCapabilityDto) -> Self {
-        match capability {
-            ModelCapabilityDto::TextChat => Self::TextChat,
-        }
-    }
-}
-
-impl From<ModelCapability> for ModelCapabilityDto {
-    fn from(capability: ModelCapability) -> Self {
-        match capability {
-            ModelCapability::TextChat => Self::TextChat,
         }
     }
 }
@@ -166,7 +144,7 @@ impl From<ReasoningLevelKey> for ReasoningLevelKeyDto {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateModelRequest {
     name: String,
-    capabilities: Vec<ModelCapabilityDto>,
+    display_name: Option<String>,
     #[schema(minimum = 1)]
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
@@ -176,7 +154,8 @@ pub(crate) struct CreateModelRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateModelRequest {
-    capabilities: Vec<ModelCapabilityDto>,
+    name: String,
+    display_name: Option<String>,
     #[schema(minimum = 1)]
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
@@ -353,7 +332,8 @@ pub(crate) trait CreateAssetRequest {
 }
 
 pub(crate) trait UpdateAssetRequest {
-    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError>;
+    /// The optional new asset name and the replacement definition.
+    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError>;
 }
 
 impl CreateAssetRequest for CreateModelRequest {
@@ -361,7 +341,7 @@ impl CreateAssetRequest for CreateModelRequest {
         Ok((
             self.name,
             AssetDefinition::Model(model_definition(
-                self.capabilities,
+                self.display_name,
                 self.max_context_tokens,
                 self.max_request_bytes,
             )),
@@ -370,12 +350,15 @@ impl CreateAssetRequest for CreateModelRequest {
 }
 
 impl UpdateAssetRequest for UpdateModelRequest {
-    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
-        Ok(AssetDefinition::Model(model_definition(
-            self.capabilities,
-            self.max_context_tokens,
-            self.max_request_bytes,
-        )))
+    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
+        Ok((
+            Some(self.name),
+            AssetDefinition::Model(model_definition(
+                self.display_name,
+                self.max_context_tokens,
+                self.max_request_bytes,
+            )),
+        ))
     }
 }
 
@@ -394,13 +377,16 @@ impl CreateAssetRequest for CreateProviderRequest {
 }
 
 impl UpdateAssetRequest for UpdateProviderRequest {
-    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
-        Ok(AssetDefinition::Provider(provider_definition(
-            self.display_name,
-            self.protocol,
-            self.base_url,
-            self.models,
-        )?))
+    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
+        Ok((
+            None,
+            AssetDefinition::Provider(provider_definition(
+                self.display_name,
+                self.protocol,
+                self.base_url,
+                self.models,
+            )?),
+        ))
     }
 }
 
@@ -419,13 +405,16 @@ impl CreateAssetRequest for CreateChannelRequest {
 }
 
 impl UpdateAssetRequest for UpdateChannelRequest {
-    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
-        Ok(AssetDefinition::Channel(channel_definition(
-            self.provider_id,
-            self.account_label,
-            self.plan_label,
-            self.models,
-        )?))
+    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
+        Ok((
+            None,
+            AssetDefinition::Channel(channel_definition(
+                self.provider_id,
+                self.account_label,
+                self.plan_label,
+                self.models,
+            )?),
+        ))
     }
 }
 
@@ -439,24 +428,21 @@ impl CreateAssetRequest for CreateRouteRequest {
 }
 
 impl UpdateAssetRequest for UpdateRouteRequest {
-    fn into_update(self) -> Result<AssetDefinition, AssetApplicationError> {
-        Ok(AssetDefinition::Route(route_definition(
-            self.model_id,
-            self.candidates,
-        )))
+    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
+        Ok((
+            None,
+            AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
+        ))
     }
 }
 
 fn model_definition(
-    capabilities: Vec<ModelCapabilityDto>,
+    display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
 ) -> ModelDefinition {
     ModelDefinition {
-        capabilities: capabilities
-            .into_iter()
-            .map(Into::into)
-            .collect::<BTreeSet<_>>(),
+        display_name: normalized_optional_text(display_name),
         max_context_tokens,
         max_request_bytes,
     }
@@ -603,7 +589,7 @@ const fn default_page_size() -> u64 {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct ModelDefinitionResponse {
-    capabilities: Vec<ModelCapabilityDto>,
+    display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
 }
@@ -611,11 +597,7 @@ pub(crate) struct ModelDefinitionResponse {
 impl From<ModelDefinition> for ModelDefinitionResponse {
     fn from(definition: ModelDefinition) -> Self {
         Self {
-            capabilities: definition
-                .capabilities
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            display_name: definition.display_name,
             max_context_tokens: definition.max_context_tokens,
             max_request_bytes: definition.max_request_bytes,
         }

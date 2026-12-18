@@ -685,6 +685,7 @@ export interface components {
             items: components["schemas"]["AccountModelResponse"][];
         };
         AccountModelResponse: {
+            display_name?: string | null;
             /** Format: int32 */
             max_context_tokens: number;
             /** Format: int32 */
@@ -942,7 +943,7 @@ export interface components {
             provider_id: string;
         };
         CreateModelRequest: {
-            capabilities: components["schemas"]["ModelCapabilityDto"][];
+            display_name?: string | null;
             /** Format: int32 */
             max_context_tokens: number;
             /** Format: int32 */
@@ -1039,10 +1040,8 @@ export interface components {
             system?: components["schemas"]["TextInput"] | null;
             tools?: components["schemas"]["ToolInput"][];
         };
-        /** @enum {string} */
-        ModelCapabilityDto: "text_chat";
         ModelDefinitionResponse: {
-            capabilities: components["schemas"]["ModelCapabilityDto"][];
+            display_name?: string | null;
             /** Format: int32 */
             max_context_tokens: number;
             /** Format: int32 */
@@ -1208,11 +1207,12 @@ export interface components {
             model_ids: string[];
         };
         UpdateModelRequest: {
-            capabilities: components["schemas"]["ModelCapabilityDto"][];
+            display_name?: string | null;
             /** Format: int32 */
             max_context_tokens: number;
             /** Format: int32 */
             max_request_bytes: number;
+            name: string;
         };
         UpdateProviderRequest: {
             base_url: string;
@@ -2419,7 +2419,7 @@ export interface operations {
                     "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
-            /** @description Invalid path, body, or model definition */
+            /** @description Invalid path, body, model name, or model definition */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2455,7 +2455,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Model references or concurrent change conflict */
+            /** @description Model name conflict, references, or concurrent change conflict */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -43,21 +43,22 @@ const columns: TableProps<AssetSummary>['columns'] = [
     title: '名称',
     dataIndex: 'name',
     key: 'name',
-    render: (name: string, asset) => (
-      <div className="asset-name-cell">
-        <Link to={`/admin/assets/${asset.kind}/${encodeURIComponent(asset.id)}`}>
-          {asset.kind === 'provider' && asset.display_name
-            ? asset.display_name
-            : name}
-        </Link>
-        {asset.kind === 'provider' && asset.display_name ? (
-          <span>{name}</span>
-        ) : null}
-        {asset.kind === 'channel' && asset.display_name ? (
-          <span>账号标签：{asset.display_name}</span>
-        ) : null}
-      </div>
-    ),
+    render: (name: string, asset) => {
+      const showsDisplayName =
+        (asset.kind === 'model' || asset.kind === 'provider') &&
+        Boolean(asset.display_name);
+      return (
+        <div className="asset-name-cell">
+          <Link to={`/admin/assets/${asset.kind}/${encodeURIComponent(asset.id)}`}>
+            {showsDisplayName ? asset.display_name : name}
+          </Link>
+          {showsDisplayName ? <span>{name}</span> : null}
+          {asset.kind === 'channel' && asset.display_name ? (
+            <span>账号标签：{asset.display_name}</span>
+          ) : null}
+        </div>
+      );
+    },
   },
   {
     title: '状态',

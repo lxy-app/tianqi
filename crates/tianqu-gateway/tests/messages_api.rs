@@ -82,7 +82,7 @@ async fn model_discovery_returns_only_authorized_models_and_paginates_by_logical
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["type"], "model");
     assert_eq!(items[0]["id"], "alpha-chat");
-    assert_eq!(items[0]["display_name"], "alpha-chat");
+    assert_eq!(items[0]["display_name"], "Alpha Chat");
     assert_eq!(items[0]["created_at"], "2023-11-14T22:13:20Z");
     assert_eq!(items[0]["context_window"], 32_000);
     assert_eq!(items[0].as_object().expect("model object").len(), 5);
@@ -99,6 +99,7 @@ async fn model_discovery_returns_only_authorized_models_and_paginates_by_logical
     let next = json_body(response).await;
     assert_eq!(next["has_more"], false);
     assert_eq!(next["data"][0]["id"], "zeta-chat");
+    assert_eq!(next["data"][0]["display_name"], "zeta-chat");
     assert_eq!(next["data"][0]["context_window"], 64_000);
 
     let response = app
@@ -118,7 +119,6 @@ async fn model_discovery_returns_only_authorized_models_and_paginates_by_logical
     for filtered in [
         "ungranted-chat",
         "disabled-chat",
-        "non-text-chat",
         "provider",
         "channel",
         "base_url",

@@ -182,7 +182,7 @@ const createdMutation: AssetMutationResponse = {
     created_at: '2026-12-12T03:00:00Z',
     updated_at: '2026-12-12T03:00:00Z',
     definition: {
-      capabilities: ['text_chat'],
+      display_name: null,
       max_context_tokens: 8192,
       max_request_bytes: 1024,
     },
@@ -250,15 +250,22 @@ describe('AssetsPage', () => {
     expect(await screen.findByText('暂无模型资产')).toBeInTheDocument();
   });
 
-  it('renders Provider display names and Channel records in their tabs', async () => {
+  it('renders model and Provider display names and Channel records in their tabs', async () => {
     const user = userEvent.setup();
     stubAssetApi({
-      models: () => jsonResponse(listResponse([])),
+      models: () =>
+        jsonResponse(listResponse([{ ...model, display_name: 'Support Chat' }])),
       providers: () => jsonResponse(listResponse([providerSummary])),
       channels: () => jsonResponse(listResponse([channelSummary])),
     });
     renderPage(['viewer']);
-    await screen.findByText('暂无模型资产');
+
+    const modelLink = await screen.findByRole('link', { name: 'Support Chat' });
+    expect(modelLink).toHaveAttribute(
+      'href',
+      `/admin/assets/model/${model.id}`,
+    );
+    expect(screen.getByText('support-chat')).toBeInTheDocument();
 
     expect(screen.getByRole('tab', { name: '渠道' })).toBeInTheDocument();
 

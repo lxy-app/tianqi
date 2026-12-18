@@ -12,7 +12,7 @@ const MAX_MODEL_NAME_BYTES: usize = 64;
 const MAX_PROVIDER_BASE_URL_BYTES: usize = 2048;
 const MAX_PROVIDER_MODELS: usize = 500;
 const MAX_PROVIDER_MODEL_ID_BYTES: usize = 256;
-const MAX_PROVIDER_DISPLAY_NAME_CHARS: usize = 100;
+const MAX_DISPLAY_NAME_CHARS: usize = 100;
 const MAX_REASONING_LEVELS: usize = 8;
 const MAX_REASONING_VALUE_BYTES: usize = 100;
 const MAX_ROUTE_CANDIDATES: usize = 32;
@@ -41,11 +41,6 @@ impl AssetKind {
     pub(crate) fn from_str(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ModelCapability {
-    TextChat,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -212,28 +207,34 @@ impl ProviderModelDefinition {
     }
 }
 
+fn is_valid_display_name(value: &str) -> bool {
+    value == value.trim()
+        && !value.is_empty()
+        && value.chars().count() <= MAX_DISPLAY_NAME_CHARS
+        && !value.chars().any(char::is_control)
+}
+
 fn validate_provider_display_name(value: &str) -> Result<(), AssetError> {
-    if value != value.trim()
-        || value.is_empty()
-        || value.chars().count() > MAX_PROVIDER_DISPLAY_NAME_CHARS
-        || value.chars().any(char::is_control)
-    {
-        return Err(AssetError::InvalidProviderDisplayName);
+    if is_valid_display_name(value) {
+        Ok(())
+    } else {
+        Err(AssetError::InvalidProviderDisplayName)
     }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ModelDefinition {
-    pub(crate) capabilities: BTreeSet<ModelCapability>,
+    pub(crate) display_name: Option<String>,
     pub(crate) max_context_tokens: u32,
     pub(crate) max_request_bytes: u32,
 }
 
 impl ModelDefinition {
     pub(crate) fn validate(&self) -> Result<(), AssetError> {
-        if self.capabilities.is_empty() {
-            return Err(AssetError::EmptyModelCapabilities);
+        if let Some(display_name) = &self.display_name
+            && !is_valid_display_name(display_name)
+        {
+            return Err(AssetError::InvalidModelDisplayName);
         }
         if self.max_context_tokens == 0 {
             return Err(AssetError::InvalidContextTokenLimit);
@@ -242,10 +243,6 @@ impl ModelDefinition {
             return Err(AssetError::InvalidRequestByteLimit);
         }
         Ok(())
-    }
-
-    pub(crate) fn supports(&self, capability: ModelCapability) -> bool {
-        self.capabilities.contains(&capability)
     }
 }
 
@@ -618,6 +615,7 @@ impl Asset {
 
     pub(crate) fn update(
         &mut self,
+        name: Option<String>,
         definition: AssetDefinition,
         now: OffsetDateTime,
     ) -> Result<UpdatePlan, AssetError> {
@@ -627,14 +625,26 @@ impl Asset {
                 actual: definition.kind(),
             });
         }
+        if name.is_some() && self.kind != AssetKind::Model {
+            return Err(AssetError::RenameNotSupported { kind: self.kind });
+        }
+        if let Some(name) = &name {
+            validate_asset_name(self.kind, name)?;
+        }
         definition.validate()?;
-        let changed = self.definition != definition || self.disabled_at.is_some();
+        let new_name = name.as_deref().filter(|name| *name != self.name);
+        let changed =
+            new_name.is_some() || self.definition != definition || self.disabled_at.is_some();
         if changed {
+            if let Some(name) = new_name {
+                self.name = name.to_owned();
+            }
             self.definition = definition.clone();
             self.disabled_at = None;
             self.updated_at = now;
         }
         Ok(UpdatePlan {
+            name: new_name.map(str::to_owned),
             definition,
             changed,
         })
@@ -658,6 +668,8 @@ impl Asset {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct UpdatePlan {
+    /// The new asset name, set only when the update renames the asset.
+    pub(crate) name: Option<String>,
     pub(crate) definition: AssetDefinition,
     pub(crate) changed: bool,
 }
@@ -743,9 +755,6 @@ pub(crate) fn validate_route_definition(
         });
     };
     model_definition.validate()?;
-    if !model_definition.supports(ModelCapability::TextChat) {
-        return Err(AssetError::ModelTextChatRequired { model_id: model.id });
-    }
 
     if channels.len() != definition.candidates.len()
         || providers.len() != definition.candidates.len()
@@ -926,8 +935,8 @@ pub(crate) enum AssetError {
         expected: AssetKind,
         actual: AssetKind,
     },
-    #[error("model must declare at least one capability")]
-    EmptyModelCapabilities,
+    #[error("model display name is invalid")]
+    InvalidModelDisplayName,
     #[error("model max_context_tokens must be greater than zero")]
     InvalidContextTokenLimit,
     #[error("model max_request_bytes must be between 1 and 4194304")]
@@ -1091,8 +1100,8 @@ pub(crate) enum AssetError {
     CandidateChannelCountMismatch { expected: usize, actual: usize },
     #[error("asset {asset_id} is disabled")]
     DisabledAssetReference { asset_id: Uuid },
-    #[error("model {model_id} does not support text_chat")]
-    ModelTextChatRequired { model_id: Uuid },
+    #[error("{kind:?} assets cannot be renamed")]
+    RenameNotSupported { kind: AssetKind },
     #[error("another enabled route already exists for model {model_id}")]
     ConflictingEnabledRoute { model_id: Uuid },
     #[error("the complete asset snapshot is inconsistent")]
@@ -1109,7 +1118,7 @@ mod tests {
 
     fn model() -> AssetDefinition {
         AssetDefinition::Model(ModelDefinition {
-            capabilities: BTreeSet::from([ModelCapability::TextChat]),
+            display_name: None,
             max_context_tokens: 32_000,
             max_request_bytes: 1024 * 1024,
         })
@@ -1153,18 +1162,91 @@ mod tests {
         assert!(disabled.changed);
 
         let replacement = AssetDefinition::Model(ModelDefinition {
-            capabilities: BTreeSet::from([ModelCapability::TextChat]),
+            display_name: None,
             max_context_tokens: 64_000,
             max_request_bytes: 1024 * 1024,
         });
-        let plan = asset.update(replacement.clone(), now()).expect("update");
+        let plan = asset
+            .update(None, replacement.clone(), now())
+            .expect("update");
         assert!(plan.changed);
+        assert!(plan.name.is_none());
         assert_eq!(asset.definition, replacement);
         assert!(asset.disabled_at.is_none());
 
-        let unchanged = asset.update(replacement, now()).expect("no-op update");
+        let unchanged = asset
+            .update(None, replacement, now())
+            .expect("no-op update");
         assert!(!unchanged.changed);
         assert!(asset.disabled_at.is_none());
+    }
+
+    #[test]
+    fn model_update_can_rename_and_set_a_display_name() {
+        let mut asset = create(AssetKind::Model, "chat-default", model());
+        let renamed = AssetDefinition::Model(ModelDefinition {
+            display_name: Some("默认对话".to_owned()),
+            max_context_tokens: 32_000,
+            max_request_bytes: 1024 * 1024,
+        });
+        let plan = asset
+            .update(Some("chat-renamed".to_owned()), renamed.clone(), now())
+            .expect("rename");
+        assert!(plan.changed);
+        assert_eq!(plan.name.as_deref(), Some("chat-renamed"));
+        assert_eq!(asset.name, "chat-renamed");
+
+        let unchanged = asset
+            .update(Some("chat-renamed".to_owned()), renamed.clone(), now())
+            .expect("same name is not a rename");
+        assert!(!unchanged.changed);
+        assert!(unchanged.name.is_none());
+
+        for invalid in ["Chat Renamed", "chat renamed", "1chat", "chat/renamed"] {
+            assert!(
+                matches!(
+                    asset.update(Some(invalid.to_owned()), renamed.clone(), now()),
+                    Err(AssetError::InvalidModelName)
+                ),
+                "name should be rejected: {invalid}"
+            );
+        }
+        assert!(matches!(
+            asset.update(Some(String::new()), renamed.clone(), now()),
+            Err(AssetError::EmptyAssetName {
+                kind: AssetKind::Model
+            })
+        ));
+        assert_eq!(asset.name, "chat-renamed");
+
+        for invalid in [" padded ", "", "line\nbreak"] {
+            let definition = AssetDefinition::Model(ModelDefinition {
+                display_name: Some(invalid.to_owned()),
+                max_context_tokens: 32_000,
+                max_request_bytes: 1024 * 1024,
+            });
+            assert!(
+                matches!(
+                    asset.update(None, definition, now()),
+                    Err(AssetError::InvalidModelDisplayName)
+                ),
+                "display name should be rejected: {invalid}"
+            );
+        }
+
+        let mut provider = create(
+            AssetKind::Provider,
+            "primary",
+            provider_with_model(Uuid::new_v4()),
+        );
+        let definition = provider.definition.clone();
+        assert!(matches!(
+            provider.update(Some("other".to_owned()), definition, now()),
+            Err(AssetError::RenameNotSupported {
+                kind: AssetKind::Provider
+            })
+        ));
+        assert_eq!(provider.name, "primary");
     }
 
     #[test]

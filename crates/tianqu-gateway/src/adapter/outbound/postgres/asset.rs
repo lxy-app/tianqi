@@ -19,10 +19,9 @@ use crate::{
     domain::{
         asset::{
             Asset, AssetDefinition, AssetError, AssetKind, ChannelDefinition,
-            ChannelModelDefinition, DisablePlan, InputModality, ModelCapability, ModelDefinition,
-            ProviderBaseUrl, ProviderDefinition, ProviderModelDefinition, ProviderReasoning,
-            ReasoningLevel, ReasoningLevelKey, RouteCandidate, RouteDefinition, UpdatePlan,
-            validate_asset_name,
+            ChannelModelDefinition, DisablePlan, InputModality, ModelDefinition, ProviderBaseUrl,
+            ProviderDefinition, ProviderModelDefinition, ProviderReasoning, ReasoningLevel,
+            ReasoningLevelKey, RouteCandidate, RouteDefinition, UpdatePlan, validate_asset_name,
         },
         snapshot::{SnapshotAsset, SnapshotData},
     },
@@ -33,6 +32,7 @@ type AssetResult<T> = Result<T, AssetApplicationError>;
 const ASSET_LIST_FROM: &str = r#"
 FROM assets a
 JOIN tenants t ON t.id = a.tenant_id
+LEFT JOIN model_assets model ON model.asset_id = a.id
 LEFT JOIN provider_assets provider ON provider.asset_id = a.id
 LEFT JOIN channel_assets channel ON channel.asset_id = a.id
 "#;
@@ -61,7 +61,7 @@ struct AssetRow {
 
 #[derive(FromRow)]
 struct ModelDefinitionRow {
-    text_chat: bool,
+    display_name: Option<String>,
     max_context_tokens: i64,
     max_request_bytes: i64,
 }
@@ -226,7 +226,7 @@ async fn load_definition(
     match kind {
         AssetKind::Model => {
             let row = sqlx::query_as::<_, ModelDefinitionRow>(
-                "SELECT text_chat, max_context_tokens, max_request_bytes
+                "SELECT display_name, max_context_tokens, max_request_bytes
                  FROM model_assets
                  WHERE asset_id = $1",
             )
@@ -234,12 +234,8 @@ async fn load_definition(
             .fetch_one(&mut **transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-            let mut capabilities = BTreeSet::new();
-            if row.text_chat {
-                capabilities.insert(ModelCapability::TextChat);
-            }
             Ok(AssetDefinition::Model(ModelDefinition {
-                capabilities,
+                display_name: row.display_name,
                 max_context_tokens: u32::try_from(row.max_context_tokens)
                     .map_err(|_| AssetApplicationError::StoreUnavailable)?,
                 max_request_bytes: u32::try_from(row.max_request_bytes)
@@ -511,11 +507,11 @@ async fn insert_definition(
             require_one_row(
                 sqlx::query(
                     "INSERT INTO model_assets (
-                        asset_id, text_chat, max_context_tokens, max_request_bytes
+                        asset_id, display_name, max_context_tokens, max_request_bytes
                      ) VALUES ($1, $2, $3, $4)",
                 )
                 .bind(asset_id)
-                .bind(model.capabilities.contains(&ModelCapability::TextChat))
+                .bind(&model.display_name)
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
                 .execute(&mut **transaction)
@@ -795,11 +791,11 @@ async fn update_definition(
             require_one_row(
                 sqlx::query(
                     "UPDATE model_assets
-                     SET text_chat = $2, max_context_tokens = $3, max_request_bytes = $4
+                     SET display_name = $2, max_context_tokens = $3, max_request_bytes = $4
                      WHERE asset_id = $1",
                 )
                 .bind(asset_id)
-                .bind(model.capabilities.contains(&ModelCapability::TextChat))
+                .bind(&model.display_name)
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
                 .execute(&mut **transaction)
@@ -1073,7 +1069,8 @@ impl AssetStore for PostgresStore {
 
         let mut items = QueryBuilder::<Postgres>::new(
             "SELECT a.id, a.kind, a.name,
-                    COALESCE(provider.display_name, channel.account_label) AS display_name,
+                    COALESCE(provider.display_name, channel.account_label, model.display_name)
+                        AS display_name,
                     a.disabled_at,
                     a.created_at, a.updated_at ",
         );
@@ -1280,29 +1277,53 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             return self.current_asset().await;
         }
         let now = OffsetDateTime::now_utc();
-        update_definition(&mut self.transaction, self.asset_id, &plan.definition).await?;
+        let previous_name = match &plan.name {
+            Some(_) => Some(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT name FROM assets WHERE id = $1 AND kind = $2",
+                )
+                .bind(self.asset_id)
+                .bind(self.kind.as_str())
+                .fetch_one(&mut *self.transaction)
+                .await
+                .map_err(|_| AssetApplicationError::StoreUnavailable)?,
+            ),
+            None => None,
+        };
         require_one_row(
             sqlx::query(
                 "UPDATE assets
-                 SET disabled_at = NULL, updated_at = $3
+                 SET name = COALESCE($3, name), disabled_at = NULL, updated_at = $4
                  WHERE id = $1 AND kind = $2",
             )
             .bind(self.asset_id)
             .bind(self.kind.as_str())
+            .bind(plan.name.as_deref())
             .bind(now)
             .execute(&mut *self.transaction)
             .await
-            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .map_err(|error| {
+                if is_constraint_violation(&error, "assets_tenant_kind_name_key") {
+                    AssetApplicationError::NameConflict
+                } else {
+                    AssetApplicationError::StoreUnavailable
+                }
+            })?
             .rows_affected(),
         )?;
+        update_definition(&mut self.transaction, self.asset_id, &plan.definition).await?;
         self.advance_change().await?;
         let asset = self.current_asset().await?;
+        let mut details = audit_details(&context, &asset, true);
+        if let Some(previous_name) = previous_name {
+            details.insert("previous_name".to_owned(), previous_name.into());
+        }
         record_audit(
             &mut self.transaction,
             "asset.update",
             &context,
             now,
-            audit_details(&context, &asset, true),
+            details,
         )
         .await?;
         Ok(asset)
@@ -1823,7 +1844,7 @@ mod tests {
 
     fn model_definition(max_context_tokens: u32) -> AssetDefinition {
         AssetDefinition::Model(ModelDefinition {
-            capabilities: BTreeSet::from([ModelCapability::TextChat]),
+            display_name: None,
             max_context_tokens,
             max_request_bytes: 1024 * 1024,
         })
@@ -1998,6 +2019,7 @@ mod tests {
                 &principal,
                 AssetKind::Model,
                 model.id,
+                None,
                 model_definition(64_000),
                 "req-update".to_owned(),
             )
@@ -2039,6 +2061,7 @@ mod tests {
                 &principal,
                 AssetKind::Provider,
                 provider.id,
+                None,
                 provider.definition.clone(),
                 "req-reenable".to_owned(),
             )
@@ -2133,6 +2156,7 @@ mod tests {
                 &principal,
                 AssetKind::Channel,
                 channel.id,
+                None,
                 AssetDefinition::Channel(channel_def),
                 "req-empty-channel".to_owned(),
             )
@@ -2145,6 +2169,133 @@ mod tests {
             snapshot.select_route("chat-default", 0).err(),
             Some(SnapshotResolveError::RouteUnavailable)
         );
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
+    async fn model_rename_is_unique_audited_and_visible_in_the_snapshot() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        let service = service(database.store.clone(), notifier.clone());
+        let model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-default",
+            model_definition(32_000),
+        )
+        .await;
+        let other = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-other",
+            model_definition(32_000),
+        )
+        .await;
+
+        let conflict = service
+            .update_asset(
+                &principal,
+                AssetKind::Model,
+                model.id,
+                Some("chat-other".to_owned()),
+                model_definition(32_000),
+                "req-conflict".to_owned(),
+            )
+            .await
+            .expect_err("duplicate model name");
+        assert_eq!(conflict, AssetApplicationError::NameConflict);
+        assert_eq!(revision(&database).await, 2);
+        assert_eq!(audit_count(&database, "asset.update").await, 0);
+
+        let renamed_definition = AssetDefinition::Model(ModelDefinition {
+            display_name: Some("默认对话".to_owned()),
+            max_context_tokens: 32_000,
+            max_request_bytes: 1024 * 1024,
+        });
+        let renamed = service
+            .update_asset(
+                &principal,
+                AssetKind::Model,
+                model.id,
+                Some("chat-renamed".to_owned()),
+                renamed_definition,
+                "req-rename".to_owned(),
+            )
+            .await
+            .expect("rename model");
+        assert!(renamed.changed);
+        assert_eq!(renamed.asset.name, "chat-renamed");
+        let AssetDefinition::Model(definition) = &renamed.asset.definition else {
+            panic!("model definition");
+        };
+        assert_eq!(definition.display_name.as_deref(), Some("默认对话"));
+
+        let details_text = sqlx::query_scalar::<_, String>(
+            "SELECT details::text FROM audit_events
+             WHERE event_type = 'asset.update' AND request_id = 'req-rename'",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("read rename audit");
+        let details: Value = serde_json::from_str(&details_text).expect("structured audit JSON");
+        assert_eq!(details["name"], "chat-renamed");
+        assert_eq!(details["previous_name"], "chat-default");
+
+        let data = database.store.load_snapshot().await.expect("load snapshot");
+        assert_eq!(data.revision, 3);
+        let names = data
+            .assets
+            .iter()
+            .map(|asset| asset.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"chat-renamed"));
+        assert!(!names.contains(&"chat-default"));
+
+        let invalid = service
+            .update_asset(
+                &principal,
+                AssetKind::Model,
+                other.id,
+                Some("Chat Invalid".to_owned()),
+                model_definition(32_000),
+                "req-invalid".to_owned(),
+            )
+            .await
+            .expect_err("invalid model name");
+        assert!(matches!(
+            invalid,
+            AssetApplicationError::InvalidDefinition(AssetError::InvalidModelName)
+        ));
+
+        let provider = create(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "primary",
+            provider_definition().0,
+        )
+        .await;
+        let provider_rename = service
+            .update_asset(
+                &principal,
+                AssetKind::Provider,
+                provider.id,
+                Some("other".to_owned()),
+                provider.definition.clone(),
+                "req-provider-rename".to_owned(),
+            )
+            .await
+            .expect_err("only models can be renamed");
+        assert!(matches!(
+            provider_rename,
+            AssetApplicationError::InvalidDefinition(AssetError::RenameNotSupported {
+                kind: AssetKind::Provider
+            })
+        ));
         database.cleanup().await;
     }
 
@@ -2177,6 +2328,7 @@ mod tests {
                         &principal,
                         AssetKind::Model,
                         model.id,
+                        None,
                         model_definition(64_000),
                         "req-first".to_owned(),
                     )
@@ -2194,6 +2346,7 @@ mod tests {
                         &principal,
                         AssetKind::Model,
                         model.id,
+                        None,
                         model_definition(64_000),
                         "req-second".to_owned(),
                     )
@@ -2294,8 +2447,9 @@ mod tests {
                     &principal,
                     AssetKind::Channel,
                     channel.id,
+                    None,
                     AssetDefinition::Channel(changed.clone()),
-                    "req-switch-origin-blocked".to_owned(),
+                    "req-switch-origin-blocked".to_owned()
                 )
                 .await
                 .err(),
@@ -2315,6 +2469,7 @@ mod tests {
                 &principal,
                 AssetKind::Channel,
                 channel.id,
+                None,
                 AssetDefinition::Channel(changed),
                 "req-switch-provider".to_owned(),
             )
@@ -2477,8 +2632,9 @@ mod tests {
                     &principal,
                     AssetKind::Provider,
                     provider.id,
+                    None,
                     AssetDefinition::Provider(changed.clone()),
-                    "req-origin-blocked".to_owned(),
+                    "req-origin-blocked".to_owned()
                 )
                 .await
                 .err(),
@@ -2512,8 +2668,9 @@ mod tests {
                     &principal,
                     AssetKind::Provider,
                     provider.id,
+                    None,
                     AssetDefinition::Provider(changed.clone()),
-                    "req-origin-still-blocked".to_owned(),
+                    "req-origin-still-blocked".to_owned()
                 )
                 .await
                 .err(),
@@ -2535,6 +2692,7 @@ mod tests {
                 &principal,
                 AssetKind::Provider,
                 provider.id,
+                None,
                 AssetDefinition::Provider(changed),
                 "req-origin-change".to_owned(),
             )

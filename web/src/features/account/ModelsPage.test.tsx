@@ -33,6 +33,7 @@ describe('ModelsPage', () => {
       items: [
         {
           name: 'demo-model',
+          display_name: 'Demo Model',
           max_context_tokens: 128_000,
           max_request_bytes: 2 * 1024 * 1024,
         },
@@ -40,10 +41,10 @@ describe('ModelsPage', () => {
     });
     renderWithProviders(<ModelsPage />);
 
-    expect(await screen.findByText('demo-model')).toBeInTheDocument();
+    expect(await screen.findByText('Demo Model')).toBeInTheDocument();
+    expect(screen.getByText('demo-model')).toBeInTheDocument();
     expect(screen.getByText('已授权模型')).toBeInTheDocument();
     expect(screen.getByText(/不代表上游连通性或实际可调用性已经验证/)).toBeInTheDocument();
-    expect(screen.getByText('文本对话')).toBeInTheDocument();
     expect(screen.getByText('128,000 Token')).toBeInTheDocument();
     expect(screen.getByText('最大 2 MiB')).toBeInTheDocument();
 

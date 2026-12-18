@@ -1487,7 +1487,7 @@
             }
           },
           "400": {
-            "description": "Invalid path, body, or model definition",
+            "description": "Invalid path, body, model name, or model definition",
             "content": {
               "application/json": {
                 "schema": {
@@ -1527,7 +1527,7 @@
             }
           },
           "409": {
-            "description": "Model references or concurrent change conflict",
+            "description": "Model name conflict, references, or concurrent change conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -4155,6 +4155,12 @@
           "max_request_bytes"
         ],
         "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "max_context_tokens": {
             "type": "integer",
             "format": "int32",
@@ -5138,16 +5144,15 @@
         "type": "object",
         "required": [
           "name",
-          "capabilities",
           "max_context_tokens",
           "max_request_bytes"
         ],
         "properties": {
-          "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ModelCapabilityDto"
-            }
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "max_context_tokens": {
             "type": "integer",
@@ -5550,25 +5555,18 @@
         },
         "additionalProperties": false
       },
-      "ModelCapabilityDto": {
-        "type": "string",
-        "enum": [
-          "text_chat"
-        ]
-      },
       "ModelDefinitionResponse": {
         "type": "object",
         "required": [
-          "capabilities",
           "max_context_tokens",
           "max_request_bytes"
         ],
         "properties": {
-          "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ModelCapabilityDto"
-            }
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "max_context_tokens": {
             "type": "integer",
@@ -6209,16 +6207,16 @@
       "UpdateModelRequest": {
         "type": "object",
         "required": [
-          "capabilities",
+          "name",
           "max_context_tokens",
           "max_request_bytes"
         ],
         "properties": {
-          "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ModelCapabilityDto"
-            }
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "max_context_tokens": {
             "type": "integer",
@@ -6230,6 +6228,9 @@
             "format": "int32",
             "maximum": 4194304,
             "minimum": 1
+          },
+          "name": {
+            "type": "string"
           }
         },
         "additionalProperties": false

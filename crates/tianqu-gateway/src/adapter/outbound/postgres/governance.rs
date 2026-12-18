@@ -21,6 +21,7 @@ type GovernanceResult<T> = Result<T, LlmError>;
 struct AccountModelRow {
     id: Uuid,
     name: String,
+    display_name: Option<String>,
     created_at: OffsetDateTime,
     max_context_tokens: i64,
     max_request_bytes: i64,
@@ -33,6 +34,7 @@ impl TryFrom<AccountModelRow> for AccountModelView {
         Ok(Self {
             id: row.id,
             name: row.name,
+            display_name: row.display_name,
             created_at: row.created_at,
             max_context_tokens: u32::try_from(row.max_context_tokens)
                 .map_err(|_| LlmError::StoreUnavailable)?,
@@ -203,7 +205,8 @@ async fn record_audit(
 impl GovernanceStore for PostgresStore {
     async fn account_models(&self, user_id: Uuid) -> GovernanceResult<Vec<AccountModelView>> {
         sqlx::query_as::<_, AccountModelRow>(
-            "SELECT DISTINCT a.id, a.name, a.created_at, m.max_context_tokens, m.max_request_bytes
+            "SELECT DISTINCT a.id, a.name, m.display_name, a.created_at,
+                    m.max_context_tokens, m.max_request_bytes
              FROM users u
              JOIN user_group_memberships ugm ON ugm.user_id = u.id
              JOIN \"groups\" g ON g.id = ugm.group_id AND g.tenant_id = u.tenant_id
@@ -216,7 +219,6 @@ impl GovernanceStore for PostgresStore {
                AND u.status = 'active'
                AND a.kind = 'model'
                AND a.disabled_at IS NULL
-               AND m.text_chat
              ORDER BY a.name, a.id",
         )
         .bind(user_id)
@@ -781,7 +783,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn account_models_enforces_authorization_tenant_capability_and_ordering() {
+    async fn account_models_enforces_authorization_tenant_and_ordering() {
         let database = TestDatabase::new().await;
         let default_tenant = Uuid::from_u128(1);
         let other_tenant = Uuid::from_u128(0x1000);
@@ -794,7 +796,6 @@ mod tests {
         let zeta = Uuid::from_u128(0x4002);
         let ungranted = Uuid::from_u128(0x4003);
         let disabled = Uuid::from_u128(0x4004);
-        let non_text = Uuid::from_u128(0x4005);
         let cross_tenant_group_model = Uuid::from_u128(0x4006);
         let other_tenant_model = Uuid::from_u128(0x4007);
 
@@ -851,19 +852,17 @@ mod tests {
             "INSERT INTO assets (
                 id, tenant_id, kind, name, disabled_at, created_at, updated_at
              ) VALUES
-                ($1, $8, 'model', 'alpha-chat', NULL, NOW(), NOW()),
-                ($2, $8, 'model', 'zeta-chat', NULL, NOW(), NOW()),
-                ($3, $8, 'model', 'ungranted-chat', NULL, NOW(), NOW()),
-                ($4, $8, 'model', 'disabled-chat', NOW(), NOW(), NOW()),
-                ($5, $8, 'model', 'non-text-chat', NULL, NOW(), NOW()),
-                ($6, $8, 'model', 'cross-tenant-group-chat', NULL, NOW(), NOW()),
-                ($7, $9, 'model', 'other-tenant-chat', NULL, NOW(), NOW())",
+                ($1, $7, 'model', 'alpha-chat', NULL, NOW(), NOW()),
+                ($2, $7, 'model', 'zeta-chat', NULL, NOW(), NOW()),
+                ($3, $7, 'model', 'ungranted-chat', NULL, NOW(), NOW()),
+                ($4, $7, 'model', 'disabled-chat', NOW(), NOW(), NOW()),
+                ($5, $7, 'model', 'cross-tenant-group-chat', NULL, NOW(), NOW()),
+                ($6, $8, 'model', 'other-tenant-chat', NULL, NOW(), NOW())",
         )
         .bind(alpha)
         .bind(zeta)
         .bind(ungranted)
         .bind(disabled)
-        .bind(non_text)
         .bind(cross_tenant_group_model)
         .bind(other_tenant_model)
         .bind(default_tenant)
@@ -872,29 +871,21 @@ mod tests {
         .await
         .expect("insert model assets");
 
-        // Current migrations require text_chat=true. Relax only this disposable
-        // schema to exercise the production query's defense for a false/legacy row.
-        sqlx::query("ALTER TABLE model_assets DROP CONSTRAINT model_assets_text_chat_check")
-            .execute(&database.store.pool)
-            .await
-            .expect("relax text_chat constraint in isolated schema");
         sqlx::query(
             "INSERT INTO model_assets (
-                asset_id, text_chat, max_context_tokens, max_request_bytes
+                asset_id, display_name, max_context_tokens, max_request_bytes
              ) VALUES
-                ($1, true, 32000, 262144),
-                ($2, true, 64000, 1048576),
-                ($3, true, 32000, 262144),
-                ($4, true, 32000, 262144),
-                ($5, false, 32000, 262144),
-                ($6, true, 32000, 262144),
-                ($7, true, 32000, 262144)",
+                ($1, 'Alpha Chat', 32000, 262144),
+                ($2, NULL, 64000, 1048576),
+                ($3, NULL, 32000, 262144),
+                ($4, NULL, 32000, 262144),
+                ($5, NULL, 32000, 262144),
+                ($6, NULL, 32000, 262144)",
         )
         .bind(alpha)
         .bind(zeta)
         .bind(ungranted)
         .bind(disabled)
-        .bind(non_text)
         .bind(cross_tenant_group_model)
         .bind(other_tenant_model)
         .execute(&database.store.pool)
@@ -906,10 +897,9 @@ mod tests {
                 ($2, $4, NOW()),
                 ($2, $5, NOW()),
                 ($1, $6, NOW()),
-                ($1, $7, NOW()),
+                ($3, $7, NOW()),
                 ($3, $8, NOW()),
-                ($3, $9, NOW()),
-                ($1, $9, NOW())",
+                ($1, $8, NOW())",
         )
         .bind(first_group)
         .bind(second_group)
@@ -917,7 +907,6 @@ mod tests {
         .bind(alpha)
         .bind(zeta)
         .bind(disabled)
-        .bind(non_text)
         .bind(cross_tenant_group_model)
         .bind(other_tenant_model)
         .execute(&database.store.pool)
@@ -935,6 +924,7 @@ mod tests {
                 AccountModelView {
                     id: alpha,
                     name: "alpha-chat".to_owned(),
+                    display_name: Some("Alpha Chat".to_owned()),
                     created_at: models[0].created_at,
                     max_context_tokens: 32_000,
                     max_request_bytes: 262_144,
@@ -942,12 +932,13 @@ mod tests {
                 AccountModelView {
                     id: zeta,
                     name: "zeta-chat".to_owned(),
+                    display_name: None,
                     created_at: models[1].created_at,
                     max_context_tokens: 64_000,
                     max_request_bytes: 1_048_576,
                 },
             ],
-            "only distinct authorized same-tenant enabled text-chat models are returned in order"
+            "only distinct authorized same-tenant enabled models are returned in order"
         );
         assert!(
             database

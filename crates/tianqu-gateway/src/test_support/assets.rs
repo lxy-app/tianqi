@@ -220,6 +220,7 @@ impl AssetStore for MemoryAssetStore {
                 kind: asset.kind,
                 name: asset.name.clone(),
                 display_name: match &asset.definition {
+                    AssetDefinition::Model(model) => model.display_name.clone(),
                     AssetDefinition::Provider(provider) => provider.display_name.clone(),
                     AssetDefinition::Channel(channel) => channel.account_label.clone(),
                     _ => None,
@@ -413,8 +414,17 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         plan: UpdatePlan,
     ) -> Result<Asset, AssetApplicationError> {
         let now = OffsetDateTime::now_utc();
+        if let Some(name) = &plan.name
+            && self
+                .working
+                .assets
+                .values()
+                .any(|asset| asset.id != self.id && asset.kind == self.kind && asset.name == *name)
+        {
+            return Err(AssetApplicationError::NameConflict);
+        }
         let asset = self.asset_mut()?;
-        asset.update(plan.definition, now)?;
+        asset.update(plan.name, plan.definition, now)?;
         self.advance_change();
         self.current_asset()
     }

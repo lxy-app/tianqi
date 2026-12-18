@@ -58,7 +58,7 @@ function asset(kind: AssetKind, definition: AssetDefinition): Asset {
 
 const modelMutation: AssetMutationResponse = {
   asset: asset('model', {
-    capabilities: ['text_chat'],
+    display_name: null,
     max_context_tokens: 8192,
     max_request_bytes: 1024,
   }),
@@ -245,7 +245,7 @@ async function fillValidModel(
   user: ReturnType<typeof userEvent.setup>,
   name = 'deep-model',
 ) {
-  await user.type(screen.getByLabelText('名称'), name);
+  await user.type(screen.getByLabelText('模型 ID'), name);
   await user.type(screen.getByLabelText('最大上下文 Token 数'), '8192');
   await user.type(screen.getByLabelText('最大请求字节数'), '1024');
 }
@@ -362,7 +362,7 @@ describe('AssetFormModal', () => {
   it('validates positive integers and the 4 MiB request limit before creating a model', async () => {
     const user = userEvent.setup();
     renderModal();
-    await user.type(screen.getByLabelText('名称'), 'invalid-model');
+    await user.type(screen.getByLabelText('模型 ID'), 'invalid-model');
     await user.type(screen.getByLabelText('最大上下文 Token 数'), '0');
     await user.type(screen.getByLabelText('最大请求字节数'), '4194305');
 
@@ -388,17 +388,18 @@ describe('AssetFormModal', () => {
     expect(createAssetMock).not.toHaveBeenCalled();
   });
 
-  it('creates a model with the fixed capability and exact numeric request body', async () => {
+  it('creates a model with its ID, display name, and exact numeric request body', async () => {
     const user = userEvent.setup();
     const { onClose, onSuccess } = renderModal();
     await fillValidModel(user, '  deep-model  ');
+    await user.type(screen.getByLabelText('模型名称'), '  Deep Model  ');
 
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledWith(modelMutation));
     expect(createAssetMock).toHaveBeenCalledWith('model', {
       name: 'deep-model',
-      capabilities: ['text_chat'],
+      display_name: 'Deep Model',
       max_context_tokens: 8192,
       max_request_bytes: 1024,
     });
@@ -406,19 +407,23 @@ describe('AssetFormModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('edits an existing model with its current definition and no version fields', async () => {
+  it('edits an existing model with its current ID, display name, and no version fields', async () => {
     const user = userEvent.setup();
-    const existing = asset('model', {
-      capabilities: ['text_chat'],
-      max_context_tokens: 32_768,
-      max_request_bytes: 65_536,
-    });
+    const existing = {
+      ...asset('model', {
+        display_name: 'Existing Model',
+        max_context_tokens: 32_768,
+        max_request_bytes: 65_536,
+      }),
+      name: 'existing-model',
+    };
     const { onSuccess } = renderModal({
       mode: 'edit',
       asset: existing,
     });
 
-    expect(screen.getByLabelText('名称')).toHaveDisplayValue('Existing model');
+    expect(screen.getByLabelText('模型 ID')).toHaveDisplayValue('existing-model');
+    expect(screen.getByLabelText('模型名称')).toHaveDisplayValue('Existing Model');
     expect(screen.getByLabelText('最大上下文 Token 数')).toHaveDisplayValue(
       '32768',
     );
@@ -427,14 +432,54 @@ describe('AssetFormModal', () => {
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(updateAssetMock).toHaveBeenCalledWith('model', 'model-1', {
-      capabilities: ['text_chat'],
+      name: 'existing-model',
+      display_name: 'Existing Model',
       max_context_tokens: 32_768,
       max_request_bytes: 65_536,
     });
     const body = updateAssetMock.mock.calls[0][2];
-    expect(body).not.toHaveProperty('name');
     expect(body).not.toHaveProperty('version');
     expect(body).not.toHaveProperty('source_state');
+    expect(body).not.toHaveProperty('capabilities');
+  });
+
+  it('renames a model in edit mode and rejects IDs outside the logical model pattern', async () => {
+    const user = userEvent.setup();
+    const existing = {
+      ...asset('model', {
+        display_name: null,
+        max_context_tokens: 32_768,
+        max_request_bytes: 65_536,
+      }),
+      name: 'existing-model',
+    };
+    renderModal({ mode: 'edit', asset: existing });
+
+    const idInput = screen.getByLabelText('模型 ID');
+    expect(idInput).toBeEnabled();
+    await user.clear(idInput);
+    await user.type(idInput, 'Renamed Model');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    expect(
+      await screen.findByText(
+        '模型 ID 必须以小写字母开头，只能包含小写字母、数字、点、下划线和连字符，最长 64 个字符。',
+      ),
+    ).toBeInTheDocument();
+    expect(updateAssetMock).not.toHaveBeenCalled();
+
+    await user.clear(idInput);
+    await user.type(idInput, 'renamed-model');
+    await user.type(screen.getByLabelText('模型名称'), 'Renamed Model');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    await vi.waitFor(() => expect(updateAssetMock).toHaveBeenCalledTimes(1));
+    expect(updateAssetMock).toHaveBeenCalledWith('model', 'model-1', {
+      name: 'renamed-model',
+      display_name: 'Renamed Model',
+      max_context_tokens: 32_768,
+      max_request_bytes: 65_536,
+    });
   });
 
   it('requires a fixed Base URL before creating a provider', async () => {
@@ -1284,7 +1329,7 @@ describe('AssetFormModal', () => {
 
     expect(await screen.findByText('Asset store unavailable.')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByLabelText('名称')).toHaveDisplayValue('deep-model');
+    expect(screen.getByLabelText('模型 ID')).toHaveDisplayValue('deep-model');
     expect(screen.getByLabelText('最大上下文 Token 数')).toHaveDisplayValue(
       '8192',
     );

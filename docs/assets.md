@@ -4,19 +4,19 @@
 
 ## 资产定义
 
-- `ModelAsset`：稳定逻辑模型名、文本对话能力、上下文 Token 限制和最大请求报文；最大请求报文不能超过 4 MiB。
+- `ModelAsset`：逻辑模型 ID、可选模型名称、上下文 Token 限制和最大请求报文；最大请求报文不能超过 4 MiB。逻辑模型 ID 匹配 `[a-z][a-z0-9._-]{0,63}`，同租户内唯一，可在编辑时修改；模型名称只用于展示，不参与调用。模型定义不保存能力标记，所有逻辑模型都是文本对话模型。
 - `ProviderAsset`：稳定名称、可选显示名称、唯一的 `anthropic_messages` 或 `openai_compatible` 协议、固定 Base URL 和供应商模型目录，不保存 API Key 或凭证状态。一个 Provider 的所有 Channel 共享同一协议和 Base URL。每个供应商模型记录稳定 `provider_model_id`、默认 `upstream_model`、上下文窗口、最大输出、输入类型和可选推理档位。
 - `ChannelAsset`：稳定名称、所属 Provider、可选 `account_label` / `plan_label`，以及有序的渠道模型目录，不单独保存协议或 Base URL。渠道模型记录稳定 `channel_model_id`、所属 `provider_model_id`、实际发送的 `upstream_model`、是否禁用和目录顺序。渠道模型必须引用所属 Provider 当前目录中的 `provider_model_id`；同一渠道内 `channel_model_id`、`provider_model_id`、`upstream_model` 和 `position` 均不能重复，最多 500 个渠道模型。渠道可以切换 Provider；同一次更新必须把所有保留的 `channel_model_id` 重绑到新 Provider 目录中的模型。未切换 Provider 时，已有 `channel_model_id` 的 `provider_model_id` 绑定不可修改。
 - `ChannelCredential`：渠道下的上游 API Key，不属于资产定义。每个渠道可以保存多条凭证，`label` 是渠道内稳定的唯一标识；凭证由服务端全局主密钥加密后存入 PostgreSQL，明文和密文都不出现在资产或凭证响应中。
 - `RoutePolicy`：稳定名称、逻辑模型资产引用和有序渠道候选。候选引用 `channel_id` 和 `channel_model_id`；新保存必须绑定、权重为正整数且同一路由不能重复渠道，权重总和不要求等于 100。`channel_model_id` 为 NULL 的候选（旧数据或渠道模型被删除后）仍可读取，但会被快照排除且不能用于转发。
 
-所有资产属于 PostgreSQL 中的 `default` 单租户。名称在资产生命周期内稳定；每个资产只有一份当前定义，创建和编辑都直接保存生效。
+所有资产属于 PostgreSQL 中的 `default` 单租户。Provider、Channel 和 Route 的名称在资产生命周期内稳定，模型 ID 可以通过编辑修改；每个资产只有一份当前定义，创建和编辑都直接保存生效。
 
 没有资产版本、版本差异、发布/人工审核状态、遗留草稿、全局 release 或发布历史。编辑已有资产会原地替换当前定义并更新 `updated_at`；禁用是资产级生命周期操作，不删除定义；保存已禁用资产会清除禁用并重新启用。同模型重复启用路由、缺少或禁用引用、跨租户引用、渠道模型不属于所选渠道、渠道模型已禁用、引用不存在的 ProviderModel 均返回冲突。创建、编辑、禁用和凭证操作不应在存储结果未知时盲目重放；调用方可通过详情、凭证列表和审计确认实际状态。
 
 - Provider 若删除仍被任意 `ChannelModel` 引用的 `ProviderModel`，会以 `provider_model_in_use` 拒绝整个更新。
 - 渠道若删除或禁用仍被已启用路由引用的 `ChannelModel`，会以 `channel_model_in_use` 拒绝整个保存。
-- 路由保存要求 Model（且具备 `text_chat` 能力）、渠道、Provider 和所选渠道模型均启用且属于同一租户；所选渠道模型必须属于该渠道，其 `provider_model_id` 必须仍在 Provider 当前目录中。
+- 路由保存要求 Model、渠道、Provider 和所选渠道模型均启用且属于同一租户；所选渠道模型必须属于该渠道，其 `provider_model_id` 必须仍在 Provider 当前目录中。
 
 `route_candidates.channel_model_id` 外键使用 `ON DELETE SET NULL`。渠道模型未被已启用路由引用时可以从渠道中删除；若仅被已禁用路由引用，删除后该路由保留 `channel_asset_id`，对应 `channel_model_id` 变为 NULL。该候选不可用于转发；路由重新编辑或启用前必须重新绑定渠道模型。
 
@@ -40,7 +40,7 @@
 | `PUT /{id}` | 直接替换当前定义并保存生效；已禁用资产会被重新启用 |
 | `POST /{id}/disable` | 禁用资产；重复禁用幂等 |
 
-更新请求不接受 `version`、`source_state` 等版本字段；带有未知字段的请求返回 `400 invalid_body`。名称不可通过更新修改。Provider 创建和更新包含 `protocol`、`base_url` 与模型目录；Channel 只包含 `provider_id`、账号/套餐标签和渠道模型，不再接受自己的 `protocol`、`base_url`。Provider 和渠道的 `models` 分别是供应商模型目录和渠道模型目录：创建时省略等同空目录，更新时必填，传 `[]` 表示清空。Provider 列表只额外返回当前显示名称，不展开目录。
+更新请求不接受 `version`、`source_state` 等版本字段；带有未知字段的请求返回 `400 invalid_body`。只有模型 ID 可以通过更新修改：模型更新请求必须携带 `name`，改名与定义替换在同一事务提交，同租户内重名返回 `409 asset_name_conflict`，审计额外记录 `previous_name`；旧 ID 立即失效且不保留别名，路由和用户组授权按资产 UUID 引用，不受改名影响。Provider、Channel 和 Route 的更新请求不接受 `name`。模型创建和更新接受可选 `display_name`（模型名称）。Provider 创建和更新包含 `protocol`、`base_url` 与模型目录；Channel 只包含 `provider_id`、账号/套餐标签和渠道模型，不再接受自己的 `protocol`、`base_url`。Provider 和渠道的 `models` 分别是供应商模型目录和渠道模型目录：创建时省略等同空目录，更新时必填，传 `[]` 表示清空。Provider 和模型列表额外返回当前显示名称或模型名称，不展开目录。
 
 渠道模型的 `channel_model_id` 在渠道内稳定：创建时省略由服务端分配；更新时省略会按 `provider_model_id` 保留已有 ID，显式提供不属于该渠道的 ID 会返回冲突。未切换 Provider 时，已有 ID 不能改变其 `provider_model_id`；切换 Provider 时则必须重绑，并继续保留原 `channel_model_id`，使现有路由候选无需改写。两种情况下都可以修改 `upstream_model`、启用/禁用状态和排列顺序，但被启用路由引用的模型不能删除或禁用。渠道模型实际出站使用的是自身的 `upstream_model`，不是 Provider 目录中的默认值。
 
@@ -73,7 +73,7 @@ POST /api/admin/v1/channels/{id}/credentials/{credential_id}/disable
 
 创建凭证请求体包含 `label` 和只写的 `api_key`；同一渠道内重复 `label` 返回 `credential_label_conflict`。轮换请求体只包含新的 `api_key`。禁用接口不接受请求体，重复禁用幂等。列表、创建和写操作仍统一经过管理会话、`Cache-Control: no-store` 和 Cookie 写请求同源校验。
 
-读操作允许任一现有管理角色；所有资产写操作和模型发现仅 `platform_admin`，凭证列表允许任一管理角色，凭证创建、轮换和禁用仅 `platform_admin`。创建、编辑和禁用审计包含 actor、`request_id`、资产 ID、类型、名称和是否变更；凭证操作分别记录 `channel.credential.create`、`channel.credential.rotate`、`channel.credential.disable`，包含渠道 ID、凭证 ID、标签、Origin 与操作信息，不记录 Key 内容。凭证明文、密文和主密钥不属于这些 API，Asset 详情不返回凭证状态。
+读操作允许任一现有管理角色；所有资产写操作和模型发现仅 `platform_admin`，凭证列表允许任一管理角色，凭证创建、轮换和禁用仅 `platform_admin`。创建、编辑和禁用审计包含 actor、`request_id`、资产 ID、类型、名称和是否变更，改名时编辑审计额外包含 `previous_name`；凭证操作分别记录 `channel.credential.create`、`channel.credential.rotate`、`channel.credential.disable`，包含渠道 ID、凭证 ID、标签、Origin 与操作信息，不记录 Key 内容。凭证明文、密文和主密钥不属于这些 API，Asset 详情不返回凭证状态。
 
 ## 目标安全
 

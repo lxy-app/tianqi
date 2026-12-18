@@ -37,11 +37,11 @@ const TEST_USER_ID: Uuid = Uuid::from_u128(0x1000);
 struct FixtureModel {
     id: Uuid,
     name: &'static str,
+    display_name: Option<&'static str>,
     max_context_tokens: u32,
     max_request_bytes: u32,
     granted: bool,
     disabled: bool,
-    text_chat: bool,
 }
 
 #[derive(Default)]
@@ -63,47 +63,38 @@ impl Default for MemoryGovernanceStore {
                 FixtureModel {
                     id: Uuid::from_u128(0x2002),
                     name: "zeta-chat",
+                    display_name: None,
                     max_context_tokens: 64_000,
                     max_request_bytes: 1_048_576,
                     granted: true,
                     disabled: false,
-                    text_chat: true,
                 },
                 FixtureModel {
                     id: Uuid::from_u128(0x2001),
                     name: "alpha-chat",
+                    display_name: Some("Alpha Chat"),
                     max_context_tokens: 32_000,
                     max_request_bytes: 262_144,
                     granted: true,
                     disabled: false,
-                    text_chat: true,
                 },
                 FixtureModel {
                     id: Uuid::from_u128(0x2003),
                     name: "ungranted-chat",
+                    display_name: None,
                     max_context_tokens: 32_000,
                     max_request_bytes: 262_144,
                     granted: false,
                     disabled: false,
-                    text_chat: true,
                 },
                 FixtureModel {
                     id: Uuid::from_u128(0x2004),
                     name: "disabled-chat",
+                    display_name: None,
                     max_context_tokens: 32_000,
                     max_request_bytes: 262_144,
                     granted: true,
                     disabled: true,
-                    text_chat: true,
-                },
-                FixtureModel {
-                    id: Uuid::from_u128(0x2005),
-                    name: "non-text-chat",
-                    max_context_tokens: 32_000,
-                    max_request_bytes: 262_144,
-                    granted: true,
-                    disabled: false,
-                    text_chat: false,
                 },
             ],
         }
@@ -125,10 +116,11 @@ impl GovernanceStore for MemoryGovernanceStore {
         Ok(self
             .models
             .iter()
-            .filter(|model| model.granted && !model.disabled && model.text_chat)
+            .filter(|model| model.granted && !model.disabled)
             .map(|model| AccountModelView {
                 id: model.id,
                 name: model.name.to_owned(),
+                display_name: model.display_name.map(str::to_owned),
                 created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000)
                     .expect("valid fixture timestamp"),
                 max_context_tokens: model.max_context_tokens,

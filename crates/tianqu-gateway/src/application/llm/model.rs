@@ -60,6 +60,7 @@ pub(crate) struct GroupView {
 pub(crate) struct AccountModelView {
     pub(crate) id: Uuid,
     pub(crate) name: String,
+    pub(crate) display_name: Option<String>,
     pub(crate) created_at: OffsetDateTime,
     pub(crate) max_context_tokens: u32,
     pub(crate) max_request_bytes: u32,

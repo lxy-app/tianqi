@@ -382,6 +382,7 @@ mod tests {
             AccountModelView {
                 id: Uuid::from_u128(2),
                 name: "zeta".to_owned(),
+                display_name: None,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 64_000,
                 max_request_bytes: 1_048_576,
@@ -389,6 +390,7 @@ mod tests {
             AccountModelView {
                 id: Uuid::from_u128(1),
                 name: "alpha".to_owned(),
+                display_name: None,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 32_000,
                 max_request_bytes: 262_144,
@@ -545,6 +547,7 @@ mod tests {
             .map(|(index, name)| AccountModelView {
                 id: Uuid::from_u128(index as u128 + 1),
                 name: name.to_owned(),
+                display_name: None,
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 32_000,
                 max_request_bytes: 262_144,

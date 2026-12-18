@@ -48,10 +48,11 @@ pub(crate) struct AnthropicModelResponse {
 
 impl From<AccountModelView> for AnthropicModelResponse {
     fn from(model: AccountModelView) -> Self {
+        let id = model.name;
         Self {
             kind: "model",
-            id: model.name.clone(),
-            display_name: model.name,
+            display_name: model.display_name.unwrap_or_else(|| id.clone()),
+            id,
             created_at: format_timestamp(model.created_at),
             context_window: model.max_context_tokens,
         }

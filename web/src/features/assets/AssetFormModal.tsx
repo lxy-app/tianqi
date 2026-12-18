@@ -174,6 +174,7 @@ function initialFormState(
 
   const definition = asset.definition;
   if (kind === 'model' && isModelDefinition(definition)) {
+    values.display_name = definition.display_name ?? '';
     values.max_context_tokens = definition.max_context_tokens;
     values.max_request_bytes = definition.max_request_bytes;
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
@@ -209,6 +210,28 @@ function positiveIntegerError(value: number | null, label: string) {
   return undefined;
 }
 
+const MODEL_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
+
+function displayNameError(value: string) {
+  return [...value.trim()].length > 100
+    ? '显示名称不能超过 100 个字符。'
+    : undefined;
+}
+
+function nameLabel(kind: AssetKind) {
+  if (kind === 'provider') return 'Provider ID';
+  if (kind === 'model') return '模型 ID';
+  return '名称';
+}
+
+function nameHelp(kind: AssetKind, mode: 'create' | 'edit') {
+  if (kind === 'provider') return '保存后不可修改，用于唯一标识该 Provider。';
+  if (kind === 'model') {
+    return '调用方在 /v1/messages 的 model 字段和 /v1/models 的 id 中使用；修改后旧名称立即失效，路由和用户组授权不受影响。';
+  }
+  return mode === 'edit' ? '保存后不可修改。' : undefined;
+}
+
 function validateForm(
   kind: AssetKind,
   mode: 'create' | 'edit',
@@ -222,9 +245,18 @@ function validateForm(
     channelModels: {},
   };
 
-  if (mode === 'create' && !values.name.trim()) errors.name = '请输入名称。';
+  const name = values.name.trim();
+  if (mode === 'create' || kind === 'model') {
+    if (!name) {
+      errors.name = kind === 'model' ? '请输入模型 ID。' : '请输入名称。';
+    } else if (kind === 'model' && !MODEL_ID_PATTERN.test(name)) {
+      errors.name =
+        '模型 ID 必须以小写字母开头，只能包含小写字母、数字、点、下划线和连字符，最长 64 个字符。';
+    }
+  }
 
   if (kind === 'model') {
+    errors.display_name = displayNameError(values.display_name);
     errors.max_context_tokens = positiveIntegerError(
       values.max_context_tokens,
       '最大上下文 Token 数',
@@ -242,9 +274,7 @@ function validateForm(
   }
 
   if (kind === 'provider') {
-    if (values.display_name.trim().length > 100) {
-      errors.display_name = '显示名称不能超过 100 个字符。';
-    }
+    errors.display_name = displayNameError(values.display_name);
     if (!values.base_url.trim()) errors.base_url = '请输入固定 Base URL。';
     if (values.providerModels.length > 500) {
       errors.form = '上游模型目录最多 500 个，请减少选择后再保存。';
@@ -901,7 +931,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         if (kind === 'model') {
           body = {
             name: values.name.trim(),
-            capabilities: ['text_chat'],
+            display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
             max_request_bytes: values.max_request_bytes as number,
           };
@@ -937,7 +967,8 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         let body: UpdateAssetRequest;
         if (kind === 'model') {
           body = {
-            capabilities: ['text_chat'],
+            name: values.name.trim(),
+            display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
             max_request_bytes: values.max_request_bytes as number,
           };
@@ -1042,20 +1073,15 @@ function AssetFormModalSession(props: AssetFormModalProps) {
           ) : null}
 
           <Form.Item
-            label={kind === 'provider' ? 'Provider ID' : '名称'}
-            required={mode === 'create'}
+            label={nameLabel(kind)}
+            required={mode === 'create' || kind === 'model'}
             validateStatus={errors.name ? 'error' : undefined}
-            help={
-              errors.name ??
-              (kind === 'provider'
-                ? '保存后不可修改，用于唯一标识该 Provider。'
-                : undefined)
-            }
+            help={errors.name ?? nameHelp(kind, mode)}
           >
             <Input
-              aria-label={kind === 'provider' ? 'Provider ID' : '名称'}
+              aria-label={nameLabel(kind)}
               value={values.name}
-              disabled={mode === 'edit'}
+              disabled={mode === 'edit' && kind !== 'model'}
               maxLength={200}
               onChange={(event) =>
                 updateValues({ ...values, name: event.target.value })
@@ -1065,8 +1091,26 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 
           {kind === 'model' ? (
             <>
-              <Form.Item label="能力">
-                <Input aria-label="模型能力" value="text_chat" disabled />
+              <Form.Item
+                label="模型名称"
+                validateStatus={errors.display_name ? 'error' : undefined}
+                help={
+                  errors.display_name ??
+                  '用于界面展示，不影响调用；留空时显示模型 ID。'
+                }
+              >
+                <Input
+                  aria-label="模型名称"
+                  value={values.display_name}
+                  maxLength={100}
+                  placeholder="例如：默认对话"
+                  onChange={(event) =>
+                    updateValues({
+                      ...values,
+                      display_name: event.target.value,
+                    })
+                  }
+                />
               </Form.Item>
               <Form.Item
                 label="最大上下文 Token 数"

@@ -14,6 +14,7 @@ use crate::{
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AccountModelResponse {
     name: String,
+    display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
 }
@@ -22,6 +23,7 @@ impl From<AccountModelView> for AccountModelResponse {
     fn from(model: AccountModelView) -> Self {
         Self {
             name: model.name,
+            display_name: model.display_name,
             max_context_tokens: model.max_context_tokens,
             max_request_bytes: model.max_request_bytes,
         }
@@ -297,14 +299,16 @@ mod tests {
             serde_json::to_value(AccountModelListResponse::from(vec![AccountModelView {
                 id: Uuid::new_v4(),
                 name: "chat-default".to_owned(),
+                display_name: Some("默认对话".to_owned()),
                 created_at: timestamp("2026-12-17T12:34:56Z"),
                 max_context_tokens: 64_000,
                 max_request_bytes: 1_048_576,
             }]))
             .expect("serialize account models");
         let item = &response["items"][0];
-        assert_eq!(item.as_object().expect("model object").len(), 3);
+        assert_eq!(item.as_object().expect("model object").len(), 4);
         assert_eq!(item["name"], "chat-default");
+        assert_eq!(item["display_name"], "默认对话");
         assert_eq!(item["max_context_tokens"], 64_000);
         assert_eq!(item["max_request_bytes"], 1_048_576);
         assert!(item.get("id").is_none());

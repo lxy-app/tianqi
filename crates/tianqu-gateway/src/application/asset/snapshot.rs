@@ -285,7 +285,7 @@ mod tests {
     use crate::{
         application::asset::AssetApplicationError,
         domain::{
-            asset::{ModelCapability, ModelDefinition},
+            asset::ModelDefinition,
             snapshot::{SnapshotAsset, SnapshotData},
         },
     };
@@ -348,7 +348,7 @@ mod tests {
                 name: "broken".to_owned(),
                 disabled: false,
                 definition: AssetDefinition::Model(ModelDefinition {
-                    capabilities: std::collections::BTreeSet::from([ModelCapability::TextChat]),
+                    display_name: None,
                     max_context_tokens: 1000,
                     max_request_bytes: 1024,
                 }),
