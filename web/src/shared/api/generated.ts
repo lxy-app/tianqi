@@ -396,7 +396,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_user_api_key_policy"];
         put: operations["set_user_api_key_policy"];
         post?: never;
         delete?: never;
@@ -485,6 +485,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/v1/api-key-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_api_key_policy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/v1/api-keys": {
         parameters: {
             query?: never;
@@ -511,6 +527,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["revoke_api_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_account_models"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -629,10 +661,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_data_plane_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AccountModelListResponse: {
+            items: components["schemas"]["AccountModelResponse"][];
+        };
+        AccountModelResponse: {
+            /** Format: int32 */
+            max_context_tokens: number;
+            /** Format: int32 */
+            max_request_bytes: number;
+            name: string;
+        };
         AccountUsageResponse: {
             auth_method: string;
             created_at: string;
@@ -712,6 +770,20 @@ export interface components {
         };
         AnthropicErrorResponse: {
             error: components["schemas"]["AnthropicErrorBody"];
+            type: string;
+        };
+        AnthropicModelListResponse: {
+            data: components["schemas"]["AnthropicModelResponse"][];
+            first_id?: string | null;
+            has_more: boolean;
+            last_id?: string | null;
+        };
+        AnthropicModelResponse: {
+            /** Format: int32 */
+            context_window: number;
+            created_at: string;
+            display_name: string;
+            id: string;
             type: string;
         };
         ApiKeyListResponse: {
@@ -910,12 +982,44 @@ export interface components {
         InputModalityDto: "text" | "image";
         /** @enum {string} */
         ManagementRoleDto: "platform_admin" | "auditor" | "viewer";
+        MessageBlockInput: {
+            cache_control?: unknown;
+            text: string;
+            /** @enum {string} */
+            type: "text";
+        } | {
+            cache_control?: unknown;
+            id: string;
+            input: unknown;
+            name: string;
+            /** @enum {string} */
+            type: "tool_use";
+        } | {
+            cache_control?: unknown;
+            content: components["schemas"]["ToolResultContentInput"];
+            is_error?: boolean | null;
+            tool_use_id: string;
+            /** @enum {string} */
+            type: "tool_result";
+        };
+        MessageBlockResponse: {
+            text: string;
+            /** @enum {string} */
+            type: "text";
+        } | {
+            id: string;
+            input: unknown;
+            name: string;
+            /** @enum {string} */
+            type: "tool_use";
+        };
+        MessageContentInput: string | components["schemas"]["MessageBlockInput"][];
         MessageInput: {
-            content: components["schemas"]["TextInput"];
+            content: components["schemas"]["MessageContentInput"];
             role: components["schemas"]["MessageRoleDto"];
         };
         MessageResponse: {
-            content: components["schemas"]["TextBlockResponse"][];
+            content: components["schemas"]["MessageBlockResponse"][];
             id: string;
             model: string;
             role: string;
@@ -933,6 +1037,7 @@ export interface components {
             model: string;
             stream?: boolean;
             system?: components["schemas"]["TextInput"] | null;
+            tools?: components["schemas"]["ToolInput"][];
         };
         /** @enum {string} */
         ModelCapabilityDto: "text_chat";
@@ -1058,10 +1163,11 @@ export interface components {
         /** @enum {string} */
         SnapshotHealthDto: "ready" | "stale" | "unavailable";
         TextBlockInput: {
-            text: string;
-            type: components["schemas"]["TextBlockType"];
-        };
-        TextBlockResponse: {
+            /**
+             * @description Accepted for Anthropic prompt-cache compatibility; the gateway does not
+             *     forward cache markers to upstream.
+             */
+            cache_control?: unknown;
             text: string;
             type: components["schemas"]["TextBlockType"];
         };
@@ -1078,6 +1184,19 @@ export interface components {
             /** Format: int64 */
             output_tokens?: number | null;
         };
+        ToolInput: {
+            cache_control?: unknown;
+            description?: string | null;
+            /**
+             * @description Accepted because DSH sends it with tool definitions; the gateway does
+             *     not yet enable fine-grained tool-input streaming.
+             */
+            eager_input_streaming?: boolean | null;
+            input_schema: unknown;
+            name: string;
+            strict?: boolean | null;
+        };
+        ToolResultContentInput: string | components["schemas"]["TextBlockInput"][];
         UpdateChannelRequest: {
             account_label?: string | null;
             models: components["schemas"]["ChannelModelRequest"][];
@@ -3368,6 +3487,68 @@ export interface operations {
             };
         };
     };
+    get_user_api_key_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Target user's raw user-level API key policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPolicyResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     set_user_api_key_policy: {
         parameters: {
             query?: never;
@@ -3681,6 +3862,44 @@ export interface operations {
             };
         };
     };
+    get_api_key_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether the current user may create self-service API keys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPolicyResponse"];
+                };
+            };
+            /** @description No valid active session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_api_keys: {
         parameters: {
             query?: never;
@@ -3836,6 +4055,44 @@ export interface operations {
             };
             /** @description API key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_account_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current user's authorized text-chat models */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountModelListResponse"];
+                };
+            };
+            /** @description No valid active session */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4168,6 +4425,64 @@ export interface operations {
                 };
             };
             /** @description Route or store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+        };
+    };
+    list_data_plane_models: {
+        parameters: {
+            query?: {
+                limit?: number;
+                before_id?: string;
+                after_id?: string;
+            };
+            header: {
+                /** @description Must be 2023-06-01 */
+                "anthropic-version": string;
+                /** @description Gateway API key; alternatively use Authorization Bearer */
+                "x-api-key"?: string | null;
+                /** @description OIDC Bearer access token; alternatively use x-api-key */
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current principal's authorized logical models */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicModelListResponse"];
+                };
+            };
+            /** @description Unsupported protocol version or invalid pagination */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description Invalid data-plane credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description Model catalog storage unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

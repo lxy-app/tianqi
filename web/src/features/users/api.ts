@@ -1,6 +1,9 @@
 import { apiFetch } from '../../shared/api/client';
 import type { Role, UserStatus } from '../auth/types';
 import type {
+  AdjustQuotaRequest,
+  AdminQuota,
+  ApiKeyPolicy,
   UserDetailResponse,
   UserListQuery,
   UserListResponse,
@@ -45,4 +48,42 @@ export function updateUserRoles(userId: string, roles: Role[]) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roles }),
   });
+}
+
+export function getUserApiKeyPolicy(userId: string, signal?: AbortSignal) {
+  return apiFetch<ApiKeyPolicy>(
+    `/users/${encodeURIComponent(userId)}/api-key-policy`,
+    { signal },
+  );
+}
+
+export function setUserApiKeyPolicy(userId: string, enabled: boolean) {
+  return apiFetch<ApiKeyPolicy>(
+    `/users/${encodeURIComponent(userId)}/api-key-policy`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export function getUserQuota(userId: string, signal?: AbortSignal) {
+  return apiFetch<AdminQuota>(`/users/${encodeURIComponent(userId)}/quota`, {
+    signal,
+  });
+}
+
+export function adjustUserQuota(
+  userId: string,
+  request: AdjustQuotaRequest,
+) {
+  return apiFetch<AdminQuota>(
+    `/users/${encodeURIComponent(userId)}/quota-adjustments`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    },
+  );
 }

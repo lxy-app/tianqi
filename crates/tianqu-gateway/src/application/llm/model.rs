@@ -1,3 +1,4 @@
+use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -55,6 +56,37 @@ pub(crate) struct GroupView {
     pub(crate) model_ids: Vec<Uuid>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AccountModelView {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) max_context_tokens: u32,
+    pub(crate) max_request_bytes: u32,
+}
+
+pub(crate) const DEFAULT_MODEL_LIST_LIMIT: u32 = 20;
+pub(crate) const MAX_MODEL_LIST_LIMIT: u32 = 1000;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AccountModelQuery {
+    pub(crate) limit: u32,
+    pub(crate) before_id: Option<String>,
+    pub(crate) after_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AccountModelPage {
+    pub(crate) items: Vec<AccountModelView>,
+    pub(crate) has_more: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ApiKeyPolicyView {
+    pub(crate) tenant_enabled: bool,
+    pub(crate) user_enabled: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct QuotaView {
     pub(crate) balance: i64,
@@ -94,29 +126,78 @@ pub(crate) enum MessageRole {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct TextMessage {
+pub(crate) struct InputMessage {
     pub(crate) role: MessageRole,
-    pub(crate) text: String,
+    pub(crate) content: Vec<ContentBlock>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ContentBlock {
+    Text {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ToolDefinition {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) input_schema: Value,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct MessageCommand {
     pub(crate) logical_model: String,
-    pub(crate) messages: Vec<TextMessage>,
+    pub(crate) messages: Vec<InputMessage>,
     pub(crate) system: Option<String>,
+    pub(crate) tools: Vec<ToolDefinition>,
     pub(crate) max_tokens: u32,
     pub(crate) stream: bool,
     pub(crate) request_bytes: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ResponseBlock {
+    Text {
+        text: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct MessageResult {
     pub(crate) id: String,
     pub(crate) logical_model: String,
-    pub(crate) text: String,
+    pub(crate) content: Vec<ResponseBlock>,
     pub(crate) stop_reason: Option<String>,
     pub(crate) stop_sequence: Option<String>,
     pub(crate) usage: TokenUsage,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum BlockStart {
+    Text,
+    ToolUse { id: String, name: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum BlockDelta {
+    Text { text: String },
+    InputJson { partial_json: String },
 }
 
 #[derive(Clone, Debug)]
@@ -127,10 +208,11 @@ pub(crate) enum MessageEvent {
     },
     ContentBlockStart {
         index: u32,
+        start: BlockStart,
     },
     ContentBlockDelta {
         index: u32,
-        text: String,
+        delta: BlockDelta,
     },
     ContentBlockStop {
         index: u32,

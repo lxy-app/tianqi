@@ -461,7 +461,11 @@ describe('AssetFormModal', () => {
 
     await user.type(screen.getByLabelText('Provider ID'), 'acme-gateway');
     await user.type(screen.getByLabelText('显示名称'), 'ACME 网关');
-    await selectOption(user, '协议', 'Anthropic Messages');
+    await selectOption(
+      user,
+      '协议',
+      'Anthropic Messages（支持文本调用）',
+    );
     await user.type(
       screen.getByLabelText('固定 Base URL'),
       'https://provider.example.com',
@@ -515,7 +519,11 @@ describe('AssetFormModal', () => {
 
     await user.clear(screen.getByLabelText('显示名称'));
     await user.type(screen.getByLabelText('显示名称'), 'Updated Provider');
-    await selectOption(user, '协议', 'OpenAI Compatible');
+    await selectOption(
+      user,
+      '协议',
+      'OpenAI Compatible（当前仅模型发现）',
+    );
     await user.clear(screen.getByLabelText('固定 Base URL'));
     await user.type(
       screen.getByLabelText('固定 Base URL'),
@@ -663,7 +671,7 @@ describe('AssetFormModal', () => {
     );
     expect(
       screen.getByText(
-        '可切换 Provider；所有渠道模型需重选新 Provider 的模型，channel_model_id 保持不变。',
+        '可切换上游服务；所有渠道模型需重选新 Provider 的模型，channel_model_id 保持不变。',
       ),
     ).toBeInTheDocument();
     expect(screen.getByLabelText('渠道模型 Provider 模型 1')).toBeDisabled();

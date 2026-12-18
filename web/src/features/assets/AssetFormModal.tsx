@@ -1105,6 +1105,12 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 
           {kind === 'provider' ? (
             <>
+              <Alert
+                type="info"
+                showIcon
+                title="Provider 表示一个固定的上游服务接入点"
+                description="同一 Provider 的所有账号渠道共享协议和 Base URL；同一供应商的不同协议、环境或接入地址应分别创建 Provider。上游 API Key 在 Channel 凭证中管理。"
+              />
               <Form.Item
                 label="显示名称"
                 validateStatus={errors.display_name ? 'error' : undefined}
@@ -1134,11 +1140,11 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   options={[
                     {
                       value: 'anthropic_messages',
-                      label: 'Anthropic Messages',
+                      label: 'Anthropic Messages（支持文本调用）',
                     },
                     {
                       value: 'openai_compatible',
-                      label: 'OpenAI Compatible',
+                      label: 'OpenAI Compatible（当前仅模型发现）',
                     },
                   ]}
                   onChange={(protocol) =>
@@ -1183,8 +1189,8 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                 help={
                   errors.provider_id ??
                   (mode === 'edit'
-                    ? '可切换 Provider；所有渠道模型需重选新 Provider 的模型，channel_model_id 保持不变。'
-                    : '仅显示已启用的 Provider。')
+                    ? '可切换上游服务；所有渠道模型需重选新 Provider 的模型，channel_model_id 保持不变。'
+                    : '选择提供共享协议和 Base URL 的已启用上游服务（Provider）。')
                 }
               >
                 <Select

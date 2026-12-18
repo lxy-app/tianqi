@@ -11,12 +11,12 @@
 - CLI 编译产物名为 `tq`，当前仅提供命令解析与未实现占位分发。
 - 服务信息、存活探针和就绪探针。
 - 请求 ID、基础 HTTP Trace、panic 隔离和优雅停机。
-- React 19 + antd 6 + Vite 管理后台，提供服务概览、登录恢复、用户管理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理。
+- React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询额度与用量。
 - Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
 - 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
-- `POST /v1/messages` 的 Anthropic Messages 文本非流式与 SSE 转发；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、累计 Token 余额和 PostgreSQL 调用/用量流水。
+- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本与工具调用非流式/SSE 转发（支持 text、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、累计 Token 余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的文本逻辑模型。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
@@ -58,19 +58,21 @@ curl http://127.0.0.1:9090/readyz
 | `GET /` | 服务名称、版本与工程状态 |
 | `GET /healthz` | 进程存活检查 |
 | `GET /readyz` | 服务就绪检查；停机、无可用资产快照或快照超过陈旧阈值时返回 503 |
-| `POST /v1/messages` | Anthropic Messages 文本非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和可用 Token 余额 |
-| `GET /auth/login` | 创建一次性 OIDC 登录事务并跳转 Dex；`return_to` 只允许站内管理路径 |
+| `GET /v1/models` | Anthropic 兼容数据面模型目录；要求 OIDC Access Token 或受控网关 API Key，只返回当前身份已授权的文本逻辑模型，支持 `limit`、`before_id`、`after_id` |
+| `POST /v1/messages` | Anthropic Messages 文本与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和可用 Token 余额 |
+| `GET /auth/login` | 创建一次性 OIDC 登录事务并跳转 Dex；`return_to` 只允许 `/`、站内管理路径和用户控制台路径 |
 | `GET /auth/callback` | 校验 state/nonce/PKCE 与 ID Token，创建轮换后的服务端会话 |
 | `GET /auth/session` | 返回当前用户与会话过期时间；匿名返回 401 |
 | `POST /auth/logout` | 撤销服务端会话并清 Cookie；要求已验证的同源 Origin |
 | `GET/POST /api/me/v1/api-keys` 与 `POST /api/me/v1/api-keys/{id}/revoke` | 当前登录用户自助 API Key 列表、创建与撤销；完整秘密只在创建时返回一次 |
+| `GET /api/me/v1/models` 与 `GET /api/me/v1/api-key-policy` | 当前用户已授权文本逻辑模型、有效自助 API Key 策略；不要求管理角色 |
 | `GET /api/me/v1/quota` 与 `GET /api/me/v1/usage` | 当前用户余额与用量查询，不要求管理角色 |
 | `GET /api/admin/v1/overview` | 管理后台只读概览，要求任一管理角色 |
 | `GET /api/admin/v1/users` | 用户分页、搜索和状态筛选；要求 `platform_admin` |
 | `GET /api/admin/v1/users/{id}` | 用户详情及最近审计；要求 `platform_admin` |
 | `PUT /api/admin/v1/users/{id}/status` | 启禁用用户；禁用同事务撤销会话 |
 | `PUT /api/admin/v1/users/{id}/roles` | 分配/回收固定管理角色，保护最后平台管理员 |
-| `GET/PUT /api/admin/v1/tenant/api-key-policy` 与 `PUT /api/admin/v1/users/{id}/api-key-policy` | 租户/用户自助 API Key 开关；默认关闭，任一开启才允许自助创建 |
+| `GET/PUT /api/admin/v1/tenant/api-key-policy` 与 `GET/PUT /api/admin/v1/users/{id}/api-key-policy` | 租户/用户自助 API Key 开关；默认关闭，任一开启才允许自助创建 |
 | `GET /api/admin/v1/groups` 与 `PUT /api/admin/v1/groups/{id}/model-grants` | 用户组及逐模型授权管理，默认无授权拒绝 |
 | `GET /api/admin/v1/users/{id}/quota`、`POST /api/admin/v1/users/{id}/quota-adjustments` 与 `GET /api/admin/v1/users/{id}/usage` | 用户余额、幂等额度调整与调用流水查询 |
 | `GET /api/admin/v1/audit-events` | 按用户、操作者、时间查询审计；要求 `platform_admin` 或 `auditor` |
@@ -85,11 +87,11 @@ curl http://127.0.0.1:9090/readyz
 | `GET /docs/` | `docs.enabled=true` 且有管理会话时提供 Swagger UI |
 | `GET /api-docs/openapi.json` | `docs.enabled=true` 且有管理会话时返回服务自身的 OpenAPI 3.1 文档 |
 
-示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证、管理、自助账户与 Messages API，不包含探针和服务信息路径。
+示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证、管理、自助账户、数据面模型目录与 Messages API，不包含探针和服务信息路径。
 
 资产定义、直接保存语义、目标安全、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
 
-除已登记的 `/v1/messages` 外，未注册路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/api/me/v1/**` 要求 active 用户会话但不要求管理角色；Messages 使用独立数据面凭证与 Anthropic 错误协议。`/healthz`、`/readyz` 保持匿名。
+`/v1/chat/completions` 等未登记路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/api/me/v1/**` 要求 active 用户会话但不要求管理角色；数据面模型目录与 Messages 使用独立数据面凭证与 Anthropic 错误协议。`/healthz`、`/readyz` 保持匿名。
 
 ## CLI
 
@@ -124,6 +126,8 @@ pnpm --dir web dev
 ```
 
 访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。
+
+无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的文本逻辑模型、创建/撤销访问密钥并查看 Token 额度与用量；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级策略、Token 余额和幂等调额。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
 
 生产构建：
 
@@ -254,7 +258,7 @@ crates/
 │   │   │   ├── asset/              # 资产/凭证工作流、渠道模型发现、通知 Port 和快照刷新
 │   │   │   ├── control/            # 只读概览查询
 │   │   │   ├── identity/           # 登录/会话/用户用例与消费方 Port
-│   │   │   └── llm/                # Messages、双认证、API Key、组授权与配额用例
+│   │   │   └── llm/                # 数据面模型目录、Messages、双认证、API Key、组授权与配额用例
 │   │   └── adapter/
 │   │       ├── inbound/http/
 │   │       │   ├── router.rs       # 根路由与通用中间件
@@ -262,7 +266,7 @@ crates/
 │   │       │   ├── openapi.rs      # 网关自身 OpenAPI 契约聚合
 │   │       │   ├── auth/           # OIDC 回调、会话、认证与同源校验
 │   │       │   ├── account/        # 当前用户 API Key、配额与用量自助接口
-│   │       │   ├── llm/            # Anthropic Messages DTO、HTTP/SSE 与错误协议
+│   │       │   ├── llm/            # Anthropic Models/Messages DTO、HTTP/SSE 与错误协议
 │   │       │   └── control/        # 用户/审计及 assets/ 资产 DTO、Handler 和子路由
 │   │       └── outbound/
 │   │           ├── oidc.rs         # Dex Discovery、PKCE 与 ID Token 验证

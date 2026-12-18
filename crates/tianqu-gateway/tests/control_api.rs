@@ -299,6 +299,47 @@ async fn non_ascii_return_targets_are_rejected_before_creating_a_session() {
 }
 
 #[tokio::test]
+async fn console_return_target_survives_the_oidc_callback() {
+    let (state, _) = authenticated_state(&["platform_admin"]);
+    let app = build_router(state);
+    let login = get(
+        app.clone(),
+        "/auth/login?return_to=%2Fconsole%3Ftab%3Dmodels",
+        None,
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::TEMPORARY_REDIRECT);
+    let login_cookie = cookie_pair(&login, "tianqu_login");
+
+    let callback = get_with_cookie_header(
+        app,
+        "/auth/callback?code=valid-code&state=test-state-1",
+        Some(&login_cookie),
+    )
+    .await;
+    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
+    assert_eq!(callback.headers()[header::LOCATION], "/console?tab=models");
+}
+
+#[tokio::test]
+async fn root_return_target_survives_the_oidc_callback() {
+    let (state, _) = authenticated_state(&["platform_admin"]);
+    let app = build_router(state);
+    let login = get(app.clone(), "/auth/login?return_to=%2F", None).await;
+    assert_eq!(login.status(), StatusCode::TEMPORARY_REDIRECT);
+    let login_cookie = cookie_pair(&login, "tianqu_login");
+
+    let callback = get_with_cookie_header(
+        app,
+        "/auth/callback?code=valid-code&state=test-state-1",
+        Some(&login_cookie),
+    )
+    .await;
+    assert_eq!(callback.status(), StatusCode::SEE_OTHER);
+    assert_eq!(callback.headers()[header::LOCATION], "/");
+}
+
+#[tokio::test]
 async fn logout_storage_failure_retains_cookie_for_retry() {
     let response = request(
         build_router(AppState::new()),

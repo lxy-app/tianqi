@@ -19,7 +19,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .route(
             "/users/{id}/api-key-policy",
-            put(governance::set_user_api_key_policy),
+            get(governance::get_user_api_key_policy).put(governance::set_user_api_key_policy),
         )
         .route("/groups", get(governance::list_groups))
         .route(

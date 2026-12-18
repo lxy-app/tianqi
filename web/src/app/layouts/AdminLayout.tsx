@@ -7,13 +7,15 @@ import {
   DashboardOutlined,
   LogoutOutlined,
   MenuOutlined,
+  SafetyCertificateOutlined,
+  UserSwitchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Drawer, Grid, Layout, Menu, Typography } from 'antd';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
 import { getErrorMessage } from '../../shared/api/errors';
@@ -101,6 +103,11 @@ const navigationItems: NavigationItem[] = [
     label: assetTabLabels.route,
   },
   {
+    key: '/admin/access',
+    icon: <SafetyCertificateOutlined />,
+    label: '访问治理',
+  },
+  {
     key: '/admin/users',
     icon: <UserOutlined />,
     label: '用户管理',
@@ -160,19 +167,26 @@ function AdminBrand() {
 
 interface AdminNavigationProps {
   selectedKey: string;
+  canManageAccess: boolean;
   onNavigate: (key: string) => void;
 }
 
-function AdminNavigation({ selectedKey, onNavigate }: AdminNavigationProps) {
+function AdminNavigation({
+  selectedKey,
+  canManageAccess,
+  onNavigate,
+}: AdminNavigationProps) {
   const items = navigationGroups.map((group) => ({
     type: 'group' as const,
     key: group.key,
     label: group.label,
-    children: group.items.map((item) => ({
-      ...item,
-      'aria-label': item.label,
-      'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
-    })),
+    children: group.items
+      .filter((item) => item.key !== '/admin/access' || canManageAccess)
+      .map((item) => ({
+        ...item,
+        'aria-label': item.label,
+        'aria-current': item.key === selectedKey ? ('page' as const) : undefined,
+      })),
   }));
 
   return (
@@ -225,6 +239,10 @@ export function AdminLayout() {
     },
   });
 
+  if (user.roles.length === 0) {
+    return <Navigate to="/console/models" replace />;
+  }
+
   const isAssetPath = location.pathname.startsWith('/admin/assets');
   const activeAssetTab = selectedAssetTab(
     location.pathname,
@@ -232,14 +250,19 @@ export function AdminLayout() {
   );
   const selectedKey = isAssetPath
     ? assetTabKey(activeAssetTab)
-    : (['/admin/overview', '/admin/users', '/admin/audit-events'].find((path) =>
-        location.pathname.startsWith(path),
-      ) ?? '');
+    : ([
+        '/admin/overview',
+        '/admin/access',
+        '/admin/users',
+        '/admin/audit-events',
+      ].find((path) => location.pathname.startsWith(path)) ?? '');
   const pageTitle = isAssetPath
     ? location.pathname === '/admin/assets'
       ? assetTabLabels[activeAssetTab]
       : '资产详情'
-    : selectedKey === '/admin/users'
+    : selectedKey === '/admin/access'
+      ? '访问治理'
+      : selectedKey === '/admin/users'
       ? location.pathname === '/admin/users'
         ? '用户管理'
         : '用户详情'
@@ -271,7 +294,11 @@ export function AdminLayout() {
             className="admin-sider"
           >
             <AdminBrand />
-            <AdminNavigation selectedKey={selectedKey} onNavigate={navigate} />
+            <AdminNavigation
+              selectedKey={selectedKey}
+              canManageAccess={user.roles.includes('platform_admin')}
+              onNavigate={navigate}
+            />
           </Layout.Sider>
           <button
             type="button"
@@ -308,6 +335,13 @@ export function AdminLayout() {
             </div>
           </div>
           <div className="admin-header__account">
+            <Button
+              icon={<UserSwitchOutlined />}
+              aria-label="用户控制台"
+              onClick={() => navigate('/console/models')}
+            >
+              用户控制台
+            </Button>
             <div className="admin-header__user">
               <Typography.Text strong>
                 {user.display_name || user.email}
@@ -358,6 +392,7 @@ export function AdminLayout() {
           <AdminBrand />
           <AdminNavigation
             selectedKey={selectedKey}
+            canManageAccess={user.roles.includes('platform_admin')}
             onNavigate={(key) => {
               updateMobileNavOpen(false);
               navigate(key);

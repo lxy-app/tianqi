@@ -9,18 +9,65 @@ use axum::{
 use uuid::Uuid;
 
 use super::dto::{
-    ApiKeyListResponse, CreateApiKeyRequest, CreateApiKeyResponse, QuotaResponse,
-    UsagePageResponse, UsageQueryParams,
+    AccountModelListResponse, ApiKeyListResponse, CreateApiKeyRequest, CreateApiKeyResponse,
+    QuotaResponse, UsagePageResponse, UsageQueryParams,
 };
 use crate::{
     adapter::inbound::http::{
         auth::middleware::request_id,
-        control::error::{ApiError, ErrorResponse},
+        control::{
+            error::{ApiError, ErrorResponse},
+            governance_dto::ApiKeyPolicyResponse,
+        },
     },
     application::llm::LlmError,
     domain::identity::Principal,
     state::AppState,
 };
+
+#[utoipa::path(
+    get,
+    path = "/api/me/v1/models",
+    tag = "Account",
+    responses(
+        (status = 200, description = "Current user's authorized text-chat models", body = AccountModelListResponse),
+        (status = 401, description = "No valid active session", body = ErrorResponse),
+        (status = 503, description = "Account storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_account_models(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<AccountModelListResponse>, ApiError> {
+    let models = state
+        .llm()?
+        .governance
+        .own_models(principal.user_id)
+        .await?;
+    Ok(Json(models.into()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/me/v1/api-key-policy",
+    tag = "Account",
+    responses(
+        (status = 200, description = "Whether the current user may create self-service API keys", body = ApiKeyPolicyResponse),
+        (status = 401, description = "No valid active session", body = ErrorResponse),
+        (status = 503, description = "Account storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn get_api_key_policy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<ApiKeyPolicyResponse>, ApiError> {
+    let enabled = state
+        .llm()?
+        .governance
+        .own_api_key_policy(principal.user_id)
+        .await?;
+    Ok(Json(ApiKeyPolicyResponse { enabled }))
+}
 
 #[utoipa::path(
     get,

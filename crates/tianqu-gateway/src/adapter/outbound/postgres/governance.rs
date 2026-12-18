@@ -9,13 +9,53 @@ use uuid::Uuid;
 use super::{NewAuditEvent, PgTransaction, PostgresStore, insert_audit_event, pagination};
 use crate::{
     application::llm::{
-        DataPlaneAuthMethod, GovernanceStore, GroupView, LlmError, QuotaAdjustment, QuotaView,
-        UsagePage, UsageView,
+        AccountModelView, ApiKeyPolicyView, DataPlaneAuthMethod, GovernanceStore, GroupView,
+        LlmError, QuotaAdjustment, QuotaView, UsagePage, UsageView,
     },
     domain::quota::TokenUsage,
 };
 
 type GovernanceResult<T> = Result<T, LlmError>;
+
+#[derive(FromRow)]
+struct AccountModelRow {
+    id: Uuid,
+    name: String,
+    created_at: OffsetDateTime,
+    max_context_tokens: i64,
+    max_request_bytes: i64,
+}
+
+impl TryFrom<AccountModelRow> for AccountModelView {
+    type Error = LlmError;
+
+    fn try_from(row: AccountModelRow) -> GovernanceResult<Self> {
+        Ok(Self {
+            id: row.id,
+            name: row.name,
+            created_at: row.created_at,
+            max_context_tokens: u32::try_from(row.max_context_tokens)
+                .map_err(|_| LlmError::StoreUnavailable)?,
+            max_request_bytes: u32::try_from(row.max_request_bytes)
+                .map_err(|_| LlmError::StoreUnavailable)?,
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct ApiKeyPolicyRow {
+    tenant_enabled: bool,
+    user_enabled: bool,
+}
+
+impl From<ApiKeyPolicyRow> for ApiKeyPolicyView {
+    fn from(row: ApiKeyPolicyRow) -> Self {
+        Self {
+            tenant_enabled: row.tenant_enabled,
+            user_enabled: row.user_enabled,
+        }
+    }
+}
 
 #[derive(FromRow)]
 struct GroupRow {
@@ -161,6 +201,49 @@ async fn record_audit(
 
 #[async_trait]
 impl GovernanceStore for PostgresStore {
+    async fn account_models(&self, user_id: Uuid) -> GovernanceResult<Vec<AccountModelView>> {
+        sqlx::query_as::<_, AccountModelRow>(
+            "SELECT DISTINCT a.id, a.name, a.created_at, m.max_context_tokens, m.max_request_bytes
+             FROM users u
+             JOIN user_group_memberships ugm ON ugm.user_id = u.id
+             JOIN \"groups\" g ON g.id = ugm.group_id AND g.tenant_id = u.tenant_id
+             JOIN group_model_grants model_grant ON model_grant.group_id = g.id
+             JOIN assets a
+               ON a.id = model_grant.model_asset_id
+              AND a.tenant_id = u.tenant_id
+             JOIN model_assets m ON m.asset_id = a.id
+             WHERE u.id = $1
+               AND u.status = 'active'
+               AND a.kind = 'model'
+               AND a.disabled_at IS NULL
+               AND m.text_chat
+             ORDER BY a.name, a.id",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| LlmError::StoreUnavailable)?
+        .into_iter()
+        .map(AccountModelView::try_from)
+        .collect()
+    }
+
+    async fn api_key_policy(&self, user_id: Uuid) -> GovernanceResult<ApiKeyPolicyView> {
+        sqlx::query_as::<_, ApiKeyPolicyRow>(
+            "SELECT t.api_keys_enabled AS tenant_enabled,
+                    u.api_keys_enabled AS user_enabled
+             FROM users u
+             JOIN tenants t ON t.id = u.tenant_id
+             WHERE u.id = $1 AND t.slug = 'default'",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| LlmError::StoreUnavailable)?
+        .map(ApiKeyPolicyView::from)
+        .ok_or(LlmError::NotFound)
+    }
+
     async fn tenant_api_keys_enabled(&self) -> GovernanceResult<bool> {
         sqlx::query_scalar::<_, bool>("SELECT api_keys_enabled FROM tenants WHERE slug = 'default'")
             .fetch_one(&self.pool)
@@ -630,5 +713,251 @@ impl GovernanceStore for PostgresStore {
             page_size,
             total,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::{PgPool, postgres::PgPoolOptions};
+
+    use super::*;
+
+    struct TestDatabase {
+        store: PostgresStore,
+        admin: PgPool,
+        schema: String,
+    }
+
+    impl TestDatabase {
+        async fn new() -> Self {
+            let url = std::env::var("TIANQU_TEST_DATABASE_URL").expect(
+                "TIANQU_TEST_DATABASE_URL must point to an isolated PostgreSQL 18 database",
+            );
+            let admin = PgPool::connect(&url).await.expect("connect test database");
+            let schema = format!("governance_test_{}", Uuid::new_v4().simple());
+            // Schema names are generated exclusively from UUID hex digits above.
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .expect("create isolated schema");
+            let connection_schema = schema.clone();
+            let pool = PgPoolOptions::new()
+                .max_connections(2)
+                .after_connect(move |connection, _| {
+                    let schema = connection_schema.clone();
+                    Box::pin(async move {
+                        // The schema is the UUID-generated identifier captured above.
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "SET search_path TO {schema}, public"
+                        )))
+                        .execute(connection)
+                        .await?;
+                        Ok(())
+                    })
+                })
+                .connect(&url)
+                .await
+                .expect("connect schema pool");
+            let store = PostgresStore::new(pool);
+            store.migrate().await.expect("run all migrations");
+            Self {
+                store,
+                admin,
+                schema,
+            }
+        }
+
+        async fn cleanup(self) {
+            // The schema was generated from UUID hex digits in TestDatabase::new.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA {} CASCADE",
+                self.schema
+            )))
+            .execute(&self.admin)
+            .await
+            .expect("drop isolated schema");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
+    async fn account_models_enforces_authorization_tenant_capability_and_ordering() {
+        let database = TestDatabase::new().await;
+        let default_tenant = Uuid::from_u128(1);
+        let other_tenant = Uuid::from_u128(0x1000);
+        let active_user = Uuid::from_u128(0x2001);
+        let disabled_user = Uuid::from_u128(0x2002);
+        let first_group = Uuid::from_u128(0x3001);
+        let second_group = Uuid::from_u128(0x3002);
+        let other_tenant_group = Uuid::from_u128(0x3003);
+        let alpha = Uuid::from_u128(0x4001);
+        let zeta = Uuid::from_u128(0x4002);
+        let ungranted = Uuid::from_u128(0x4003);
+        let disabled = Uuid::from_u128(0x4004);
+        let non_text = Uuid::from_u128(0x4005);
+        let cross_tenant_group_model = Uuid::from_u128(0x4006);
+        let other_tenant_model = Uuid::from_u128(0x4007);
+
+        sqlx::query("INSERT INTO tenants (id, slug, created_at) VALUES ($1, 'other', NOW())")
+            .bind(other_tenant)
+            .execute(&database.store.pool)
+            .await
+            .expect("insert second tenant");
+        sqlx::query(
+            "INSERT INTO users (
+                id, tenant_id, issuer, subject, display_name, source, status,
+                created_at, updated_at
+             ) VALUES
+                ($1, $3, 'test', 'active-user', 'Active User', 'test', 'active', NOW(), NOW()),
+                ($2, $3, 'test', 'disabled-user', 'Disabled User', 'test', 'disabled', NOW(), NOW())",
+        )
+        .bind(active_user)
+        .bind(disabled_user)
+        .bind(default_tenant)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert active and disabled users");
+        sqlx::query(
+            "INSERT INTO \"groups\" (id, tenant_id, name, created_at) VALUES
+                ($1, $4, 'first', NOW()),
+                ($2, $4, 'second', NOW()),
+                ($3, $5, 'other-tenant', NOW())",
+        )
+        .bind(first_group)
+        .bind(second_group)
+        .bind(other_tenant_group)
+        .bind(default_tenant)
+        .bind(other_tenant)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert same-tenant and cross-tenant groups");
+        sqlx::query(
+            "INSERT INTO user_group_memberships (user_id, group_id, created_at) VALUES
+                ($1, $3, NOW()),
+                ($1, $4, NOW()),
+                ($1, $5, NOW()),
+                ($2, $3, NOW()),
+                ($2, $4, NOW())",
+        )
+        .bind(active_user)
+        .bind(disabled_user)
+        .bind(first_group)
+        .bind(second_group)
+        .bind(other_tenant_group)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert group memberships");
+        sqlx::query(
+            "INSERT INTO assets (
+                id, tenant_id, kind, name, disabled_at, created_at, updated_at
+             ) VALUES
+                ($1, $8, 'model', 'alpha-chat', NULL, NOW(), NOW()),
+                ($2, $8, 'model', 'zeta-chat', NULL, NOW(), NOW()),
+                ($3, $8, 'model', 'ungranted-chat', NULL, NOW(), NOW()),
+                ($4, $8, 'model', 'disabled-chat', NOW(), NOW(), NOW()),
+                ($5, $8, 'model', 'non-text-chat', NULL, NOW(), NOW()),
+                ($6, $8, 'model', 'cross-tenant-group-chat', NULL, NOW(), NOW()),
+                ($7, $9, 'model', 'other-tenant-chat', NULL, NOW(), NOW())",
+        )
+        .bind(alpha)
+        .bind(zeta)
+        .bind(ungranted)
+        .bind(disabled)
+        .bind(non_text)
+        .bind(cross_tenant_group_model)
+        .bind(other_tenant_model)
+        .bind(default_tenant)
+        .bind(other_tenant)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert model assets");
+
+        // Current migrations require text_chat=true. Relax only this disposable
+        // schema to exercise the production query's defense for a false/legacy row.
+        sqlx::query("ALTER TABLE model_assets DROP CONSTRAINT model_assets_text_chat_check")
+            .execute(&database.store.pool)
+            .await
+            .expect("relax text_chat constraint in isolated schema");
+        sqlx::query(
+            "INSERT INTO model_assets (
+                asset_id, text_chat, max_context_tokens, max_request_bytes
+             ) VALUES
+                ($1, true, 32000, 262144),
+                ($2, true, 64000, 1048576),
+                ($3, true, 32000, 262144),
+                ($4, true, 32000, 262144),
+                ($5, false, 32000, 262144),
+                ($6, true, 32000, 262144),
+                ($7, true, 32000, 262144)",
+        )
+        .bind(alpha)
+        .bind(zeta)
+        .bind(ungranted)
+        .bind(disabled)
+        .bind(non_text)
+        .bind(cross_tenant_group_model)
+        .bind(other_tenant_model)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert model definitions");
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at) VALUES
+                ($1, $4, NOW()),
+                ($2, $4, NOW()),
+                ($2, $5, NOW()),
+                ($1, $6, NOW()),
+                ($1, $7, NOW()),
+                ($3, $8, NOW()),
+                ($3, $9, NOW()),
+                ($1, $9, NOW())",
+        )
+        .bind(first_group)
+        .bind(second_group)
+        .bind(other_tenant_group)
+        .bind(alpha)
+        .bind(zeta)
+        .bind(disabled)
+        .bind(non_text)
+        .bind(cross_tenant_group_model)
+        .bind(other_tenant_model)
+        .execute(&database.store.pool)
+        .await
+        .expect("insert duplicate, filtered, and cross-tenant grants");
+
+        let models = database
+            .store
+            .account_models(active_user)
+            .await
+            .expect("query production account model SQL");
+        assert_eq!(
+            models,
+            vec![
+                AccountModelView {
+                    id: alpha,
+                    name: "alpha-chat".to_owned(),
+                    created_at: models[0].created_at,
+                    max_context_tokens: 32_000,
+                    max_request_bytes: 262_144,
+                },
+                AccountModelView {
+                    id: zeta,
+                    name: "zeta-chat".to_owned(),
+                    created_at: models[1].created_at,
+                    max_context_tokens: 64_000,
+                    max_request_bytes: 1_048_576,
+                },
+            ],
+            "only distinct authorized same-tenant enabled text-chat models are returned in order"
+        );
+        assert!(
+            database
+                .store
+                .account_models(disabled_user)
+                .await
+                .expect("query disabled user's models")
+                .is_empty(),
+            "a disabled user must receive no models even with direct group grants"
+        );
+        database.cleanup().await;
     }
 }

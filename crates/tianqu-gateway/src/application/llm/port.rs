@@ -6,8 +6,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    ApiKeyView, BeginMessage, FinishMessage, GroupView, LlmError, MessageResult, MessageTarget,
-    NewApiKey, QuotaAdjustment, QuotaView, TextMessage, UsagePage, VerifiedAccessToken,
+    AccountModelView, ApiKeyPolicyView, ApiKeyView, BeginMessage, FinishMessage, GroupView,
+    InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey, QuotaAdjustment, QuotaView,
+    ToolDefinition, UsagePage, VerifiedAccessToken,
 };
 use crate::{
     application::asset::ChannelApiKey,
@@ -102,8 +103,9 @@ pub(crate) struct AnthropicRequest<'a> {
     pub(crate) target: &'a RouteSelection,
     pub(crate) logical_model: &'a str,
     pub(crate) credential: &'a ChannelApiKey,
-    pub(crate) messages: &'a [TextMessage],
+    pub(crate) messages: &'a [InputMessage],
     pub(crate) system: Option<&'a str>,
+    pub(crate) tools: &'a [ToolDefinition],
     pub(crate) max_tokens: u32,
     pub(crate) stream: bool,
 }
@@ -130,6 +132,8 @@ pub(crate) trait AnthropicProvider: Send + Sync {
 
 #[async_trait]
 pub(crate) trait GovernanceStore: Send + Sync {
+    async fn account_models(&self, user_id: Uuid) -> Result<Vec<AccountModelView>, LlmError>;
+    async fn api_key_policy(&self, user_id: Uuid) -> Result<ApiKeyPolicyView, LlmError>;
     async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError>;
     async fn set_tenant_api_keys_enabled(
         &self,

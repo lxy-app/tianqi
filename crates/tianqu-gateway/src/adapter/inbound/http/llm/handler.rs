@@ -3,7 +3,10 @@ use std::convert::Infallible;
 use axum::{
     Json,
     body::Bytes,
-    extract::{State, rejection::BytesRejection},
+    extract::{
+        Query, State,
+        rejection::{BytesRejection, QueryRejection},
+    },
     http::{HeaderMap, header},
     response::{
         IntoResponse, Response,
@@ -15,17 +18,60 @@ use serde_json::json;
 
 use super::{
     MessagesError,
-    dto::{MessageResponse, MessagesRequest, UsageResponse},
+    dto::{
+        AnthropicModelListResponse, MessageResponse, MessagesRequest, ModelListQueryParams,
+        UsageResponse,
+    },
 };
 use crate::{
     adapter::inbound::http::auth::middleware::request_id,
-    application::llm::{DataPlaneCredential, LlmError, MessageEvent, MessageInvocation},
+    application::llm::{
+        BlockDelta, BlockStart, DataPlaneCredential, LlmError, MessageEvent, MessageInvocation,
+    },
     state::AppState,
 };
 
 const MAX_MESSAGES_BODY_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub(crate) const BODY_LIMIT: usize = MAX_MESSAGES_BODY_BYTES;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+#[utoipa::path(
+    get,
+    path = "/v1/models",
+    tag = "Models",
+    params(
+        ModelListQueryParams,
+        ("anthropic-version" = String, Header, description = "Must be 2023-06-01"),
+        ("x-api-key" = Option<String>, Header, description = "Gateway API key; alternatively use Authorization Bearer"),
+        ("authorization" = Option<String>, Header, description = "OIDC Bearer access token; alternatively use x-api-key")
+    ),
+    responses(
+        (status = 200, description = "Current principal's authorized logical models", body = AnthropicModelListResponse),
+        (status = 400, description = "Unsupported protocol version or invalid pagination", body = super::dto::AnthropicErrorResponse),
+        (status = 401, description = "Invalid data-plane credential", body = super::dto::AnthropicErrorResponse),
+        (status = 503, description = "Model catalog storage unavailable", body = super::dto::AnthropicErrorResponse)
+    )
+)]
+pub(crate) async fn list_data_plane_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<ModelListQueryParams>, QueryRejection>,
+) -> Result<Json<AnthropicModelListResponse>, MessagesError> {
+    validate_anthropic_version(&headers).map_err(|_| MessagesError::invalid_model_protocol())?;
+    let credential = credential(&headers)?;
+    let principal = state.llm()?.authenticator.authenticate(credential).await?;
+    let Query(query) = query.map_err(|_| MessagesError::invalid_model_query())?;
+    let page = state
+        .llm()?
+        .governance
+        .own_model_page(principal.user.id, query.into())
+        .await
+        .map_err(|error| match error {
+            LlmError::InvalidRequest => MessagesError::invalid_model_query(),
+            error => error.into(),
+        })?;
+    Ok(Json(page.into()))
+}
 
 #[utoipa::path(
     post,
@@ -102,11 +148,7 @@ pub(crate) async fn create_message(
 }
 
 fn validate_protocol_headers(headers: &HeaderMap) -> Result<(), MessagesError> {
-    let version_matches = headers
-        .get_all("anthropic-version")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .eq([ANTHROPIC_VERSION]);
+    validate_anthropic_version(headers)?;
     let content_types = headers.get_all(header::CONTENT_TYPE);
     let mut content_types = content_types.iter();
     let json = content_types
@@ -115,7 +157,20 @@ fn validate_protocol_headers(headers: &HeaderMap) -> Result<(), MessagesError> {
         .and_then(|value| value.split(';').next())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
         && content_types.next().is_none();
-    if version_matches && json {
+    if json {
+        Ok(())
+    } else {
+        Err(MessagesError::invalid_body())
+    }
+}
+
+fn validate_anthropic_version(headers: &HeaderMap) -> Result<(), MessagesError> {
+    let version_matches = headers
+        .get_all("anthropic-version")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .eq([ANTHROPIC_VERSION]);
+    if version_matches {
         Ok(())
     } else {
         Err(MessagesError::invalid_body())
@@ -160,22 +215,38 @@ fn encode_event(logical_model: &str, event: MessageEvent) -> Result<Event, LlmEr
                 }
             }),
         ),
-        MessageEvent::ContentBlockStart { index } => (
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {"type":"text","text":""}
-            }),
-        ),
-        MessageEvent::ContentBlockDelta { index, text } => (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {"type":"text_delta","text":text}
-            }),
-        ),
+        MessageEvent::ContentBlockStart { index, start } => {
+            let content_block = match start {
+                BlockStart::Text => json!({"type":"text","text":""}),
+                BlockStart::ToolUse { id, name } => {
+                    json!({"type":"tool_use","id":id,"name":name,"input":{}})
+                }
+            };
+            (
+                "content_block_start",
+                json!({
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": content_block
+                }),
+            )
+        }
+        MessageEvent::ContentBlockDelta { index, delta } => {
+            let delta = match delta {
+                BlockDelta::Text { text } => json!({"type":"text_delta","text":text}),
+                BlockDelta::InputJson { partial_json } => {
+                    json!({"type":"input_json_delta","partial_json":partial_json})
+                }
+            };
+            (
+                "content_block_delta",
+                json!({
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": delta
+                }),
+            )
+        }
         MessageEvent::ContentBlockStop { index } => (
             "content_block_stop",
             json!({"type":"content_block_stop","index":index}),
@@ -232,5 +303,40 @@ mod tests {
         assert!(body.contains("logical-chat"));
         assert!(!body.contains("upstream-hidden"));
         assert!(body.contains("message_start"));
+    }
+
+    #[test]
+    fn tool_use_blocks_encode_as_standard_anthropic_sse_events() {
+        let start = encode_event(
+            "logical-chat",
+            MessageEvent::ContentBlockStart {
+                index: 1,
+                start: BlockStart::ToolUse {
+                    id: "tool-1".to_owned(),
+                    name: "bash".to_owned(),
+                },
+            },
+        )
+        .expect("encode start");
+        let start = format!("{start:?}");
+        assert!(start.contains("content_block_start"));
+        assert!(start.contains("tool_use"));
+        assert!(start.contains("tool-1"));
+        assert!(start.contains("bash"));
+        assert!(start.contains(r#"input\":{}"#));
+
+        let delta = encode_event(
+            "logical-chat",
+            MessageEvent::ContentBlockDelta {
+                index: 1,
+                delta: BlockDelta::InputJson {
+                    partial_json: r#"{"command":"pwd"}"#.to_owned(),
+                },
+            },
+        )
+        .expect("encode delta");
+        let delta = format!("{delta:?}");
+        assert!(delta.contains("input_json_delta"));
+        assert!(delta.contains("partial_json"));
     }
 }

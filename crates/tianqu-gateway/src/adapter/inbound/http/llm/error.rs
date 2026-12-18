@@ -38,6 +38,22 @@ impl MessagesError {
         )
     }
 
+    pub(crate) const fn invalid_model_query() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "The model list pagination query is invalid.",
+        )
+    }
+
+    pub(crate) const fn invalid_model_protocol() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "The model list request requires anthropic-version 2023-06-01.",
+        )
+    }
+
     pub(crate) const fn unauthenticated() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,

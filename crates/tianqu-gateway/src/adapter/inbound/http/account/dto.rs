@@ -5,9 +5,41 @@ use uuid::Uuid;
 
 use super::super::control::dto::format_timestamp;
 use crate::{
-    application::llm::{ApiKeyView, CreatedApiKey, LlmError, QuotaView, UsagePage, UsageView},
+    application::llm::{
+        AccountModelView, ApiKeyView, CreatedApiKey, LlmError, QuotaView, UsagePage, UsageView,
+    },
     domain::quota::TokenUsage,
 };
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AccountModelResponse {
+    name: String,
+    max_context_tokens: u32,
+    max_request_bytes: u32,
+}
+
+impl From<AccountModelView> for AccountModelResponse {
+    fn from(model: AccountModelView) -> Self {
+        Self {
+            name: model.name,
+            max_context_tokens: model.max_context_tokens,
+            max_request_bytes: model.max_request_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AccountModelListResponse {
+    items: Vec<AccountModelResponse>,
+}
+
+impl From<Vec<AccountModelView>> for AccountModelListResponse {
+    fn from(models: Vec<AccountModelView>) -> Self {
+        Self {
+            items: models.into_iter().map(Into::into).collect(),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -257,6 +289,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn account_models_expose_only_logical_name_and_limits() {
+        let response =
+            serde_json::to_value(AccountModelListResponse::from(vec![AccountModelView {
+                id: Uuid::new_v4(),
+                name: "chat-default".to_owned(),
+                created_at: timestamp("2026-12-17T12:34:56Z"),
+                max_context_tokens: 64_000,
+                max_request_bytes: 1_048_576,
+            }]))
+            .expect("serialize account models");
+        let item = &response["items"][0];
+        assert_eq!(item.as_object().expect("model object").len(), 3);
+        assert_eq!(item["name"], "chat-default");
+        assert_eq!(item["max_context_tokens"], 64_000);
+        assert_eq!(item["max_request_bytes"], 1_048_576);
+        assert!(item.get("id").is_none());
+        assert!(item.get("provider").is_none());
+        assert!(item.get("channel").is_none());
+        assert!(item.get("route").is_none());
+        assert!(item.get("base_url").is_none());
     }
 
     #[test]

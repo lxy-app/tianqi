@@ -3,9 +3,12 @@
 //! This is not wired into the production composition root.
 
 mod assets;
+mod llm;
 
 #[doc(hidden)]
 pub use assets::{authenticated_asset_state, refresh_asset_snapshot, snapshot_provider};
+#[doc(hidden)]
+pub use llm::{authenticated_data_plane_state, authenticated_governance_state};
 
 use std::{
     collections::HashMap,

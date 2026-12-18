@@ -1,20 +1,43 @@
-import {
-  Navigate,
-  RouterProvider,
-  createBrowserRouter,
-} from 'react-router-dom';
+import { RouterProvider, createBrowserRouter } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
+import type { RouteObject } from 'react-router-dom';
+import { accountRoutes } from '../features/account/routes';
 import { assetsRoutes } from '../features/assets/routes';
 import { auditRoutes } from '../features/audit/routes';
 import { RequireAuth } from '../features/auth/RequireAuth';
+import { governanceRoutes } from '../features/governance/routes';
 import { overviewRoutes } from '../features/overview/routes';
 import { usersRoutes } from '../features/users/routes';
 import { NotFoundPage } from '../shared/components/NotFoundPage';
+import { HomeRedirect } from './HomeRedirect';
 import { AdminLayout } from './layouts/AdminLayout';
+import { ConsoleLayout } from './layouts/ConsoleLayout';
 
-const router = createBrowserRouter([
+const appRoutes: RouteObject[] = [
   {
     path: '/',
-    element: <Navigate to="/admin/overview" replace />,
+    element: <RequireAuth />,
+    children: [{ index: true, element: <HomeRedirect /> }],
+  },
+  {
+    path: '/console',
+    element: <RequireAuth />,
+    children: [
+      {
+        element: <ConsoleLayout />,
+        children: [
+          {
+            index: true,
+            element: <Navigate to="models" replace />,
+          },
+          ...accountRoutes,
+          {
+            path: '*',
+            element: <NotFoundPage />,
+          },
+        ],
+      },
+    ],
   },
   {
     path: '/admin',
@@ -29,6 +52,7 @@ const router = createBrowserRouter([
           },
           overviewRoutes,
           assetsRoutes,
+          governanceRoutes,
           usersRoutes,
           auditRoutes,
           {
@@ -43,7 +67,9 @@ const router = createBrowserRouter([
     path: '*',
     element: <NotFoundPage />,
   },
-]);
+];
+
+const router = createBrowserRouter(appRoutes);
 
 export function AppRouter() {
   return <RouterProvider router={router} />;

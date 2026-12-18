@@ -47,8 +47,8 @@
 - 迁移 `20261217000009_provider_connections.sql` 将既有渠道协议和 Base URL 归并到 Provider；同一 Provider 连接冲突或没有渠道可确定连接时失败，不发明默认值或改写凭证。渠道模型的渠道外键改为单列引用，以支持事务内 Provider 切换和稳定 ChannelModel 身份重绑。
 - 渠道可以修改 `provider_id`，同一次事务必须把保留的 `channel_model_id` 重绑到新 Provider 的 `provider_model_id`，使既有路由候选继续引用稳定身份；未切换 Provider 时该模型绑定不可修改。`route_candidates.channel_model_id` 使用 `ON DELETE SET NULL`。应用层拒绝删除仍被已启用路由引用的 ChannelModel；仅被禁用路由引用时允许删除并将对应绑定置为 NULL，路由在重新编辑或启用前必须重新绑定。Provider Origin 变化会检查其全部渠道的启用凭证，渠道切换至不同 Origin 的 Provider 也执行同等检查。
 - 本地资产快照通过 `READ ONLY REPEATABLE READ` 全量加载，完整校验后原子替换；进程内 watch 通知只加速刷新，周期全量校准保证通知丢失后的收敛。上一良好快照在数据库故障时保留，超过配置的陈旧阈值后失败关闭。快照在渠道或 Provider 禁用时排除对应候选，路由选择返回唯一渠道、渠道模型、有效限制和实际 `upstream_model` 领域执行目标，供 Messages 数据面使用；凭证不在快照中。
-- 管理后台 `/admin/assets` 已提供模型、Provider、渠道、路由标签页的列表、详情、直接编辑保存、禁用和当前实例快照状态；渠道详情提供凭证列表及新增/轮换/禁用，渠道表单支持已保存渠道的模型发现，路由候选按 Provider → 渠道 → 渠道模型级联选择。写按钮由角色控制展示但服务端授权仍为最终边界；左侧导航按运行观测、模型接入、系统管理分组并提供模型、模型供应商、渠道、路由策略入口，桌面折叠 64px。
-- `POST /v1/messages` 已实现 Anthropic 兼容 Channel 的文本非流式/SSE 转发，使用 OIDC UserInfo 或受控自助 API Key 构建本地数据面 Principal，以 PostgreSQL 用户组关系逐模型授权，按累计 Token 余额预留/结算并保存调用与账本流水；当前契约和边界见 `docs/messages.md`。OpenAI 上游 Messages 转换、多凭证运行时调度与冷却、自动对账、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍尚未实现；多租户管理、SCIM 与可配置角色集也不在本期现状内。旧 Provider 模型发现路径已移除；当前没有跨实例可靠通知或集中式快照节点注册表。
+- 管理后台 `/admin/assets` 已提供模型、Provider、渠道、路由标签页的列表、详情、直接编辑保存、禁用和当前实例快照状态；渠道详情提供凭证列表及新增/轮换/禁用，渠道表单支持已保存渠道的模型发现，路由候选按 Provider → 渠道 → 渠道模型级联选择。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权，用户详情提供用户级策略和幂等 Token 调额；无管理角色的 active 用户进入 `/console/models`，可查看本人已授权文本模型、创建/撤销访问密钥并查询额度与用量。写按钮由角色控制展示但服务端授权仍为最终边界；左侧导航按运行观测、模型接入、系统管理分组，桌面折叠 64px。
+- `GET /v1/models` 已实现 Anthropic 兼容的数据面模型目录，复用 OIDC UserInfo 或受控自助 API Key 认证，只返回当前用户组已授权且启用的文本逻辑模型，并支持有界游标分页；`POST /v1/messages` 已实现 Anthropic 兼容 Channel 的文本与工具调用非流式/SSE 转发，以 PostgreSQL 用户组关系逐模型授权，按累计 Token 余额预留/结算并保存调用与账本流水。当前契约和边界见 `docs/messages.md`。OpenAI 上游 Messages 转换、多凭证运行时调度与冷却、自动对账、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍尚未实现；多租户管理、SCIM 与可配置角色集也不在本期现状内。旧 Provider 模型发现路径已移除；当前没有跨实例可靠通知或集中式快照节点注册表。
 
 新增代码不得擅自改变这些行为。需求确实要求改变时，应同步修改调用方、测试、README、示例配置和本文相关事实。
 
@@ -107,8 +107,9 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 渠道模型发现：认证/同源中间件 → DiscoverChannelModels → 当前已启用渠道、Provider 与限流检查 → 目标复核 + 数据库 CredentialResolver（首个启用凭证）→ 固定协议 ChannelModelDiscovery → 渠道和 Provider 定义复核 + PostgreSQL `channel.model_discovery` 审计
 凭证操作：认证/同源中间件 → AssetService → 标签/密钥与当前 Provider Origin 校验 → v2 AEAD 加密 → 锁内复核渠道和 Provider 未变化 → 凭证写入/轮换/禁用 + `channel.credential.*` 审计 + 快照修订号递增事务提交 → 有界通知
 快照刷新：通知或周期 tick → AssetSnapshotStore::load_snapshot（只读 Repeatable Read）→ DNS/IP + Domain 完整校验 → 原子替换上一良好快照；失败保留并计算陈旧时间
-Messages：POST /v1/messages → OIDC UserInfo 或受控 API Key → 快照逻辑模型 → 用户组授权 + PostgreSQL 原子余额预留 → 快照选择 ChannelModel → 解密渠道凭证 → Anthropic 兼容固定 operation → 非流式/SSE → 同事务结算与用量流水
-自助与治理：active 会话（自助）或管理角色 → ApiKeyService / GovernanceService → PostgreSQL 策略/授权/额度事务与审计 → 用户级配额和用量查询
+数据面模型目录：GET /v1/models → OIDC UserInfo 或受控 API Key → GovernanceService 查询当前用户组已授权且启用的文本逻辑模型 → 有界游标分页 → Anthropic Models List DTO
+Messages：POST /v1/messages → OIDC UserInfo 或受控 API Key → 快照逻辑模型 → 用户组授权 + PostgreSQL 原子余额预留 → 快照选择 ChannelModel → 解密渠道凭证 → Anthropic 兼容固定 operation（文本与工具块）→ 非流式/SSE → 同事务结算与用量流水
+自助与治理：active 会话（自助）或管理角色 → ApiKeyService / GovernanceService → PostgreSQL 授权模型/策略/配额/用量查询，以及策略、授权、额度写入与审计
 登录：GET /auth/login → AuthService → OidcProvider + AuthStore → 一次性登录事务 → Dex 302
 回调：GET /auth/callback → 原子消费 state → Dex code+PKCE 交换 → ID Token 验证 → PostgreSQL JIT/bootstrap + 会话 + 审计事务 → Set-Cookie + 站内 303
 用户更新：认证/同源中间件 → DirectoryService → Domain invariant → UserUpdateTransaction → 状态/角色 + 会话撤销 + 审计同事务提交

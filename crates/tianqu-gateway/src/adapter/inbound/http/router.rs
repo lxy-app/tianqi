@@ -39,6 +39,11 @@ pub fn build_router_with_docs(state: AppState, docs_enabled: bool) -> Router {
                 .layer(DefaultBodyLimit::max(llm::handler::BODY_LIMIT))
                 .layer(middleware::from_fn(auth::middleware::no_store)),
         )
+        .route(
+            "/v1/models",
+            get(llm::handler::list_data_plane_models)
+                .layer(middleware::from_fn(auth::middleware::no_store)),
+        )
         .nest("/auth", auth::router::router(state.clone()))
         .nest("/api/me/v1", account::router::router(state.clone()))
         .nest("/api/admin/v1", control::router::router(state.clone()));

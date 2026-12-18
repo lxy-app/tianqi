@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
 use reqwest::{StatusCode, header::CONTENT_TYPE};
@@ -10,8 +10,9 @@ use super::model_discovery::ValidatedDnsResolver;
 use crate::{
     application::llm::{
         AnthropicProvider, AnthropicRequest, AnthropicResponse, AnthropicStream,
-        AnthropicStreamItem, MessageEvent, MessageResult, MessageRole, ProviderError,
-        ProviderErrorKind, TextMessage,
+        AnthropicStreamItem, BlockDelta, BlockStart, ContentBlock, InputMessage, MessageEvent,
+        MessageResult, MessageRole, ProviderError, ProviderErrorKind, ResponseBlock,
+        ToolDefinition,
     },
     domain::{quota::TokenUsage, snapshot::RouteSelection},
 };
@@ -121,12 +122,48 @@ struct UpstreamRequest<'a> {
     system: Option<&'a str>,
     max_tokens: u32,
     stream: bool,
+    thinking: UpstreamThinking,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<UpstreamTool<'a>>,
+}
+
+#[derive(Serialize)]
+struct UpstreamThinking {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 #[derive(Serialize)]
 struct UpstreamMessage<'a> {
     role: &'static str,
-    content: &'a str,
+    content: Vec<UpstreamBlock<'a>>,
+}
+
+#[derive(Serialize)]
+struct UpstreamTool<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    input_schema: &'a Value,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum UpstreamBlock<'a> {
+    #[serde(rename = "text")]
+    Text { text: &'a str },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: &'a str,
+        name: &'a str,
+        input: &'a Value,
+    },
+    #[serde(rename = "tool_result")]
+    ToolResult {
+        tool_use_id: &'a str,
+        content: &'a str,
+        is_error: bool,
+    },
 }
 
 impl<'a> From<&AnthropicRequest<'a>> for UpstreamRequest<'a> {
@@ -137,18 +174,51 @@ impl<'a> From<&AnthropicRequest<'a>> for UpstreamRequest<'a> {
             system: request.system,
             max_tokens: request.max_tokens,
             stream: request.stream,
+            // Extended thinking is not part of the gateway contract. Some
+            // Anthropic-compatible providers enable it by default, which would
+            // otherwise return content blocks this adapter must reject.
+            thinking: UpstreamThinking { kind: "disabled" },
+            tools: request.tools.iter().map(UpstreamTool::from).collect(),
         }
     }
 }
 
-impl<'a> From<&'a TextMessage> for UpstreamMessage<'a> {
-    fn from(message: &'a TextMessage) -> Self {
+impl<'a> From<&'a ToolDefinition> for UpstreamTool<'a> {
+    fn from(tool: &'a ToolDefinition) -> Self {
+        Self {
+            name: &tool.name,
+            description: tool.description.as_deref(),
+            input_schema: &tool.input_schema,
+        }
+    }
+}
+
+impl<'a> From<&'a InputMessage> for UpstreamMessage<'a> {
+    fn from(message: &'a InputMessage) -> Self {
         Self {
             role: match message.role {
                 MessageRole::User => "user",
                 MessageRole::Assistant => "assistant",
             },
-            content: &message.text,
+            content: message.content.iter().map(UpstreamBlock::from).collect(),
+        }
+    }
+}
+
+impl<'a> From<&'a ContentBlock> for UpstreamBlock<'a> {
+    fn from(block: &'a ContentBlock) -> Self {
+        match block {
+            ContentBlock::Text { text } => Self::Text { text },
+            ContentBlock::ToolUse { id, name, input } => Self::ToolUse { id, name, input },
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => Self::ToolResult {
+                tool_use_id,
+                content,
+                is_error: *is_error,
+            },
         }
     }
 }
@@ -228,7 +298,7 @@ struct CompleteMessage {
     kind: String,
     role: String,
     model: String,
-    content: Vec<TextBlock>,
+    content: Vec<CompleteBlock>,
     stop_reason: Option<String>,
     stop_sequence: Option<String>,
     usage: Value,
@@ -236,9 +306,15 @@ struct CompleteMessage {
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
-enum TextBlock {
+enum CompleteBlock {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
 }
 
 fn parse_complete_message(
@@ -247,21 +323,37 @@ fn parse_complete_message(
 ) -> Result<MessageResult, ProviderError> {
     let message: CompleteMessage = serde_json::from_slice(body).map_err(|_| invalid_response())?;
     validate_message_identity(&message.id, &message.kind, &message.role, &message.model)?;
-    let text = message
+    let content = message
         .content
         .into_iter()
         .map(|block| match block {
-            TextBlock::Text { text } => text,
+            CompleteBlock::Text { text } => Ok(ResponseBlock::Text { text }),
+            CompleteBlock::ToolUse { id, name, input } => {
+                validate_tool_call(&id, &name, &input)?;
+                Ok(ResponseBlock::ToolUse { id, name, input })
+            }
         })
-        .collect();
+        .collect::<Result<Vec<_>, ProviderError>>()?;
     Ok(MessageResult {
         id: message.id,
         logical_model: logical_model.to_owned(),
-        text,
+        content,
         stop_reason: message.stop_reason,
         stop_sequence: message.stop_sequence,
         usage: parse_usage(&message.usage, UsageKind::Complete)?,
     })
+}
+
+fn validate_tool_call(id: &str, name: &str, input: &Value) -> Result<(), ProviderError> {
+    if id.is_empty()
+        || name.is_empty()
+        || id.chars().any(char::is_control)
+        || name.chars().any(char::is_control)
+        || !input.is_object()
+    {
+        return Err(invalid_response());
+    }
+    Ok(())
 }
 
 fn validate_message_identity(
@@ -442,7 +534,13 @@ struct StreamProtocol {
     started: bool,
     message_delta_seen: bool,
     next_index: u32,
-    open_blocks: BTreeSet<u32>,
+    open_blocks: BTreeMap<u32, OpenBlockKind>,
+}
+
+#[derive(Clone, Copy)]
+enum OpenBlockKind {
+    Text,
+    ToolUse,
 }
 
 impl StreamProtocol {
@@ -495,29 +593,62 @@ impl StreamProtocol {
         if event.index != self.next_index {
             return Err(invalid_response());
         }
-        let TextBlock::Text { text } = event.content_block;
-        if !text.is_empty() {
-            return Err(invalid_response());
-        }
+        let (start, kind) = match event.content_block {
+            StartBlock::Text { text } => {
+                if !text.is_empty() {
+                    return Err(invalid_response());
+                }
+                (BlockStart::Text, OpenBlockKind::Text)
+            }
+            StartBlock::ToolUse { id, name, input } => {
+                if id.is_empty()
+                    || name.is_empty()
+                    || id.chars().any(char::is_control)
+                    || name.chars().any(char::is_control)
+                    || input.as_ref().is_some_and(|input| {
+                        !input.is_null() && !input.as_object().is_some_and(Map::is_empty)
+                    })
+                {
+                    return Err(invalid_response());
+                }
+                (BlockStart::ToolUse { id, name }, OpenBlockKind::ToolUse)
+            }
+        };
         self.next_index = self
             .next_index
             .checked_add(1)
             .ok_or_else(invalid_response)?;
-        self.open_blocks.insert(event.index);
-        Ok(MessageEvent::ContentBlockStart { index: event.index })
+        self.open_blocks.insert(event.index, kind);
+        Ok(MessageEvent::ContentBlockStart {
+            index: event.index,
+            start,
+        })
     }
 
     fn content_block_delta(&mut self, data: &[u8]) -> Result<MessageEvent, ProviderError> {
         self.ensure_content_allowed()?;
         let event: ContentBlockDeltaEvent = parse_event_data(data)?;
         require_event_type(&event.kind, "content_block_delta")?;
-        if !self.open_blocks.contains(&event.index) {
+        let Some(kind) = self.open_blocks.get(&event.index).copied() else {
             return Err(invalid_response());
-        }
-        let TextDelta::Text { text } = event.delta;
+        };
+        let delta = match event.delta {
+            StreamDelta::Text { text } => {
+                if !matches!(kind, OpenBlockKind::Text) {
+                    return Err(invalid_response());
+                }
+                BlockDelta::Text { text }
+            }
+            StreamDelta::InputJson { partial_json } => {
+                if !matches!(kind, OpenBlockKind::ToolUse) {
+                    return Err(invalid_response());
+                }
+                BlockDelta::InputJson { partial_json }
+            }
+        };
         Ok(MessageEvent::ContentBlockDelta {
             index: event.index,
-            text,
+            delta,
         })
     }
 
@@ -525,7 +656,7 @@ impl StreamProtocol {
         self.ensure_content_allowed()?;
         let event: ContentBlockStopEvent = parse_event_data(data)?;
         require_event_type(&event.kind, "content_block_stop")?;
-        if !self.open_blocks.remove(&event.index) {
+        if self.open_blocks.remove(&event.index).is_none() {
             return Err(invalid_response());
         }
         Ok(MessageEvent::ContentBlockStop { index: event.index })
@@ -586,7 +717,7 @@ struct ContentBlockStartEvent {
     #[serde(rename = "type")]
     kind: String,
     index: u32,
-    content_block: TextBlock,
+    content_block: StartBlock,
 }
 
 #[derive(Deserialize)]
@@ -594,14 +725,30 @@ struct ContentBlockDeltaEvent {
     #[serde(rename = "type")]
     kind: String,
     index: u32,
-    delta: TextDelta,
+    delta: StreamDelta,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
-enum TextDelta {
+enum StartBlock {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        #[serde(default)]
+        input: Option<Value>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum StreamDelta {
     #[serde(rename = "text_delta")]
     Text { text: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson { partial_json: String },
 }
 
 #[derive(Deserialize)]
@@ -775,15 +922,20 @@ mod tests {
         stream: bool,
     ) -> Result<AnthropicResponse, ProviderError> {
         let messages = vec![
-            TextMessage {
+            InputMessage {
                 role: MessageRole::User,
-                text: "Hello".to_owned(),
+                content: vec![ContentBlock::Text {
+                    text: "Hello".to_owned(),
+                }],
             },
-            TextMessage {
+            InputMessage {
                 role: MessageRole::Assistant,
-                text: "Hi".to_owned(),
+                content: vec![ContentBlock::Text {
+                    text: "Hi".to_owned(),
+                }],
             },
         ];
+        let tools = Vec::new();
         provider
             .execute(AnthropicRequest {
                 target,
@@ -791,6 +943,7 @@ mod tests {
                 credential,
                 messages: &messages,
                 system: Some("Be concise"),
+                tools: &tools,
                 max_tokens: 64,
                 stream,
             })
@@ -922,7 +1075,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_request_and_complete_response_use_the_internal_contract() {
+    async fn upstream_request_disables_default_thinking_and_uses_the_internal_contract() {
         let observed = Arc::new(Mutex::new(None));
         let observed_handler = observed.clone();
         let app = Router::new().route(
@@ -931,8 +1084,18 @@ mod tests {
                 let observed = observed_handler.clone();
                 async move {
                     let body: Value = serde_json::from_slice(&body).expect("request JSON");
+                    let thinking_disabled = body["thinking"]["type"] == "disabled";
                     *observed.lock().expect("observed request") = Some((headers, body));
-                    Json(complete_json()).into_response()
+                    let mut response = complete_json();
+                    if !thinking_disabled {
+                        // Reproduce providers whose default thinking response
+                        // breaks a text-only client before the request fix.
+                        response["content"]
+                            .as_array_mut()
+                            .expect("content blocks")
+                            .insert(0, json!({"type":"thinking","thinking":"hidden"}));
+                    }
+                    Json(response).into_response()
                 }
             }),
         );
@@ -952,7 +1115,17 @@ mod tests {
         };
         assert_eq!(result.id, "msg_complete");
         assert_eq!(result.logical_model, "logical-chat");
-        assert_eq!(result.text, "Hello, world");
+        assert_eq!(
+            result.content,
+            vec![
+                ResponseBlock::Text {
+                    text: "Hello, ".to_owned()
+                },
+                ResponseBlock::Text {
+                    text: "world".to_owned()
+                }
+            ]
+        );
         assert_eq!(result.stop_reason.as_deref(), Some("stop_sequence"));
         assert_eq!(result.stop_sequence.as_deref(), Some("END"));
         assert_eq!(
@@ -985,12 +1158,13 @@ mod tests {
             json!({
                 "model": "claude-upstream",
                 "messages": [
-                    {"role": "user", "content": "Hello"},
-                    {"role": "assistant", "content": "Hi"}
+                    {"role": "user", "content": [{"type": "text", "text": "Hello"}]},
+                    {"role": "assistant", "content": [{"type": "text", "text": "Hi"}]}
                 ],
                 "system": "Be concise",
                 "max_tokens": 64,
-                "stream": false
+                "stream": false,
+                "thinking": {"type": "disabled"}
             })
         );
     }
@@ -1002,7 +1176,17 @@ mod tests {
             "logical-chat",
         )
         .expect("valid complete message");
-        assert_eq!(result.text, "Hello, world");
+        assert_eq!(
+            result.content,
+            vec![
+                ResponseBlock::Text {
+                    text: "Hello, ".to_owned()
+                },
+                ResponseBlock::Text {
+                    text: "world".to_owned()
+                }
+            ]
+        );
 
         for usage in [
             json!({"input_tokens": -1, "output_tokens": 1}),
@@ -1033,9 +1217,49 @@ mod tests {
     }
 
     #[test]
+    fn complete_parser_accepts_tool_use_content() {
+        let mut message = complete_json();
+        message["content"] = json!([
+            {"type": "text", "text": "Let me check."},
+            {"type": "tool_use", "id": "tool-1", "name": "bash", "input": {"command": "pwd"}}
+        ]);
+        message["stop_reason"] = json!("tool_use");
+        let result = parse_complete_message(
+            &serde_json::to_vec(&message).expect("response JSON"),
+            "logical-chat",
+        )
+        .expect("valid tool response");
+        assert_eq!(
+            result.content,
+            vec![
+                ResponseBlock::Text {
+                    text: "Let me check.".to_owned()
+                },
+                ResponseBlock::ToolUse {
+                    id: "tool-1".to_owned(),
+                    name: "bash".to_owned(),
+                    input: json!({"command": "pwd"}),
+                }
+            ]
+        );
+        assert_eq!(result.stop_reason.as_deref(), Some("tool_use"));
+
+        let mut invalid = message;
+        invalid["content"] = json!([
+            {"type": "tool_use", "id": "tool-1", "name": "bash", "input": "not-an-object"}
+        ]);
+        let error = parse_complete_message(
+            &serde_json::to_vec(&invalid).expect("response JSON"),
+            "logical-chat",
+        )
+        .expect_err("tool input must be an object");
+        assert_eq!(error.kind, ProviderErrorKind::InvalidResponse);
+    }
+
+    #[test]
     fn complete_parser_rejects_damaged_or_unsupported_messages() {
         let mut unknown_block = complete_json();
-        unknown_block["content"] = json!([{"type": "tool_use", "id": "tool-1"}]);
+        unknown_block["content"] = json!([{"type": "image", "source": {}}]);
         let mut wrong_type = complete_json();
         wrong_type["type"] = json!("error");
         let mut wrong_role = complete_json();
@@ -1062,6 +1286,105 @@ mod tests {
             assert_eq!(error.kind, ProviderErrorKind::InvalidResponse);
             assert!(!error.before_send);
         }
+    }
+
+    #[tokio::test]
+    async fn upstream_request_forwards_tools_and_tool_blocks() {
+        let observed = Arc::new(Mutex::new(None));
+        let observed_handler = observed.clone();
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move |body: Bytes| {
+                let observed = observed_handler.clone();
+                async move {
+                    let body: Value = serde_json::from_slice(&body).expect("request JSON");
+                    *observed.lock().expect("observed request") = Some(body);
+                    Json(complete_json()).into_response()
+                }
+            }),
+        );
+        let server = MockServer::start(app).await;
+        let provider = HttpAnthropicProvider::new().expect("provider");
+        let messages = vec![
+            InputMessage {
+                role: MessageRole::User,
+                content: vec![ContentBlock::Text {
+                    text: "hello".to_owned(),
+                }],
+            },
+            InputMessage {
+                role: MessageRole::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "tool-1".to_owned(),
+                    name: "bash".to_owned(),
+                    input: json!({"command": "pwd"}),
+                }],
+            },
+            InputMessage {
+                role: MessageRole::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "tool-1".to_owned(),
+                    content: "/tmp".to_owned(),
+                    is_error: false,
+                }],
+            },
+        ];
+        let tools = vec![ToolDefinition {
+            name: "bash".to_owned(),
+            description: Some("run a command".to_owned()),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"command": {"type": "string"}}
+            }),
+        }];
+        provider
+            .execute(AnthropicRequest {
+                target: &server.target(""),
+                logical_model: "logical-chat",
+                credential: &ChannelApiKey::new("sk-upstream-test".to_owned()),
+                messages: &messages,
+                system: Some("Be concise"),
+                tools: &tools,
+                max_tokens: 64,
+                stream: false,
+            })
+            .await
+            .expect("complete local invocation");
+
+        let observed = observed.lock().expect("observed request");
+        assert_eq!(
+            *observed.as_ref().expect("one upstream request"),
+            json!({
+                "model": "claude-upstream",
+                "messages": [
+                    {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                    {"role": "assistant", "content": [{
+                        "type": "tool_use",
+                        "id": "tool-1",
+                        "name": "bash",
+                        "input": {"command": "pwd"}
+                    }]},
+                    {"role": "user", "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "tool-1",
+                        "content": "/tmp",
+                        "is_error": false
+                    }]}
+                ],
+                "system": "Be concise",
+                "max_tokens": 64,
+                "stream": false,
+                "thinking": {"type": "disabled"},
+                "tools": [{
+                    "name": "bash",
+                    "description": "run a command",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"command": {"type": "string"}}
+                    }
+                }]
+            })
+        );
     }
 
     #[test]
@@ -1189,11 +1512,17 @@ mod tests {
         assert!(matches!(&events[1], Ok(MessageEvent::Ping)));
         assert!(matches!(
             &events[2],
-            Ok(MessageEvent::ContentBlockStart { index: 0 })
+            Ok(MessageEvent::ContentBlockStart {
+                index: 0,
+                start: BlockStart::Text
+            })
         ));
         assert!(matches!(
             &events[3],
-            Ok(MessageEvent::ContentBlockDelta { index: 0, text }) if text == "你好"
+            Ok(MessageEvent::ContentBlockDelta {
+                index: 0,
+                delta: BlockDelta::Text { text },
+            }) if text == "你好"
         ));
         assert!(matches!(
             &events[4],
@@ -1253,6 +1582,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sse_forwards_tool_use_blocks_and_input_json_deltas() {
+        let body = message_start()
+            + concat!(
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,",
+                "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool-1\",",
+                "\"name\":\"bash\",\"input\":{}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,",
+                "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,",
+                "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"pwd\\\"}\"}}\n\n",
+                "event: content_block_stop\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{",
+                "\"stop_reason\":\"tool_use\",\"stop_sequence\":null},",
+                "\"usage\":{\"output_tokens\":5}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            );
+        let chunks = body
+            .into_bytes()
+            .chunks(5)
+            .map(<[u8]>::to_vec)
+            .collect::<Vec<_>>();
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let chunks = chunks.clone();
+                async move { byte_stream_response(chunks) }
+            }),
+        );
+        let server = MockServer::start(app).await;
+        let provider = HttpAnthropicProvider::new().expect("provider");
+        let response = execute(
+            &provider,
+            &server.target(""),
+            &ChannelApiKey::new("sk-local-test".to_owned()),
+            true,
+        )
+        .await
+        .expect("open local SSE stream");
+        let events = stream_events(response).await;
+        assert_eq!(events.len(), 7, "events: {events:?}");
+        assert!(matches!(
+            &events[1],
+            Ok(MessageEvent::ContentBlockStart {
+                index: 0,
+                start: BlockStart::ToolUse { id, name }
+            }) if id == "tool-1" && name == "bash"
+        ));
+        assert!(matches!(
+            &events[2],
+            Ok(MessageEvent::ContentBlockDelta {
+                index: 0,
+                delta: BlockDelta::InputJson { partial_json },
+            }) if partial_json == "{\"command\":"
+        ));
+        assert!(matches!(
+            &events[3],
+            Ok(MessageEvent::ContentBlockDelta {
+                index: 0,
+                delta: BlockDelta::InputJson { partial_json },
+            }) if partial_json == "\"pwd\"}"
+        ));
+        assert!(matches!(
+            &events[4],
+            Ok(MessageEvent::ContentBlockStop { index: 0 })
+        ));
+        assert!(matches!(
+            &events[5],
+            Ok(MessageEvent::MessageDelta {
+                stop_reason: Some(reason),
+                ..
+            }) if reason == "tool_use"
+        ));
+        assert!(matches!(&events[6], Ok(MessageEvent::MessageStop)));
+    }
+
+    #[tokio::test]
     async fn sse_rejects_invalid_indexes_and_content_before_message_start() {
         for body in [
             concat!(
@@ -1266,6 +1677,32 @@ mod tests {
                     "event: content_block_start\n",
                     "data: {\"type\":\"content_block_start\",\"index\":1,",
                     "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                ),
+            message_start()
+                + concat!(
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,",
+                    "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,",
+                    "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n"
+                ),
+            message_start()
+                + concat!(
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,",
+                    "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool-1\",",
+                    "\"name\":\"bash\",\"input\":{}}}\n\n",
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,",
+                    "\"delta\":{\"type\":\"text_delta\",\"text\":\"bad\"}}\n\n"
+                ),
+            message_start()
+                + concat!(
+                    "event: content_block_start\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,",
+                    "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool-1\",",
+                    "\"name\":\"bash\",\"input\":{\"command\":\"pwd\"}}}\n\n"
                 ),
         ] {
             let app = Router::new().route(

@@ -1,10 +1,83 @@
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
+use super::super::control::dto::format_timestamp;
 use crate::{
-    application::llm::{MessageCommand, MessageResult, MessageRole, TextMessage},
+    application::llm::{
+        AccountModelPage, AccountModelQuery, AccountModelView, ContentBlock,
+        DEFAULT_MODEL_LIST_LIMIT, InputMessage, MessageCommand, MessageResult, MessageRole,
+        ResponseBlock, ToolDefinition,
+    },
     domain::quota::TokenUsage,
 };
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModelListQueryParams {
+    #[param(default = 20, minimum = 1, maximum = 1000)]
+    #[serde(default = "default_model_list_limit")]
+    limit: u32,
+    before_id: Option<String>,
+    after_id: Option<String>,
+}
+
+impl From<ModelListQueryParams> for AccountModelQuery {
+    fn from(query: ModelListQueryParams) -> Self {
+        Self {
+            limit: query.limit,
+            before_id: query.before_id,
+            after_id: query.after_id,
+        }
+    }
+}
+
+const fn default_model_list_limit() -> u32 {
+    DEFAULT_MODEL_LIST_LIMIT
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AnthropicModelResponse {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: String,
+    display_name: String,
+    created_at: String,
+    context_window: u32,
+}
+
+impl From<AccountModelView> for AnthropicModelResponse {
+    fn from(model: AccountModelView) -> Self {
+        Self {
+            kind: "model",
+            id: model.name.clone(),
+            display_name: model.name,
+            created_at: format_timestamp(model.created_at),
+            context_window: model.max_context_tokens,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct AnthropicModelListResponse {
+    data: Vec<AnthropicModelResponse>,
+    has_more: bool,
+    first_id: Option<String>,
+    last_id: Option<String>,
+}
+
+impl From<AccountModelPage> for AnthropicModelListResponse {
+    fn from(page: AccountModelPage) -> Self {
+        let first_id = page.items.first().map(|model| model.name.clone());
+        let last_id = page.items.last().map(|model| model.name.clone());
+        Self {
+            data: page.items.into_iter().map(Into::into).collect(),
+            has_more: page.has_more,
+            first_id,
+            last_id,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -15,13 +88,15 @@ pub(crate) struct MessagesRequest {
     pub(crate) max_tokens: u32,
     #[serde(default)]
     pub(crate) stream: bool,
+    #[serde(default)]
+    pub(crate) tools: Vec<ToolInput>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MessageInput {
     pub(crate) role: MessageRoleDto,
-    pub(crate) content: TextInput,
+    pub(crate) content: MessageContentInput,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
@@ -44,6 +119,11 @@ pub(crate) struct TextBlockInput {
     #[serde(rename = "type")]
     pub(crate) kind: TextBlockType,
     pub(crate) text: String,
+    /// Accepted for Anthropic prompt-cache compatibility; the gateway does not
+    /// forward cache markers to upstream.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) cache_control: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
@@ -52,32 +132,194 @@ pub(crate) enum TextBlockType {
     Text,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum MessageContentInput {
+    Text(String),
+    Blocks(Vec<MessageBlockInput>),
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub(crate) enum MessageBlockInput {
+    #[serde(rename = "text")]
+    Text {
+        text: String,
+        #[allow(dead_code)]
+        #[serde(default)]
+        cache_control: Option<serde_json::Value>,
+    },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+        #[allow(dead_code)]
+        #[serde(default)]
+        cache_control: Option<serde_json::Value>,
+    },
+    #[serde(rename = "tool_result")]
+    ToolResult {
+        tool_use_id: String,
+        content: ToolResultContentInput,
+        #[serde(default)]
+        is_error: Option<bool>,
+        #[allow(dead_code)]
+        #[serde(default)]
+        cache_control: Option<serde_json::Value>,
+    },
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum ToolResultContentInput {
+    Text(String),
+    Blocks(Vec<TextBlockInput>),
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolInput {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    pub(crate) input_schema: serde_json::Value,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) cache_control: Option<serde_json::Value>,
+    /// Accepted because DSH sends it with tool definitions; the gateway does
+    /// not yet enable fine-grained tool-input streaming.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) eager_input_streaming: Option<bool>,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) strict: Option<bool>,
+}
+
 impl MessagesRequest {
     pub(crate) fn try_into_command(self, request_bytes: usize) -> Result<MessageCommand, ()> {
         if self.model.is_empty() || self.messages.is_empty() || self.messages.len() > 100 {
             return Err(());
         }
-        let messages = self
-            .messages
+        let mut messages = Vec::with_capacity(self.messages.len());
+        for message in self.messages {
+            let role = match message.role {
+                MessageRoleDto::User => MessageRole::User,
+                MessageRoleDto::Assistant => MessageRole::Assistant,
+            };
+            let content = match message.content {
+                MessageContentInput::Text(text) => {
+                    if text.is_empty() {
+                        return Err(());
+                    }
+                    vec![ContentBlock::Text { text }]
+                }
+                MessageContentInput::Blocks(blocks) if !blocks.is_empty() => blocks
+                    .into_iter()
+                    .map(convert_message_block)
+                    .collect::<Result<Vec<_>, ()>>()?,
+                MessageContentInput::Blocks(_) => return Err(()),
+            };
+            if content.is_empty()
+                || (role == MessageRole::Assistant
+                    && content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::ToolResult { .. })))
+                || (role == MessageRole::User
+                    && content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::ToolUse { .. })))
+            {
+                return Err(());
+            }
+            messages.push(InputMessage { role, content });
+        }
+        let system = self.system.map(flatten_text).transpose()?;
+        let mut names = std::collections::BTreeSet::new();
+        let tools = self
+            .tools
             .into_iter()
-            .map(|message| {
-                Ok(TextMessage {
-                    role: match message.role {
-                        MessageRoleDto::User => MessageRole::User,
-                        MessageRoleDto::Assistant => MessageRole::Assistant,
-                    },
-                    text: flatten_text(message.content)?,
-                })
+            .map(|tool| {
+                let tool = tool.into_definition()?;
+                names.insert(tool.name.clone()).then_some(tool).ok_or(())
             })
             .collect::<Result<Vec<_>, ()>>()?;
-        let system = self.system.map(flatten_text).transpose()?;
         Ok(MessageCommand {
             logical_model: self.model,
             messages,
             system,
+            tools,
             max_tokens: self.max_tokens,
             stream: self.stream,
             request_bytes,
+        })
+    }
+}
+
+fn convert_message_block(block: MessageBlockInput) -> Result<ContentBlock, ()> {
+    match block {
+        MessageBlockInput::Text {
+            text,
+            cache_control: _,
+        } => {
+            if text.is_empty() {
+                Err(())
+            } else {
+                Ok(ContentBlock::Text { text })
+            }
+        }
+        MessageBlockInput::ToolUse {
+            id,
+            name,
+            input,
+            cache_control: _,
+        } => {
+            if id.is_empty() || name.is_empty() || !input.is_object() {
+                Err(())
+            } else {
+                Ok(ContentBlock::ToolUse { id, name, input })
+            }
+        }
+        MessageBlockInput::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            cache_control: _,
+        } => {
+            if tool_use_id.is_empty() {
+                return Err(());
+            }
+            Ok(ContentBlock::ToolResult {
+                tool_use_id,
+                content: flatten_tool_result_content(content)?,
+                is_error: is_error.unwrap_or(false),
+            })
+        }
+    }
+}
+
+impl ToolInput {
+    fn into_definition(self) -> Result<ToolDefinition, ()> {
+        let ToolInput {
+            name,
+            description,
+            input_schema,
+            cache_control: _,
+            eager_input_streaming: _,
+            strict: _,
+        } = self;
+        if name.is_empty()
+            || name.chars().count() > 128
+            || name.chars().any(char::is_control)
+            || !input_schema.is_object()
+        {
+            return Err(());
+        }
+        Ok(ToolDefinition {
+            name,
+            description,
+            input_schema,
         })
     }
 }
@@ -87,8 +329,15 @@ fn flatten_text(input: TextInput) -> Result<String, ()> {
         TextInput::Text(text) => text,
         TextInput::Blocks(blocks) if !blocks.is_empty() => blocks
             .into_iter()
-            .map(|block| match block.kind {
-                TextBlockType::Text => block.text,
+            .map(|block| {
+                let TextBlockInput {
+                    kind,
+                    text,
+                    cache_control: _,
+                } = block;
+                match kind {
+                    TextBlockType::Text => text,
+                }
             })
             .collect::<String>(),
         TextInput::Blocks(_) => return Err(()),
@@ -96,12 +345,35 @@ fn flatten_text(input: TextInput) -> Result<String, ()> {
     if text.is_empty() { Err(()) } else { Ok(text) }
 }
 
+fn flatten_tool_result_content(input: ToolResultContentInput) -> Result<String, ()> {
+    match input {
+        ToolResultContentInput::Text(text) => Ok(text),
+        ToolResultContentInput::Blocks(blocks) if !blocks.is_empty() => {
+            let mut content = String::new();
+            for (index, block) in blocks.into_iter().enumerate() {
+                let TextBlockInput {
+                    kind,
+                    text,
+                    cache_control: _,
+                } = block;
+                let TextBlockType::Text = kind;
+                if index > 0 {
+                    content.push('\n');
+                }
+                content.push_str(&text);
+            }
+            Ok(content)
+        }
+        ToolResultContentInput::Blocks(_) => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod request_tests {
     use super::*;
 
     #[test]
-    fn text_request_accepts_string_and_block_content_but_rejects_unknown_fields() {
+    fn text_request_accepts_string_and_block_content() {
         let request: MessagesRequest = serde_json::from_value(serde_json::json!({
             "model":"chat-default",
             "messages":[
@@ -114,7 +386,17 @@ mod request_tests {
         }))
         .expect("supported text request");
         let command = request.try_into_command(1024).expect("command");
-        assert_eq!(command.messages[0].text, "hello world");
+        assert_eq!(
+            command.messages[0].content,
+            vec![
+                ContentBlock::Text {
+                    text: "hello ".to_owned()
+                },
+                ContentBlock::Text {
+                    text: "world".to_owned()
+                }
+            ]
+        );
         assert_eq!(command.system.as_deref(), Some("concise"));
         assert!(command.stream);
         assert!(
@@ -122,10 +404,107 @@ mod request_tests {
                 "model":"chat-default",
                 "messages":[{"role":"user","content":"hello"}],
                 "max_tokens":64,
-                "tools":[]
+                "unexpected":true
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn tool_request_accepts_dsh_blocks_and_compatibility_fields() {
+        let request: MessagesRequest = serde_json::from_value(serde_json::json!({
+            "model":"chat-default",
+            "messages":[
+                {"role":"user","content":[
+                    {"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}
+                ]},
+                {"role":"assistant","content":[
+                    {"type":"tool_use","id":"call-1","name":"bash",
+                     "input":{"command":"pwd"}}
+                ]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"call-1",
+                     "content":"/tmp","is_error":false,
+                     "cache_control":{"type":"ephemeral"}}
+                ]}
+            ],
+            "system":[{"type":"text","text":"be concise","cache_control":{"type":"ephemeral"}}],
+            "max_tokens":64,
+            "stream":true,
+            "tools":[{
+                "name":"bash",
+                "description":"run a command",
+                "input_schema":{"type":"object","properties":{"command":{"type":"string"}}},
+                "eager_input_streaming":true,
+                "cache_control":{"type":"ephemeral"}
+            }]
+        }))
+        .expect("tool request");
+        let command = request.try_into_command(2048).expect("command");
+        assert_eq!(command.system.as_deref(), Some("be concise"));
+        assert_eq!(command.tools.len(), 1);
+        assert_eq!(command.tools[0].name, "bash");
+        assert_eq!(
+            command.messages[1].content,
+            vec![ContentBlock::ToolUse {
+                id: "call-1".to_owned(),
+                name: "bash".to_owned(),
+                input: serde_json::json!({"command":"pwd"}),
+            }]
+        );
+        assert_eq!(
+            command.messages[2].content,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-1".to_owned(),
+                content: "/tmp".to_owned(),
+                is_error: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn tool_requests_reject_images_tool_choice_and_unknown_tool_fields() {
+        for value in [
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"text","text":"hello","unexpected":true}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"assistant","content":[
+                    {"type":"tool_result","tool_use_id":"call-1","content":"result"}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":"hello"}],
+                "max_tokens":64,
+                "tool_choice":{"type":"auto"}
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":"hello"}],
+                "max_tokens":64,
+                "tools":[{"name":"bash","input_schema":{"type":"object"},"unknown":true}]
+            }),
+        ] {
+            let rejected = match serde_json::from_value::<MessagesRequest>(value) {
+                Ok(request) => request.try_into_command(2048).is_err(),
+                Err(_) => true,
+            };
+            assert!(rejected);
+        }
     }
 }
 
@@ -136,17 +515,23 @@ pub(crate) struct MessageResponse {
     pub(crate) kind: &'static str,
     pub(crate) role: &'static str,
     pub(crate) model: String,
-    pub(crate) content: Vec<TextBlockResponse>,
+    pub(crate) content: Vec<MessageBlockResponse>,
     pub(crate) stop_reason: Option<String>,
     pub(crate) stop_sequence: Option<String>,
     pub(crate) usage: UsageResponse,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
-pub(crate) struct TextBlockResponse {
-    #[serde(rename = "type")]
-    pub(crate) kind: TextBlockType,
-    pub(crate) text: String,
+#[serde(tag = "type")]
+pub(crate) enum MessageBlockResponse {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, ToSchema)]
@@ -179,10 +564,16 @@ impl From<MessageResult> for MessageResponse {
             kind: "message",
             role: "assistant",
             model: result.logical_model,
-            content: vec![TextBlockResponse {
-                kind: TextBlockType::Text,
-                text: result.text,
-            }],
+            content: result
+                .content
+                .into_iter()
+                .map(|block| match block {
+                    ResponseBlock::Text { text } => MessageBlockResponse::Text { text },
+                    ResponseBlock::ToolUse { id, name, input } => {
+                        MessageBlockResponse::ToolUse { id, name, input }
+                    }
+                })
+                .collect(),
             stop_reason: result.stop_reason,
             stop_sequence: result.stop_sequence,
             usage: result.usage.into(),

@@ -80,6 +80,32 @@ pub(crate) async fn set_user_api_key_policy(
 }
 
 #[utoipa::path(
+    get, path = "/api/admin/v1/users/{id}/api-key-policy", tag = "Governance",
+    params(("id" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Target user's raw user-level API key policy", body = ApiKeyPolicyResponse),
+        (status = 400, body = super::error::ErrorResponse),
+        (status = 401, body = super::error::ErrorResponse),
+        (status = 403, body = super::error::ErrorResponse),
+        (status = 404, body = super::error::ErrorResponse),
+        (status = 503, body = super::error::ErrorResponse)
+    )
+)]
+pub(crate) async fn get_user_api_key_policy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    user_id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<ApiKeyPolicyResponse>, ApiError> {
+    let Path(user_id) = user_id.map_err(|_| ApiError::invalid_path())?;
+    let enabled = state
+        .llm()?
+        .governance
+        .admin_user_api_key_policy(&principal, user_id)
+        .await?;
+    Ok(Json(ApiKeyPolicyResponse { enabled }))
+}
+
+#[utoipa::path(
     get, path = "/api/admin/v1/groups", tag = "Governance",
     responses((status = 200, body = GroupListResponse), (status = 403, body = super::error::ErrorResponse))
 )]

@@ -13,6 +13,7 @@ import type {
   AssetKind,
   AssetListQuery,
   AssetListResponse,
+  AssetStatus,
   ChannelModel,
 } from './types';
 import { isChannelDefinition } from './types';
@@ -28,6 +29,10 @@ export function enabledAssetsQueryKey(kind: AssetKind) {
   return [...assetsQueryRoot, 'enabled-options', kind] as const;
 }
 
+export function allModelsQueryKey() {
+  return [...assetsQueryRoot, 'all-models'] as const;
+}
+
 export function enabledChannelOptionsQueryKey() {
   return [...assetsQueryRoot, 'enabled-channel-options'] as const;
 }
@@ -40,13 +45,14 @@ export function channelCredentialsQueryKey(channelId: string) {
   return [...assetsQueryRoot, 'channel-credentials', channelId] as const;
 }
 
-async function fetchEnabledAssets(
+async function fetchAssetPages(
   kind: AssetKind,
   signal?: AbortSignal,
+  status?: AssetStatus,
 ): Promise<AssetListResponse> {
   const first = await listAssets(
     kind,
-    { page: 1, page_size: 100, status: 'enabled' },
+    { page: 1, page_size: 100, status },
     signal,
   );
   const items = [...first.items];
@@ -54,12 +60,19 @@ async function fetchEnabledAssets(
   for (let page = 2; page <= pageCount; page += 1) {
     const next = await listAssets(
       kind,
-      { page, page_size: first.page_size, status: 'enabled' },
+      { page, page_size: first.page_size, status },
       signal,
     );
     items.push(...next.items);
   }
   return { ...first, items };
+}
+
+async function fetchEnabledAssets(
+  kind: AssetKind,
+  signal?: AbortSignal,
+): Promise<AssetListResponse> {
+  return fetchAssetPages(kind, signal, 'enabled');
 }
 
 export function useAssetsQuery(kind: AssetKind, query: AssetListQuery) {
@@ -75,6 +88,14 @@ export function useEnabledAssetsQuery(kind: AssetKind, enabled = true) {
     queryKey: enabledAssetsQueryKey(kind),
     enabled,
     queryFn: ({ signal }) => fetchEnabledAssets(kind, signal),
+  });
+}
+
+export function useAllModelsQuery(enabled = true) {
+  return useQuery({
+    queryKey: allModelsQueryKey(),
+    enabled,
+    queryFn: ({ signal }) => fetchAssetPages('model', signal),
   });
 }
 

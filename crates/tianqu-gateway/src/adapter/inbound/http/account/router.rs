@@ -11,6 +11,8 @@ use crate::{
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
+        .route("/models", get(handler::list_account_models))
+        .route("/api-key-policy", get(handler::get_api_key_policy))
         .route(
             "/api-keys",
             get(handler::list_api_keys).post(handler::create_api_key),

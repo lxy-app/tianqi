@@ -148,14 +148,14 @@ cargo run
 pnpm --dir web dev
 ```
 
-开发服务器监听 `http://127.0.0.1:5173`，并将 `/api`、`/auth` 代理到 `127.0.0.1:9090`。
+开发服务器监听 `http://127.0.0.1:5173`，并将 `/api`、`/auth`、`/v1` 代理到 `127.0.0.1:9090`，因此用户控制台复制的 Messages 示例也使用当前页面同源地址。
 
 ### 2.4 初始化第一个平台管理员
 
 `config.example.toml` 中的 `bootstrap_subject = "local-admin-sub"` 是占位值，不是 mock 用户的真实 subject。
 
 1. 暂时保持占位值，访问 `http://127.0.0.1:5173/admin/overview`。
-2. 按页面跳转完成 Dex mock 登录和授权。此时用户已建档但没有管理角色，返回 403 是预期行为。
+2. 按页面跳转完成 Dex mock 登录和授权。此时用户已建档但没有管理角色，会进入 `/console/models` 用户控制台；直接访问管理 API 返回 403 是预期行为。
 3. 在同一浏览器访问 `http://127.0.0.1:5173/auth/session`，复制 JSON 中的 `user.subject`。
 4. 将该值写入 `config.toml`：
 
@@ -524,7 +524,7 @@ curl https://dex.example.com/dex/.well-known/openid-configuration
 3. 将其设置为 `bootstrap_subject`，重启网关并重新登录。
 4. 确认 `/auth/session` 包含 `platform_admin`，然后进入用户管理页：
    - 为另一名已登录用户分配 `viewer` 或 `platform_admin`。
-   - 验证无管理角色用户返回 403。
+   - 验证无管理角色用户进入用户控制台，且管理 API 返回 403。
    - 验证禁用用户后，其旧会话立即失效。
    - 验证最后一个平台管理员不能被禁用或降级。
 5. 在审计页确认登录、首管理员、角色/状态变更和失败变更具有操作者、对象、结果及 `request_id`。

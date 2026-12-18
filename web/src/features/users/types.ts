@@ -8,6 +8,9 @@ export type UserListResponse = components['schemas']['UserListResponse'];
 export type UserDetailResponse = components['schemas']['UserDetailResponse'];
 export type UserResponse = components['schemas']['UserMutationResponse'];
 export type AuditEventsResponse = components['schemas']['AuditListResponse'];
+export type ApiKeyPolicy = components['schemas']['ApiKeyPolicyResponse'];
+export type AdminQuota = components['schemas']['AdminQuotaResponse'];
+export type AdjustQuotaRequest = components['schemas']['AdjustQuotaRequest'];
 
 export interface Page<T> {
   items: T[];

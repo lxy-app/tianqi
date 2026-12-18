@@ -228,10 +228,13 @@ fn hash_sensitive_value(value: &[u8]) -> [u8; 32] {
 
 fn normalize_return_to(return_to: Option<String>) -> Result<String, IdentityApplicationError> {
     let return_to = return_to.unwrap_or_else(|| "/admin/overview".to_owned());
-    let valid_prefix = return_to == "/admin"
-        || return_to.starts_with("/admin/")
-        || return_to.starts_with("/admin?")
-        || return_to.starts_with("/admin#");
+    let valid_prefix = return_to == "/"
+        || ["/admin", "/console"].into_iter().any(|prefix| {
+            return_to == prefix
+                || return_to.starts_with(&format!("{prefix}/"))
+                || return_to.starts_with(&format!("{prefix}?"))
+                || return_to.starts_with(&format!("{prefix}#"))
+        });
     if !valid_prefix
         || !return_to.is_ascii()
         || return_to.starts_with("//")
@@ -248,7 +251,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn return_to_only_accepts_local_admin_paths() {
+    fn return_to_only_accepts_local_application_paths() {
         assert_eq!(
             normalize_return_to(None).expect("default path"),
             "/admin/overview"
@@ -257,12 +260,27 @@ mod tests {
             normalize_return_to(Some("/admin/users?page=2".to_owned())).expect("local path"),
             "/admin/users?page=2"
         );
+        for valid in [
+            "/",
+            "/console",
+            "/console/models",
+            "/console?tab=models",
+            "/console#models",
+        ] {
+            assert_eq!(
+                normalize_return_to(Some(valid.to_owned())).expect("local console path"),
+                valid
+            );
+        }
         for invalid in [
             "https://attacker.example",
             "//attacker.example",
             "/auth/callback",
             "/admin\\attacker.example",
             "/admin/overview?query=测试",
+            "/consoles",
+            "/console\\attacker.example",
+            "/console/测试",
         ] {
             assert!(
                 normalize_return_to(Some(invalid.to_owned())).is_err(),

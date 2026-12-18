@@ -58,9 +58,9 @@ export function OverviewPage() {
         <Col xs={24} md={12}>
           <Card variant="borderless" className="overview-metric">
             <Typography.Text type="secondary">当前阶段</Typography.Text>
-            <div className="overview-metric__value">资产控制面</div>
+            <div className="overview-metric__value">Messages 调用闭环</div>
             <Typography.Text type="secondary">
-              模型、Provider 与路由资产及本地快照已接入
+              模型资产、本地快照与 Anthropic Messages 文本及工具调用转发已接入
             </Typography.Text>
           </Card>
         </Col>
@@ -109,8 +109,8 @@ export function OverviewPage() {
       <Alert
         type="info"
         showIcon
-        title="资产控制面已接入"
-        description="模型、Provider 和路由资产支持创建、编辑、禁用及快照校准；真实聊天转发、数据面授权与 Casbin 策略仍由后续能力实现。"
+        title="Messages 数据面已接入"
+        description="模型、Provider、Channel 和路由资产支持创建、编辑、禁用及快照校准；/v1/models 返回当前身份已授权的模型目录，/v1/messages 支持 Anthropic 兼容上游的文本与工具调用非流式与 SSE 调用，并执行用户组模型授权和 Token 额度结算。图片、Extended Thinking、OpenAI 上游转换与 Casbin 策略仍未开放。"
       />
     </div>
   );

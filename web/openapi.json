@@ -2834,6 +2834,80 @@
       }
     },
     "/api/admin/v1/users/{id}/api-key-policy": {
+      "get": {
+        "tags": [
+          "Governance"
+        ],
+        "operationId": "get_user_api_key_policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Target user's raw user-level API key policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyPolicyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "tags": [
           "Governance"
@@ -3263,6 +3337,46 @@
         }
       }
     },
+    "/api/me/v1/api-key-policy": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "operationId": "get_api_key_policy",
+        "responses": {
+          "200": {
+            "description": "Whether the current user may create self-service API keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyPolicyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me/v1/api-keys": {
       "get": {
         "tags": [
@@ -3435,6 +3549,46 @@
           },
           "404": {
             "description": "API key not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/v1/models": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "operationId": "list_account_models",
+        "responses": {
+          "200": {
+            "description": "Current user's authorized text-chat models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountModelListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid active session",
             "content": {
               "application/json": {
                 "schema": {
@@ -3862,10 +4016,160 @@
           }
         }
       }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "operationId": "list_data_plane_models",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "anthropic-version",
+            "in": "header",
+            "description": "Must be 2023-06-01",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "description": "Gateway API key; alternatively use Authorization Bearer",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "description": "OIDC Bearer access token; alternatively use x-api-key",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current principal's authorized logical models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicModelListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported protocol version or invalid pagination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid data-plane credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Model catalog storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AccountModelListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountModelResponse"
+            }
+          }
+        }
+      },
+      "AccountModelResponse": {
+        "type": "object",
+        "required": [
+          "name",
+          "max_context_tokens",
+          "max_request_bytes"
+        ],
+        "properties": {
+          "max_context_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_request_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "AccountUsageResponse": {
         "type": "object",
         "required": [
@@ -4154,6 +4458,65 @@
         "properties": {
           "error": {
             "$ref": "#/components/schemas/AnthropicErrorBody"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "AnthropicModelListResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicModelResponse"
+            }
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AnthropicModelResponse": {
+        "type": "object",
+        "required": [
+          "type",
+          "id",
+          "display_name",
+          "created_at",
+          "context_window"
+        ],
+        "properties": {
+          "context_window": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
           },
           "type": {
             "type": "string"
@@ -4938,6 +5301,142 @@
           "viewer"
         ]
       },
+      "MessageBlockInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "cache_control": {},
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "input",
+              "type"
+            ],
+            "properties": {
+              "cache_control": {},
+              "id": {
+                "type": "string"
+              },
+              "input": {},
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_use"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tool_use_id",
+              "content",
+              "type"
+            ],
+            "properties": {
+              "cache_control": {},
+              "content": {
+                "$ref": "#/components/schemas/ToolResultContentInput"
+              },
+              "is_error": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "tool_use_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_result"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "MessageBlockResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "input",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "input": {},
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_use"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "MessageContentInput": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageBlockInput"
+            }
+          }
+        ]
+      },
       "MessageInput": {
         "type": "object",
         "required": [
@@ -4946,7 +5445,7 @@
         ],
         "properties": {
           "content": {
-            "$ref": "#/components/schemas/TextInput"
+            "$ref": "#/components/schemas/MessageContentInput"
           },
           "role": {
             "$ref": "#/components/schemas/MessageRoleDto"
@@ -4968,7 +5467,7 @@
           "content": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/TextBlockResponse"
+              "$ref": "#/components/schemas/MessageBlockResponse"
             }
           },
           "id": {
@@ -5041,6 +5540,12 @@
                 "type": "null"
               }
             ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolInput"
+            }
           }
         },
         "additionalProperties": false
@@ -5541,6 +6046,9 @@
           "text"
         ],
         "properties": {
+          "cache_control": {
+            "description": "Accepted for Anthropic prompt-cache compatibility; the gateway does not\nforward cache markers to upstream."
+          },
           "text": {
             "type": "string"
           },
@@ -5549,21 +6057,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "TextBlockResponse": {
-        "type": "object",
-        "required": [
-          "type",
-          "text"
-        ],
-        "properties": {
-          "text": {
-            "type": "string"
-          },
-          "type": {
-            "$ref": "#/components/schemas/TextBlockType"
-          }
-        }
       },
       "TextBlockType": {
         "type": "string",
@@ -5617,6 +6110,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "ToolInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "input_schema"
+        ],
+        "properties": {
+          "cache_control": {},
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eager_input_streaming": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Accepted because DSH sends it with tool definitions; the gateway does\nnot yet enable fine-grained tool-input streaming."
+          },
+          "input_schema": {},
+          "name": {
+            "type": "string"
+          },
+          "strict": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ToolResultContentInput": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TextBlockInput"
+            }
+          }
+        ]
       },
       "UpdateChannelRequest": {
         "type": "object",
@@ -5975,7 +6515,7 @@
     },
     {
       "name": "Account",
-      "description": "Current user's API keys, token quota and usage"
+      "description": "Current user's authorized models, API keys, policies, token quota and usage"
     },
     {
       "name": "Admin",
@@ -5991,7 +6531,7 @@
     },
     {
       "name": "Models",
-      "description": "Logical model assets"
+      "description": "Logical model assets and authorized data-plane model discovery"
     },
     {
       "name": "Providers",

@@ -12,10 +12,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 use super::{
-    AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, DataPlanePrincipal,
-    FinishMessage, LlmError, MessageCommand, MessageCredentialResolver, MessageEvent,
-    MessageResult, MessageStore, MessageTarget, MessageTerminalStatus, MessagesTimeouts,
-    ProviderError, ProviderErrorKind,
+    AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, BlockDelta, ContentBlock,
+    DataPlanePrincipal, FinishMessage, LlmError, MessageCommand, MessageCredentialResolver,
+    MessageEvent, MessageResult, MessageStore, MessageTarget, MessageTerminalStatus,
+    MessagesTimeouts, ProviderError, ProviderErrorKind,
 };
 use crate::{
     application::asset::{AssetSnapshotService, SnapshotUseError},
@@ -131,6 +131,7 @@ impl MessagesService {
                 credential: &credential.api_key,
                 messages: &command.messages,
                 system: command.system.as_deref(),
+                tools: &command.tools,
                 max_tokens: command.max_tokens,
                 stream: command.stream,
             })
@@ -292,12 +293,7 @@ impl MessagesService {
                             | MessageEvent::MessageDelta { usage: new, .. } => usage.merge(*new),
                             _ => {}
                         }
-                        if ttft_ms.is_none()
-                            && matches!(
-                                &event,
-                                MessageEvent::ContentBlockDelta { text, .. } if !text.is_empty()
-                            )
-                        {
+                        if ttft_ms.is_none() && block_delta_has_output(&event) {
                             ttft_ms = Some(duration_ms(started.elapsed()));
                         }
                         if matches!(event, MessageEvent::MessageStop) {
@@ -398,15 +394,53 @@ fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), 
         || command.max_tokens == 0
         || command.max_tokens >= model.max_context_tokens
         || command.request_bytes > model.max_request_bytes as usize
-        || command
-            .messages
-            .iter()
-            .any(|message| message.text.is_empty())
+        || command.messages.iter().any(|message| {
+            message.content.is_empty()
+                || message.content.iter().any(|block| match block {
+                    ContentBlock::Text { text } => text.is_empty(),
+                    ContentBlock::ToolUse { id, name, input } => {
+                        id.is_empty()
+                            || name.is_empty()
+                            || !input.is_object()
+                            || id.chars().any(char::is_control)
+                            || name.chars().any(char::is_control)
+                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content: _,
+                        is_error: _,
+                    } => tool_use_id.is_empty() || tool_use_id.chars().any(char::is_control),
+                })
+        })
         || command.system.as_ref().is_some_and(String::is_empty)
+        || command.tools.len() > MAX_TOOLS
+        || command.tools.iter().any(|tool| {
+            tool.name.is_empty()
+                || tool.name.chars().any(char::is_control)
+                || !tool.input_schema.is_object()
+        })
     {
         return Err(LlmError::InvalidRequest);
     }
     Ok(())
+}
+
+const MAX_TOOLS: usize = 128;
+
+fn block_delta_has_output(event: &MessageEvent) -> bool {
+    matches!(
+        event,
+        MessageEvent::ContentBlockDelta {
+            delta: BlockDelta::Text { text },
+            ..
+        } if !text.is_empty()
+    ) || matches!(
+        event,
+        MessageEvent::ContentBlockDelta {
+            delta: BlockDelta::InputJson { partial_json },
+            ..
+        } if !partial_json.is_empty()
+    )
 }
 
 fn map_snapshot_error(error: SnapshotUseError) -> LlmError {
@@ -453,8 +487,8 @@ mod tests {
                 ChannelTargetValidator,
             },
             llm::{
-                AnthropicStream, AnthropicStreamItem, DataPlaneAuthMethod, MessageRole,
-                ResolvedMessageCredential, TextMessage,
+                AnthropicStream, AnthropicStreamItem, BlockStart, DataPlaneAuthMethod,
+                InputMessage, MessageRole, ResolvedMessageCredential, ResponseBlock,
             },
         },
         domain::{
@@ -772,11 +806,14 @@ mod tests {
     fn command(stream: bool) -> MessageCommand {
         MessageCommand {
             logical_model: "chat-default".to_owned(),
-            messages: vec![TextMessage {
+            messages: vec![InputMessage {
                 role: MessageRole::User,
-                text: "hello".to_owned(),
+                content: vec![ContentBlock::Text {
+                    text: "hello".to_owned(),
+                }],
             }],
             system: None,
+            tools: Vec::new(),
             max_tokens: 32,
             stream,
             request_bytes: 64,
@@ -787,7 +824,9 @@ mod tests {
         ProviderReply::Complete(MessageResult {
             id: "message-1".to_owned(),
             logical_model: "upstream-chat".to_owned(),
-            text: "done".to_owned(),
+            content: vec![ResponseBlock::Text {
+                text: "done".to_owned(),
+            }],
             stop_reason: Some("end_turn".to_owned()),
             stop_sequence: None,
             usage: TokenUsage {
@@ -840,7 +879,12 @@ mod tests {
             panic!("expected non-streaming result");
         };
         assert_eq!(result.logical_model, "chat-default");
-        assert_eq!(result.text, "done");
+        assert_eq!(
+            result.content,
+            vec![ResponseBlock::Text {
+                text: "done".to_owned()
+            }]
+        );
         assert_eq!(
             fixture.provider.models.lock().expect("models").as_slice(),
             &[("upstream-chat".to_owned(), "chat-default".to_owned())]
@@ -919,10 +963,15 @@ mod tests {
         };
         let fixture = routed_fixture(stream_reply(vec![
             message_start(initial),
-            MessageEvent::ContentBlockStart { index: 0 },
+            MessageEvent::ContentBlockStart {
+                index: 0,
+                start: BlockStart::Text,
+            },
             MessageEvent::ContentBlockDelta {
                 index: 0,
-                text: "hello".to_owned(),
+                delta: BlockDelta::Text {
+                    text: "hello".to_owned(),
+                },
             },
             MessageEvent::MessageDelta {
                 stop_reason: Some("end_turn".to_owned()),
@@ -958,11 +1007,17 @@ mod tests {
         ));
         assert!(matches!(
             &forwarded[1],
-            Ok(MessageEvent::ContentBlockStart { index: 0 })
+            Ok(MessageEvent::ContentBlockStart {
+                index: 0,
+                start: BlockStart::Text
+            })
         ));
         assert!(matches!(
             &forwarded[2],
-            Ok(MessageEvent::ContentBlockDelta { text, .. }) if text == "hello"
+            Ok(MessageEvent::ContentBlockDelta {
+                delta: BlockDelta::Text { text },
+                ..
+            }) if text == "hello"
         ));
         assert!(matches!(
             &forwarded[3],

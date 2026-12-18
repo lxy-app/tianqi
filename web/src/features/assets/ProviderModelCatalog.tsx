@@ -215,6 +215,9 @@ export function ProviderModelCatalog({
       <Typography.Text type="secondary">
         未加入目录的上游模型不会被渠道模型绑定或路由使用。模型目录随 Provider 定义一起保存。
       </Typography.Text>
+      <Typography.Text type="secondary">
+        输入类型和推理档位是供应商能力元数据；当前 Messages 数据面仅开放文本对话，图片和推理参数尚未进入调用链。
+      </Typography.Text>
 
       {models.length === 0 ? (
         <Alert

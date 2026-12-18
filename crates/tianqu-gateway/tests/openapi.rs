@@ -108,4 +108,53 @@ fn exported_document_matches_the_runtime_contract() {
         operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/OverviewResponse"
     );
+
+    for (path, schema) in [
+        ("/v1/models", "AnthropicModelListResponse"),
+        ("/api/me/v1/models", "AccountModelListResponse"),
+        ("/api/me/v1/api-key-policy", "ApiKeyPolicyResponse"),
+        (
+            "/api/admin/v1/users/{id}/api-key-policy",
+            "ApiKeyPolicyResponse",
+        ),
+    ] {
+        assert_eq!(
+            exported["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+                ["$ref"],
+            format!("#/components/schemas/{schema}")
+        );
+    }
+    let model = &exported["components"]["schemas"]["AccountModelResponse"];
+    let properties = model["properties"].as_object().expect("model properties");
+    assert_eq!(properties.len(), 3);
+    for property in ["name", "max_context_tokens", "max_request_bytes"] {
+        assert!(properties.contains_key(property));
+    }
+    assert!(
+        exported["components"]["schemas"]
+            .as_object()
+            .expect("schemas")
+            .contains_key("AccountModelListResponse")
+    );
+    let data_plane_model = &exported["components"]["schemas"]["AnthropicModelResponse"];
+    let properties = data_plane_model["properties"]
+        .as_object()
+        .expect("data-plane model properties");
+    assert_eq!(properties.len(), 5);
+    for property in ["type", "id", "display_name", "created_at", "context_window"] {
+        assert!(properties.contains_key(property));
+    }
+
+    let mut operation_ids = std::collections::BTreeSet::new();
+    for path_item in exported["paths"].as_object().expect("paths").values() {
+        for operation in path_item.as_object().expect("path item").values() {
+            if let Some(operation_id) = operation.get("operationId").and_then(|id| id.as_str()) {
+                assert!(
+                    operation_ids.insert(operation_id),
+                    "duplicate OpenAPI operationId: {operation_id}"
+                );
+            }
+        }
+    }
+    assert!(!operation_ids.is_empty());
 }
