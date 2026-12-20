@@ -12,6 +12,7 @@ use crate::{
             postgres::PostgresStore,
             provider::{HttpAnthropicProvider, HttpChannelModelDiscovery},
             provider_target::DnsChannelTargetValidator,
+            rest::HttpMcpRestExecutor,
         },
     },
     application::{
@@ -25,6 +26,10 @@ use crate::{
             AccessTokenVerifier, AnthropicProvider, ApiKeyService, ApiKeyStore,
             DataPlaneAuthenticator, DataPlaneIdentityStore, GovernanceService, GovernanceStore,
             MessageCredentialResolver, MessageStore, MessagesService, MessagesTimeouts,
+        },
+        mcp::{
+            McpControlService, McpDataPlaneService, McpExecutionStore, McpRestExecutor,
+            McpTargetValidator,
         },
     },
     config::AppConfig,
@@ -94,6 +99,15 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
         target_validator.clone(),
         discovery_audit,
     );
+    let mcp_target_validator: Arc<dyn McpTargetValidator> = target_validator.clone();
+    let mcp_control = McpControlService::new(store.clone(), mcp_target_validator, notifier.clone());
+    let mcp_execution_store: Arc<dyn McpExecutionStore> = store.clone();
+    let mcp_executor: Arc<dyn McpRestExecutor> = Arc::new(
+        HttpMcpRestExecutor::new()
+            .map_err(|_| io::Error::other("failed to initialize MCP REST executor"))?,
+    );
+    let mcp_data_plane =
+        McpDataPlaneService::new(asset_snapshot.clone(), mcp_execution_store, mcp_executor);
     let assets = AssetService::new(asset_store, notifier, target_validator, credential_cipher);
     let anthropic: Arc<dyn AnthropicProvider> = Arc::new(
         HttpAnthropicProvider::new()
@@ -139,6 +153,8 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     )
     .with_asset_services(assets, asset_snapshot.clone())
     .with_model_discovery(model_discovery)
+    .with_mcp_control(mcp_control)
+    .with_mcp_data_plane(mcp_data_plane)
     .with_llm_services(llm);
 
     let listener = TcpListener::bind(config.listen_addr()).await?;

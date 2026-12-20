@@ -4,18 +4,21 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::super::dto::format_timestamp;
+use super::super::dto::{PricingDto, format_timestamp};
 use crate::{
     application::asset::{
         AssetApplicationError, AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter,
         AssetSummary, ChannelCredentialMutation, ChannelCredentialStatus, ChannelDiscoveryResult,
         DiscoveredModel, SnapshotFailure, SnapshotHealth, SnapshotStatusView,
     },
-    domain::asset::{
-        Asset, AssetDefinition, AssetKind, ChannelDefinition, ChannelModelDefinition,
-        InputModality, ModelDefinition, ProviderBaseUrl, ProviderDefinition,
-        ProviderModelDefinition, ProviderProtocol, ProviderReasoning, ReasoningLevel,
-        ReasoningLevelKey, RouteCandidate, RouteDefinition,
+    domain::{
+        asset::{
+            Asset, AssetDefinition, AssetError, AssetKind, ChannelDefinition,
+            ChannelModelDefinition, InputModality, ModelDefinition, ProviderBaseUrl,
+            ProviderDefinition, ProviderModelDefinition, ProviderProtocol, ProviderReasoning,
+            ReasoningLevel, ReasoningLevelKey, RouteCandidate, RouteDefinition,
+        },
+        pricing::ModelPricing,
     },
 };
 
@@ -149,6 +152,7 @@ pub(crate) struct CreateModelRequest {
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
     max_request_bytes: u32,
+    pricing: PricingDto,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -160,6 +164,7 @@ pub(crate) struct UpdateModelRequest {
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
     max_request_bytes: u32,
+    pricing: PricingDto,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -344,7 +349,8 @@ impl CreateAssetRequest for CreateModelRequest {
                 self.display_name,
                 self.max_context_tokens,
                 self.max_request_bytes,
-            )),
+                self.pricing,
+            )?),
         ))
     }
 }
@@ -357,7 +363,8 @@ impl UpdateAssetRequest for UpdateModelRequest {
                 self.display_name,
                 self.max_context_tokens,
                 self.max_request_bytes,
-            )),
+                self.pricing,
+            )?),
         ))
     }
 }
@@ -440,12 +447,18 @@ fn model_definition(
     display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
-) -> ModelDefinition {
-    ModelDefinition {
+    pricing: PricingDto,
+) -> Result<ModelDefinition, AssetApplicationError> {
+    let pricing: ModelPricing = pricing.into();
+    pricing
+        .validate()
+        .map_err(|_| AssetApplicationError::InvalidDefinition(AssetError::InvalidModelPricing))?;
+    Ok(ModelDefinition {
         display_name: normalized_optional_text(display_name),
         max_context_tokens,
         max_request_bytes,
-    }
+        pricing,
+    })
 }
 
 fn normalized_optional_text(value: Option<String>) -> Option<String> {
@@ -592,6 +605,7 @@ pub(crate) struct ModelDefinitionResponse {
     display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
+    pricing: PricingDto,
 }
 
 impl From<ModelDefinition> for ModelDefinitionResponse {
@@ -600,6 +614,7 @@ impl From<ModelDefinition> for ModelDefinitionResponse {
             display_name: definition.display_name,
             max_context_tokens: definition.max_context_tokens,
             max_request_bytes: definition.max_request_bytes,
+            pricing: definition.pricing.into(),
         }
     }
 }

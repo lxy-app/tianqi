@@ -65,6 +65,13 @@ function modelAsset(disabledAt?: string): Asset {
       display_name: 'Support Chat',
       max_context_tokens: 8192,
       max_request_bytes: 4096,
+      pricing: {
+        currency: 'CNY',
+        input_micros_per_million_tokens: 2_000_000,
+        output_micros_per_million_tokens: 8_000_000,
+        cache_creation_input_micros_per_million_tokens: 250_000,
+        cache_read_input_micros_per_million_tokens: 200_000,
+      },
     },
   };
 }

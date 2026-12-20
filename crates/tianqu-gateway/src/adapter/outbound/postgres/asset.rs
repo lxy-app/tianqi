@@ -23,6 +23,7 @@ use crate::{
             ProviderDefinition, ProviderModelDefinition, ProviderReasoning, ReasoningLevel,
             ReasoningLevelKey, RouteCandidate, RouteDefinition, UpdatePlan, validate_asset_name,
         },
+        pricing::{Currency, ModelPricing},
         snapshot::{SnapshotAsset, SnapshotData},
     },
 };
@@ -64,6 +65,11 @@ struct ModelDefinitionRow {
     display_name: Option<String>,
     max_context_tokens: i64,
     max_request_bytes: i64,
+    pricing_currency: String,
+    price_input_micros: i64,
+    price_output_micros: i64,
+    price_cache_creation_input_micros: i64,
+    price_cache_read_input_micros: i64,
 }
 
 #[derive(FromRow)]
@@ -152,6 +158,26 @@ fn database_u64(value: u64) -> AssetResult<i64> {
     i64::try_from(value).map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
+fn model_pricing_from_columns(
+    currency: &str,
+    input: i64,
+    output: i64,
+    cache_creation_input: i64,
+    cache_read_input: i64,
+) -> AssetResult<ModelPricing> {
+    let pricing = ModelPricing {
+        currency: Currency::from_str(currency).ok_or(AssetApplicationError::StoreUnavailable)?,
+        input,
+        output,
+        cache_creation_input,
+        cache_read_input,
+    };
+    pricing
+        .validate()
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+    Ok(pricing)
+}
+
 fn domain_u64(value: i64) -> AssetResult<u64> {
     u64::try_from(value).map_err(|_| AssetApplicationError::StoreUnavailable)
 }
@@ -226,7 +252,9 @@ async fn load_definition(
     match kind {
         AssetKind::Model => {
             let row = sqlx::query_as::<_, ModelDefinitionRow>(
-                "SELECT display_name, max_context_tokens, max_request_bytes
+                "SELECT display_name, max_context_tokens, max_request_bytes,
+                        pricing_currency, price_input_micros, price_output_micros,
+                        price_cache_creation_input_micros, price_cache_read_input_micros
                  FROM model_assets
                  WHERE asset_id = $1",
             )
@@ -240,6 +268,13 @@ async fn load_definition(
                     .map_err(|_| AssetApplicationError::StoreUnavailable)?,
                 max_request_bytes: u32::try_from(row.max_request_bytes)
                     .map_err(|_| AssetApplicationError::StoreUnavailable)?,
+                pricing: model_pricing_from_columns(
+                    &row.pricing_currency,
+                    row.price_input_micros,
+                    row.price_output_micros,
+                    row.price_cache_creation_input_micros,
+                    row.price_cache_read_input_micros,
+                )?,
             }))
         }
         AssetKind::Provider => {
@@ -507,13 +542,20 @@ async fn insert_definition(
             require_one_row(
                 sqlx::query(
                     "INSERT INTO model_assets (
-                        asset_id, display_name, max_context_tokens, max_request_bytes
-                     ) VALUES ($1, $2, $3, $4)",
+                        asset_id, display_name, max_context_tokens, max_request_bytes,
+                        pricing_currency, price_input_micros, price_output_micros,
+                        price_cache_creation_input_micros, price_cache_read_input_micros
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 )
                 .bind(asset_id)
                 .bind(&model.display_name)
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
+                .bind(model.pricing.currency.as_str())
+                .bind(model.pricing.input)
+                .bind(model.pricing.output)
+                .bind(model.pricing.cache_creation_input)
+                .bind(model.pricing.cache_read_input)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
@@ -791,13 +833,22 @@ async fn update_definition(
             require_one_row(
                 sqlx::query(
                     "UPDATE model_assets
-                     SET display_name = $2, max_context_tokens = $3, max_request_bytes = $4
+                     SET display_name = $2, max_context_tokens = $3, max_request_bytes = $4,
+                         pricing_currency = $5, price_input_micros = $6,
+                         price_output_micros = $7,
+                         price_cache_creation_input_micros = $8,
+                         price_cache_read_input_micros = $9
                      WHERE asset_id = $1",
                 )
                 .bind(asset_id)
                 .bind(&model.display_name)
                 .bind(i64::from(model.max_context_tokens))
                 .bind(i64::from(model.max_request_bytes))
+                .bind(model.pricing.currency.as_str())
+                .bind(model.pricing.input)
+                .bind(model.pricing.output)
+                .bind(model.pricing.cache_creation_input)
+                .bind(model.pricing.cache_read_input)
                 .execute(&mut **transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?
@@ -926,8 +977,18 @@ async fn update_definition(
     Ok(())
 }
 
+fn pricing_value(pricing: ModelPricing) -> Value {
+    serde_json::json!({
+        "currency": pricing.currency.as_str(),
+        "input_micros_per_million_tokens": pricing.input,
+        "output_micros_per_million_tokens": pricing.output,
+        "cache_creation_input_micros_per_million_tokens": pricing.cache_creation_input,
+        "cache_read_input_micros_per_million_tokens": pricing.cache_read_input,
+    })
+}
+
 fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeMap<String, Value> {
-    BTreeMap::from([
+    let mut details = BTreeMap::from([
         (
             "actor_user_id".to_owned(),
             context.actor_user_id.to_string().into(),
@@ -937,7 +998,11 @@ fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeM
         ("kind".to_owned(), asset.kind.as_str().to_owned().into()),
         ("name".to_owned(), asset.name.clone().into()),
         ("changed".to_owned(), changed.into()),
-    ])
+    ]);
+    if let AssetDefinition::Model(model) = &asset.definition {
+        details.insert("pricing".to_owned(), pricing_value(model.pricing));
+    }
+    details
 }
 
 async fn record_audit(
@@ -1290,6 +1355,33 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             ),
             None => None,
         };
+        let previous_pricing = if self.kind == AssetKind::Model {
+            sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
+                "SELECT pricing_currency, price_input_micros, price_output_micros,
+                        price_cache_creation_input_micros, price_cache_read_input_micros
+                 FROM model_assets
+                 WHERE asset_id = $1",
+            )
+            .bind(self.asset_id)
+            .fetch_optional(&mut *self.transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?
+            .map(
+                |(currency, input, output, cache_creation_input, cache_read_input)| {
+                    model_pricing_from_columns(
+                        &currency,
+                        input,
+                        output,
+                        cache_creation_input,
+                        cache_read_input,
+                    )
+                    .map(pricing_value)
+                },
+            )
+            .transpose()?
+        } else {
+            None
+        };
         require_one_row(
             sqlx::query(
                 "UPDATE assets
@@ -1317,6 +1409,9 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         let mut details = audit_details(&context, &asset, true);
         if let Some(previous_name) = previous_name {
             details.insert("previous_name".to_owned(), previous_name.into());
+        }
+        if let Some(previous_pricing) = previous_pricing {
+            details.insert("previous_pricing".to_owned(), previous_pricing);
         }
         record_audit(
             &mut self.transaction,
@@ -1669,11 +1764,16 @@ impl AssetSnapshotStore for PostgresStore {
                 definition,
             });
         }
+        let mcp = super::mcp::load_mcp_snapshot(&mut transaction).await?;
         transaction
             .commit()
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-        Ok(SnapshotData { revision, assets })
+        Ok(SnapshotData {
+            revision,
+            assets,
+            mcp,
+        })
     }
 }
 
@@ -1847,7 +1947,18 @@ mod tests {
             display_name: None,
             max_context_tokens,
             max_request_bytes: 1024 * 1024,
+            pricing: model_pricing(),
         })
+    }
+
+    fn model_pricing() -> ModelPricing {
+        ModelPricing {
+            currency: Currency::Cny,
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_creation_input: 0,
+            cache_read_input: 0,
+        }
     }
 
     fn provider_definition() -> (AssetDefinition, Uuid) {
@@ -2215,6 +2326,7 @@ mod tests {
             display_name: Some("默认对话".to_owned()),
             max_context_tokens: 32_000,
             max_request_bytes: 1024 * 1024,
+            pricing: model_pricing(),
         });
         let renamed = service
             .update_asset(

@@ -36,6 +36,13 @@ describe('ModelsPage', () => {
           display_name: 'Demo Model',
           max_context_tokens: 128_000,
           max_request_bytes: 2 * 1024 * 1024,
+          pricing: {
+            currency: 'CNY',
+            input_micros_per_million_tokens: 2_000_000,
+            output_micros_per_million_tokens: 8_000_000,
+            cache_creation_input_micros_per_million_tokens: 250_000,
+            cache_read_input_micros_per_million_tokens: 200_000,
+          },
         },
       ],
     });

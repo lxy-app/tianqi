@@ -1188,6 +1188,1522 @@
         }
       }
     },
+    "/api/admin/v1/mcp/policies/current": {
+      "get": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "current_policy",
+        "responses": {
+          "200": {
+            "description": "Current published MCP policy release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentPolicyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No management role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "publish_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Published complete MCP policy release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentPolicyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid policy rules or references",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Policy publication conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/rest-apis": {
+      "get": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "list_rest_apis",
+        "responses": {
+          "200": {
+            "description": "Registered REST API assets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestApiListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No management role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_rest_api",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRestApiRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created REST API asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestApiResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid REST API name or target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unsafe target or duplicate name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage or target validation unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/rest-apis/{id}/disable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "disable_rest_api",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "REST API asset ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disabled REST API asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestApiResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid REST API ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST API not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/rest-apis/{id}/enable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "enable_rest_api",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "REST API asset ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Enabled REST API asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestApiResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid REST API ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST API not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/rest-apis/{id}/operations": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "REST API asset ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOperationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created REST operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestOperationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid REST operation mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "REST API not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled REST API or duplicate operation name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/services": {
+      "get": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "list_services",
+        "responses": {
+          "200": {
+            "description": "Registered MCP services and releases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No management role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_service",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created MCP service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid service name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Service name conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/services/{id}/disable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "disable_service",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP service ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disabled MCP service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/services/{id}/enable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "enable_service",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP service ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Enabled MCP service",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid service ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/services/{id}/versions": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_service_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP service ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created draft MCP service version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceVersionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid service version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Service or tool version not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled service or tool, or unpublished tool version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/services/{id}/versions/{version}/publish": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "publish_service_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP service ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "MCP service version",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published MCP service release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid service ID or version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Service or version not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled service, tool, REST asset, or invalid reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/tools": {
+      "get": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "list_tools",
+        "responses": {
+          "200": {
+            "description": "Registered MCP tools and their versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No management role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_tool",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateToolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created MCP tool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Tool name conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/tools/{id}/disable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "disable_tool",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP tool ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disabled MCP tool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tool not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/tools/{id}/enable": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "enable_tool",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP tool ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Enabled MCP tool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tool not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/tools/{id}/versions": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "create_tool_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP tool ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateToolVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created draft MCP tool version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolVersionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool definition or schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tool or REST operation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled tool, REST API, or operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/mcp/tools/{id}/versions/{version}/publish": {
+      "post": {
+        "tags": [
+          "MCP"
+        ],
+        "operationId": "publish_tool_version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "MCP tool ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "MCP tool version",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published MCP tool version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool ID or version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Platform administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Tool or version not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Disabled tool, REST API, or operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MCP storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/models": {
       "get": {
         "tags": [
@@ -3618,7 +5134,7 @@
         "operationId": "get_quota",
         "responses": {
           "200": {
-            "description": "Current user's token quota",
+            "description": "Current user's CNY/USD balances",
             "content": {
               "application/json": {
                 "schema": {
@@ -4152,7 +5668,8 @@
         "required": [
           "name",
           "max_context_tokens",
-          "max_request_bytes"
+          "max_request_bytes",
+          "pricing"
         ],
         "properties": {
           "display_name": {
@@ -4173,6 +5690,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
           }
         }
       },
@@ -4184,7 +5704,10 @@
           "auth_method",
           "logical_model",
           "status",
-          "reserved_tokens",
+          "max_tokens",
+          "currency",
+          "pricing",
+          "reserved_micros",
           "usage",
           "usage_source",
           "created_at"
@@ -4193,8 +5716,24 @@
           "auth_method": {
             "type": "string"
           },
+          "charge_basis": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "charged_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "created_at": {
             "type": "string"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyDto"
           },
           "duration_ms": {
             "type": [
@@ -4229,10 +5768,17 @@
           "logical_model": {
             "type": "string"
           },
+          "max_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
+          },
           "request_id": {
             "type": "string"
           },
-          "reserved_tokens": {
+          "reserved_micros": {
             "type": "integer",
             "format": "int64"
           },
@@ -4260,10 +5806,14 @@
         "type": "object",
         "required": [
           "operation_id",
-          "delta_tokens"
+          "currency",
+          "delta_micros"
         ],
         "properties": {
-          "delta_tokens": {
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyDto"
+          },
+          "delta_micros": {
             "type": "integer",
             "format": "int64"
           },
@@ -4277,22 +5827,14 @@
       "AdminQuotaResponse": {
         "type": "object",
         "required": [
-          "balance_tokens",
-          "reserved_tokens",
-          "available_tokens"
+          "accounts"
         ],
         "properties": {
-          "available_tokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "balance_tokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "reserved_tokens": {
-            "type": "integer",
-            "format": "int64"
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BalanceResponse"
+            }
           }
         }
       },
@@ -4369,7 +5911,10 @@
           "auth_method",
           "logical_model",
           "status",
-          "reserved_tokens",
+          "max_tokens",
+          "currency",
+          "pricing",
+          "reserved_micros",
           "usage",
           "usage_source",
           "created_at"
@@ -4378,8 +5923,24 @@
           "auth_method": {
             "type": "string"
           },
+          "charge_basis": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "charged_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "created_at": {
             "type": "string"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyDto"
           },
           "duration_ms": {
             "type": [
@@ -4414,10 +5975,17 @@
           "logical_model": {
             "type": "string"
           },
+          "max_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
+          },
           "request_id": {
             "type": "string"
           },
-          "reserved_tokens": {
+          "reserved_micros": {
             "type": "integer",
             "format": "int64"
           },
@@ -4898,6 +6466,32 @@
           }
         }
       },
+      "BalanceResponse": {
+        "type": "object",
+        "required": [
+          "currency",
+          "balance_micros",
+          "reserved_micros",
+          "available_micros"
+        ],
+        "properties": {
+          "available_micros": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "balance_micros": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyDto"
+          },
+          "reserved_micros": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ChannelCredentialListResponse": {
         "type": "object",
         "required": [
@@ -5145,7 +6739,8 @@
         "required": [
           "name",
           "max_context_tokens",
-          "max_request_bytes"
+          "max_request_bytes",
+          "pricing"
         ],
         "properties": {
           "display_name": {
@@ -5167,6 +6762,35 @@
           },
           "name": {
             "type": "string"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateOperationRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "method",
+          "path_template"
+        ],
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/HttpMethodDto"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_template": {
+            "type": "string"
+          },
+          "query_parameters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -5203,6 +6827,22 @@
         },
         "additionalProperties": false
       },
+      "CreateRestApiRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "base_url"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateRouteRequest": {
         "type": "object",
         "required": [
@@ -5226,6 +6866,102 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreateServiceRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateServiceVersionRequest": {
+        "type": "object",
+        "required": [
+          "tools"
+        ],
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolExposureRequest"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateToolRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateToolVersionRequest": {
+        "type": "object",
+        "required": [
+          "input_schema",
+          "effect",
+          "risk_level",
+          "rest_operation_id",
+          "timeout_seconds"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "$ref": "#/components/schemas/ToolEffectDto"
+          },
+          "input_schema": {},
+          "rest_operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "risk_level": {
+            "$ref": "#/components/schemas/RiskLevelDto"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CurrencyDto": {
+        "type": "string",
+        "enum": [
+          "CNY",
+          "USD"
+        ]
+      },
+      "CurrentPolicyResponse": {
+        "type": "object",
+        "properties": {
+          "release": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PolicyReleaseResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",
@@ -5290,6 +7026,12 @@
             "type": "string"
           }
         }
+      },
+      "HttpMethodDto": {
+        "type": "string",
+        "enum": [
+          "GET"
+        ]
       },
       "InputModalityDto": {
         "type": "string",
@@ -5559,7 +7301,8 @@
         "type": "object",
         "required": [
           "max_context_tokens",
-          "max_request_bytes"
+          "max_request_bytes",
+          "pricing"
         ],
         "properties": {
           "display_name": {
@@ -5577,6 +7320,9 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
           }
         }
       },
@@ -5680,6 +7426,115 @@
             "type": "string"
           }
         }
+      },
+      "PolicyActionDto": {
+        "type": "string",
+        "enum": [
+          "service.use",
+          "tool.discover",
+          "tool.invoke"
+        ]
+      },
+      "PolicyEffectDto": {
+        "type": "string",
+        "enum": [
+          "allow",
+          "deny"
+        ]
+      },
+      "PolicyReleaseResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "published_at",
+          "rules"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "published_at": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyRuleDto"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PolicyRuleDto": {
+        "type": "object",
+        "required": [
+          "group_id",
+          "service_id",
+          "action",
+          "effect"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PolicyActionDto"
+          },
+          "effect": {
+            "$ref": "#/components/schemas/PolicyEffectDto"
+          },
+          "group_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PricingDto": {
+        "type": "object",
+        "required": [
+          "currency",
+          "input_micros_per_million_tokens",
+          "output_micros_per_million_tokens",
+          "cache_creation_input_micros_per_million_tokens",
+          "cache_read_input_micros_per_million_tokens"
+        ],
+        "properties": {
+          "cache_creation_input_micros_per_million_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cache_read_input_micros_per_million_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/CurrencyDto"
+          },
+          "input_micros_per_million_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "output_micros_per_million_tokens": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "ProviderDefinitionResponse": {
         "type": "object",
@@ -5891,25 +7746,32 @@
           }
         }
       },
+      "PublishPolicyRequest": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PolicyRuleDto"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "QuotaResponse": {
         "type": "object",
         "required": [
-          "balance_tokens",
-          "reserved_tokens",
-          "available_tokens"
+          "accounts"
         ],
         "properties": {
-          "available_tokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "balance_tokens": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "reserved_tokens": {
-            "type": "integer",
-            "format": "int64"
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BalanceResponse"
+            }
           }
         },
         "additionalProperties": false
@@ -5922,6 +7784,111 @@
           "medium",
           "high",
           "max"
+        ]
+      },
+      "RestApiListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestApiResponse"
+            }
+          }
+        }
+      },
+      "RestApiResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "base_url",
+          "disabled",
+          "created_at",
+          "updated_at",
+          "operations"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestOperationResponse"
+            }
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "RestOperationResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "rest_api_id",
+          "name",
+          "method",
+          "path_template",
+          "query_parameters",
+          "disabled",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "method": {
+            "$ref": "#/components/schemas/HttpMethodDto"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_template": {
+            "type": "string"
+          },
+          "query_parameters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rest_api_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RiskLevelDto": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high"
         ]
       },
       "RotateChannelCredentialRequest": {
@@ -6003,6 +7970,108 @@
           "model_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "ServiceListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceResponse"
+            }
+          }
+        }
+      },
+      "ServiceResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "disabled",
+          "created_at",
+          "updated_at",
+          "versions"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "current_release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceVersionResponse"
+            }
+          }
+        }
+      },
+      "ServiceVersionResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "service_id",
+          "version",
+          "created_at",
+          "tools"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolExposureResponse"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -6109,6 +8178,57 @@
         },
         "additionalProperties": false
       },
+      "ToolEffectDto": {
+        "type": "string",
+        "enum": [
+          "read",
+          "write"
+        ]
+      },
+      "ToolExposureRequest": {
+        "type": "object",
+        "required": [
+          "tool_version_id",
+          "public_name"
+        ],
+        "properties": {
+          "public_name": {
+            "type": "string"
+          },
+          "tool_version_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ToolExposureResponse": {
+        "type": "object",
+        "required": [
+          "tool_id",
+          "tool_version_id",
+          "public_name",
+          "position"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "public_name": {
+            "type": "string"
+          },
+          "tool_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool_version_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ToolInput": {
         "type": "object",
         "required": [
@@ -6143,6 +8263,55 @@
         },
         "additionalProperties": false
       },
+      "ToolListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolResponse"
+            }
+          }
+        }
+      },
+      "ToolResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "disabled",
+          "created_at",
+          "updated_at",
+          "versions"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolVersionResponse"
+            }
+          }
+        }
+      },
       "ToolResultContentInput": {
         "oneOf": [
           {
@@ -6155,6 +8324,66 @@
             }
           }
         ]
+      },
+      "ToolVersionResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "tool_id",
+          "version",
+          "input_schema",
+          "effect",
+          "risk_level",
+          "rest_operation_id",
+          "timeout_seconds",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effect": {
+            "$ref": "#/components/schemas/ToolEffectDto"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input_schema": {},
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rest_operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "risk_level": {
+            "$ref": "#/components/schemas/RiskLevelDto"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tool_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "UpdateChannelRequest": {
         "type": "object",
@@ -6209,7 +8438,8 @@
         "required": [
           "name",
           "max_context_tokens",
-          "max_request_bytes"
+          "max_request_bytes",
+          "pricing"
         ],
         "properties": {
           "display_name": {
@@ -6231,6 +8461,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/PricingDto"
           }
         },
         "additionalProperties": false
@@ -6516,7 +8749,7 @@
     },
     {
       "name": "Account",
-      "description": "Current user's authorized models, API keys, policies, token quota and usage"
+      "description": "Current user's authorized models, API keys, policies, CNY/USD balances and usage"
     },
     {
       "name": "Admin",
@@ -6552,11 +8785,15 @@
     },
     {
       "name": "Governance",
-      "description": "Data-plane API key policies, group grants, quotas and usage"
+      "description": "Data-plane API key policies, group grants, CNY/USD balances and usage"
     },
     {
       "name": "Messages",
       "description": "Anthropic-compatible Messages data plane"
+    },
+    {
+      "name": "MCP",
+      "description": "MCP REST operation, tool version, service release, and policy control plane"
     }
   ]
 }

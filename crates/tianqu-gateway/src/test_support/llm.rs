@@ -17,17 +17,18 @@ use crate::{
         llm::{
             AccessTokenVerifier, AccountModelView, AnthropicProvider, AnthropicRequest,
             AnthropicResponse, ApiKeyPolicyView, ApiKeyService, ApiKeyStore, ApiKeyView,
-            BeginMessage, DataPlaneAuthenticator, DataPlaneIdentityStore, FinishMessage,
-            GovernanceService, GovernanceStore, GroupView, LlmError, MessageCredentialResolver,
-            MessageStore, MessageTarget, MessagesService, MessagesTimeouts, NewApiKey,
-            ProviderError, ProviderErrorKind, QuotaAdjustment, QuotaView,
+            BalanceView, BeginMessage, DataPlaneAuthenticator, DataPlaneIdentityStore,
+            FinishMessage, GovernanceService, GovernanceStore, GroupView, LlmError,
+            MessageCredentialResolver, MessageStore, MessageTarget, MessagesService,
+            MessagesTimeouts, NewApiKey, ProviderError, ProviderErrorKind, QuotaAdjustment,
             ResolvedMessageCredential, UsagePage, VerifiedAccessToken,
         },
     },
     domain::{
         asset::ProviderBaseUrl,
         identity::{User, UserStatus},
-        snapshot::{RouteSelection, SnapshotData},
+        pricing::{Currency, ModelPricing},
+        snapshot::{McpSnapshotData, RouteSelection, SnapshotData},
     },
     state::{AppState, LlmServices},
 };
@@ -125,6 +126,13 @@ impl GovernanceStore for MemoryGovernanceStore {
                     .expect("valid fixture timestamp"),
                 max_context_tokens: model.max_context_tokens,
                 max_request_bytes: model.max_request_bytes,
+                pricing: ModelPricing {
+                    currency: Currency::Cny,
+                    input: 1_000_000,
+                    output: 1_000_000,
+                    cache_creation_input: 0,
+                    cache_read_input: 0,
+                },
             })
             .collect())
     }
@@ -182,14 +190,22 @@ impl GovernanceStore for MemoryGovernanceStore {
         Err(LlmError::NotFound)
     }
 
-    async fn quota(&self, _: Uuid) -> Result<QuotaView, LlmError> {
-        Ok(QuotaView {
-            balance: 0,
-            reserved: 0,
-        })
+    async fn quota(&self, _: Uuid) -> Result<Vec<BalanceView>, LlmError> {
+        Ok(vec![
+            BalanceView {
+                currency: Currency::Cny,
+                balance: 0,
+                reserved: 0,
+            },
+            BalanceView {
+                currency: Currency::Usd,
+                balance: 0,
+                reserved: 0,
+            },
+        ])
     }
 
-    async fn adjust_quota(&self, _: QuotaAdjustment) -> Result<QuotaView, LlmError> {
+    async fn adjust_quota(&self, _: QuotaAdjustment) -> Result<Vec<BalanceView>, LlmError> {
         Err(LlmError::NotFound)
     }
 
@@ -218,6 +234,7 @@ fn data_plane_user() -> User {
         tenant: "default".to_owned(),
         status: UserStatus::Active,
         roles: Default::default(),
+        group_ids: vec![super::MCP_TEST_GROUP_ID],
         groups: vec!["platform".to_owned()],
         last_login_at: None,
         session_count: 0,
@@ -337,6 +354,7 @@ impl AssetSnapshotStore for EmptySnapshotStore {
         Ok(SnapshotData {
             revision: 0,
             assets: Vec::new(),
+            mcp: McpSnapshotData::default(),
         })
     }
 }

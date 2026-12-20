@@ -41,6 +41,17 @@ import type {
 } from './providerModelCatalogForm';
 import { assetKindConfigs } from './config';
 import {
+  emptyModelPricing,
+  hasModelPricingErrors,
+  modelPricingFromDefinition,
+  modelPricingToRequest,
+  validateModelPricing,
+} from './modelPricingForm';
+import type {
+  ModelPricingFormErrors,
+  ModelPricingFormValue,
+} from './modelPricingForm';
+import {
   useAssetQuery,
   useEnabledAssetsQuery,
   useEnabledChannelOptionsQuery,
@@ -52,6 +63,7 @@ import type {
   AssetMutationResponse,
   AssetSummary,
   CreateAssetRequest,
+  Currency,
   ModelDiscoveryResponse,
   ProviderModel,
   ProviderProtocol,
@@ -89,6 +101,7 @@ interface AssetFormValues {
   display_name: string;
   max_context_tokens: number | null;
   max_request_bytes: number | null;
+  pricing: ModelPricingFormValue;
   provider_id: string;
   protocol: ProviderProtocol;
   base_url: string;
@@ -112,6 +125,7 @@ interface AssetFormErrors {
   display_name?: string;
   max_context_tokens?: string;
   max_request_bytes?: string;
+  pricing: ModelPricingFormErrors;
   provider_id?: string;
   base_url?: string;
   account_label?: string;
@@ -149,6 +163,7 @@ function emptyValues(): AssetFormValues {
     display_name: '',
     max_context_tokens: null,
     max_request_bytes: null,
+    pricing: emptyModelPricing(),
     provider_id: '',
     protocol: 'openai_compatible',
     base_url: '',
@@ -177,6 +192,7 @@ function initialFormState(
     values.display_name = definition.display_name ?? '';
     values.max_context_tokens = definition.max_context_tokens;
     values.max_request_bytes = definition.max_request_bytes;
+    values.pricing = modelPricingFromDefinition(definition.pricing);
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
     values.display_name = definition.display_name ?? '';
     values.protocol = definition.protocol;
@@ -243,6 +259,7 @@ function validateForm(
     candidates: {},
     providerModels: {},
     channelModels: {},
+    pricing: {},
   };
 
   const name = values.name.trim();
@@ -271,6 +288,7 @@ function validateForm(
     ) {
       errors.max_request_bytes = '最大请求字节数不能超过 4194304。';
     }
+    errors.pricing = validateModelPricing(values.pricing);
   }
 
   if (kind === 'provider') {
@@ -396,11 +414,13 @@ function hasValidationErrors(errors: AssetFormErrors) {
         key !== 'candidates' &&
         key !== 'providerModels' &&
         key !== 'channelModels' &&
+        key !== 'pricing' &&
         Boolean(message),
     ) ||
     Object.keys(errors.candidates).length > 0 ||
     Object.keys(errors.providerModels).length > 0 ||
-    Object.keys(errors.channelModels).length > 0
+    Object.keys(errors.channelModels).length > 0 ||
+    hasModelPricingErrors(errors.pricing)
   );
 }
 
@@ -546,7 +566,7 @@ function RouteFields({
             key={candidate.key}
             role="group"
             aria-label={`候选渠道第 ${index + 1} 行`}
-            style={{ borderBottom: '1px solid #f0f0f0', paddingBottom: 12 }}
+            style={{ borderBottom: '1px solid var(--tq-border)', paddingBottom: 12 }}
           >
             <Flex gap="small" align="flex-start" wrap>
               <Form.Item
@@ -772,7 +792,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         channelProviderModels,
         routeChannels: enabledChannelsQuery.data,
       })
-    : { candidates: {}, providerModels: {}, channelModels: {} };
+    : { candidates: {}, providerModels: {}, channelModels: {}, pricing: {} };
   const config = assetKindConfigs[kind];
   const unknownMutationOutcome =
     mutationError != null &&
@@ -934,6 +954,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
             max_request_bytes: values.max_request_bytes as number,
+            pricing: modelPricingToRequest(values.pricing),
           };
         } else if (kind === 'provider') {
           body = {
@@ -971,6 +992,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
             max_request_bytes: values.max_request_bytes as number,
+            pricing: modelPricingToRequest(values.pricing),
           };
         } else if (kind === 'provider') {
           body = {
@@ -1144,6 +1166,61 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   style={{ width: '100%' }}
                 />
               </Form.Item>
+              <Alert
+                type="info"
+                showIcon
+                title="调用按此定价的币种从对应余额扣费"
+                description="单价以主单位计、每百万 Token 计价，最多 6 位小数（例如 2.5 表示 2.5 元每百万 Token）。输出单价必须大于 0；人民币模型只扣 CNY 余额，美元模型只扣 USD 余额。"
+              />
+              <Form.Item
+                label="计价币种"
+                required
+                validateStatus={errors.pricing.currency ? 'error' : undefined}
+                help={errors.pricing.currency}
+              >
+                <Select<Currency>
+                  aria-label="计价币种"
+                  value={values.pricing.currency}
+                  options={[
+                    { value: 'CNY', label: '人民币（CNY）' },
+                    { value: 'USD', label: '美元（USD）' },
+                  ]}
+                  onChange={(currency) =>
+                    updateValues({
+                      ...values,
+                      pricing: { ...values.pricing, currency },
+                    })
+                  }
+                />
+              </Form.Item>
+              {(
+                [
+                  ['input', '输入单价（每百万 Token）'],
+                  ['output', '输出单价（每百万 Token）'],
+                  ['cache_creation_input', '缓存写入单价（每百万 Token）'],
+                  ['cache_read_input', '缓存读取单价（每百万 Token）'],
+                ] as const
+              ).map(([key, label]) => (
+                <Form.Item
+                  key={key}
+                  label={label}
+                  required
+                  validateStatus={errors.pricing[key] ? 'error' : undefined}
+                  help={errors.pricing[key]}
+                >
+                  <Input
+                    aria-label={label}
+                    value={values.pricing[key]}
+                    inputMode="decimal"
+                    onChange={(event) =>
+                      updateValues({
+                        ...values,
+                        pricing: { ...values.pricing, [key]: event.target.value },
+                      })
+                    }
+                  />
+                </Form.Item>
+              ))}
             </>
           ) : null}
 

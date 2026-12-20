@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::dto::format_timestamp;
+use super::dto::{BalanceResponse, CurrencyDto, PricingDto, format_timestamp};
 use crate::{
-    application::llm::{DataPlaneAuthMethod, GroupView, QuotaView, UsagePage, UsageView},
+    application::llm::{BalanceView, DataPlaneAuthMethod, GroupView, UsagePage, UsageView},
     domain::quota::TokenUsage,
 };
 
@@ -49,22 +49,18 @@ pub(crate) struct UpdateGroupModelsRequest {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AdminQuotaResponse {
-    pub(crate) balance_tokens: i64,
-    pub(crate) reserved_tokens: i64,
-    pub(crate) available_tokens: i64,
+    pub(crate) accounts: Vec<BalanceResponse>,
 }
 
-impl TryFrom<QuotaView> for AdminQuotaResponse {
+impl TryFrom<Vec<BalanceView>> for AdminQuotaResponse {
     type Error = crate::application::llm::LlmError;
 
-    fn try_from(quota: QuotaView) -> Result<Self, Self::Error> {
+    fn try_from(balances: Vec<BalanceView>) -> Result<Self, Self::Error> {
         Ok(Self {
-            balance_tokens: quota.balance,
-            reserved_tokens: quota.reserved,
-            available_tokens: quota
-                .balance
-                .checked_sub(quota.reserved)
-                .ok_or(crate::application::llm::LlmError::StoreUnavailable)?,
+            accounts: balances
+                .into_iter()
+                .map(BalanceResponse::try_from)
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 }
@@ -73,7 +69,8 @@ impl TryFrom<QuotaView> for AdminQuotaResponse {
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdjustQuotaRequest {
     pub(crate) operation_id: Uuid,
-    pub(crate) delta_tokens: i64,
+    pub(crate) currency: CurrencyDto,
+    pub(crate) delta_micros: i64,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -103,7 +100,12 @@ pub(crate) struct AdminUsageResponse {
     pub(crate) logical_model: String,
     pub(crate) status: String,
     pub(crate) error_code: Option<String>,
-    pub(crate) reserved_tokens: i64,
+    pub(crate) max_tokens: i64,
+    pub(crate) currency: CurrencyDto,
+    pub(crate) pricing: PricingDto,
+    pub(crate) reserved_micros: i64,
+    pub(crate) charged_micros: Option<i64>,
+    pub(crate) charge_basis: Option<String>,
     pub(crate) usage: AdminTokenUsageResponse,
     pub(crate) usage_source: String,
     pub(crate) created_at: String,
@@ -144,7 +146,12 @@ impl From<UsageView> for AdminUsageResponse {
             logical_model: usage.logical_model,
             status: usage.status,
             error_code: usage.error_code,
-            reserved_tokens: usage.reserved_tokens,
+            max_tokens: usage.max_tokens,
+            currency: usage.currency.into(),
+            pricing: usage.pricing.into(),
+            reserved_micros: usage.reserved_micros,
+            charged_micros: usage.charged_micros,
+            charge_basis: usage.charge_basis,
             usage: usage.usage.into(),
             usage_source: usage.usage_source,
             created_at: format_timestamp(usage.created_at),

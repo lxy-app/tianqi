@@ -126,12 +126,13 @@ fn exported_document_matches_the_runtime_contract() {
     }
     let model = &exported["components"]["schemas"]["AccountModelResponse"];
     let properties = model["properties"].as_object().expect("model properties");
-    assert_eq!(properties.len(), 4);
+    assert_eq!(properties.len(), 5);
     for property in [
         "name",
         "display_name",
         "max_context_tokens",
         "max_request_bytes",
+        "pricing",
     ] {
         assert!(properties.contains_key(property));
     }

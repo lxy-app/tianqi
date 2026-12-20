@@ -18,9 +18,20 @@ describe('UsagePage', () => {
     quotaMock.mockReset();
     usageMock.mockReset();
     quotaMock.mockResolvedValue({
-      balance_tokens: 10_000,
-      reserved_tokens: 600,
-      available_tokens: 9_400,
+      accounts: [
+        {
+          currency: 'CNY',
+          balance_micros: 10_000_000,
+          reserved_micros: 600_000,
+          available_micros: 9_400_000,
+        },
+        {
+          currency: 'USD',
+          balance_micros: 0,
+          reserved_micros: 0,
+          available_micros: 0,
+        },
+      ],
     });
     usageMock.mockResolvedValue({
       page: 1,
@@ -34,7 +45,18 @@ describe('UsagePage', () => {
           logical_model: 'demo-model',
           status: 'succeeded',
           error_code: null,
-          reserved_tokens: 100,
+          max_tokens: 100,
+          currency: 'CNY',
+          pricing: {
+            currency: 'CNY',
+            input_micros_per_million_tokens: 2_000_000,
+            output_micros_per_million_tokens: 8_000_000,
+            cache_creation_input_micros_per_million_tokens: 2_500_000,
+            cache_read_input_micros_per_million_tokens: 200_000,
+          },
+          reserved_micros: 1_500_000,
+          charged_micros: 1_200_000,
+          charge_basis: 'usage',
           usage: {
             input_tokens: 20,
             output_tokens: 30,
@@ -57,9 +79,13 @@ describe('UsagePage', () => {
     renderWithProviders(<UsagePage />);
 
     expect(await screen.findByText('demo-model')).toBeInTheDocument();
-    expect(screen.getByText('余额 Token')).toBeInTheDocument();
-    expect(screen.getByText('预留 Token')).toBeInTheDocument();
-    expect(screen.getByText('可用 Token')).toBeInTheDocument();
+    expect(screen.getByText('CNY 可用余额')).toBeInTheDocument();
+    expect(screen.getByText('USD 可用余额')).toBeInTheDocument();
+    expect(screen.getByText('¥9.4')).toBeInTheDocument();
+    expect(screen.getByText('¥1.2')).toBeInTheDocument();
+    expect(
+      screen.getByText(/余额 ¥10 · 预留 ¥0.6/),
+    ).toBeInTheDocument();
     expect(screen.getByText('120 ms')).toBeInTheDocument();
     expect(screen.getByText('850 ms')).toBeInTheDocument();
     expect(screen.getByText('写入 4')).toBeInTheDocument();
@@ -70,5 +96,7 @@ describe('UsagePage', () => {
     );
     expect(await screen.findByText('request-account-1')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('计价币种')).toBeInTheDocument();
+    expect(screen.getByText('按实际用量')).toBeInTheDocument();
   });
 });

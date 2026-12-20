@@ -7,6 +7,8 @@ use time::OffsetDateTime;
 use url::{Host, Url};
 use uuid::Uuid;
 
+use super::pricing::ModelPricing;
+
 const MAX_ASSET_NAME_BYTES: usize = 100;
 const MAX_MODEL_NAME_BYTES: usize = 64;
 const MAX_PROVIDER_BASE_URL_BYTES: usize = 2048;
@@ -227,6 +229,7 @@ pub(crate) struct ModelDefinition {
     pub(crate) display_name: Option<String>,
     pub(crate) max_context_tokens: u32,
     pub(crate) max_request_bytes: u32,
+    pub(crate) pricing: ModelPricing,
 }
 
 impl ModelDefinition {
@@ -242,6 +245,9 @@ impl ModelDefinition {
         if !(1..=MAX_MODEL_REQUEST_BYTES).contains(&self.max_request_bytes) {
             return Err(AssetError::InvalidRequestByteLimit);
         }
+        self.pricing
+            .validate()
+            .map_err(|_| AssetError::InvalidModelPricing)?;
         Ok(())
     }
 }
@@ -941,6 +947,10 @@ pub(crate) enum AssetError {
     InvalidContextTokenLimit,
     #[error("model max_request_bytes must be between 1 and 4194304")]
     InvalidRequestByteLimit,
+    #[error(
+        "model pricing must use a supported currency, non-negative prices, and a positive output price"
+    )]
+    InvalidModelPricing,
     #[error("channel API key must not be empty")]
     EmptyChannelApiKey,
     #[error("channel API key exceeds 4096 bytes")]
@@ -1116,11 +1126,22 @@ mod tests {
         OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid test timestamp")
     }
 
+    fn pricing() -> ModelPricing {
+        ModelPricing {
+            currency: super::super::pricing::Currency::Cny,
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_creation_input: 0,
+            cache_read_input: 0,
+        }
+    }
+
     fn model() -> AssetDefinition {
         AssetDefinition::Model(ModelDefinition {
             display_name: None,
             max_context_tokens: 32_000,
             max_request_bytes: 1024 * 1024,
+            pricing: pricing(),
         })
     }
 
@@ -1165,6 +1186,7 @@ mod tests {
             display_name: None,
             max_context_tokens: 64_000,
             max_request_bytes: 1024 * 1024,
+            pricing: pricing(),
         });
         let plan = asset
             .update(None, replacement.clone(), now())
@@ -1188,6 +1210,7 @@ mod tests {
             display_name: Some("默认对话".to_owned()),
             max_context_tokens: 32_000,
             max_request_bytes: 1024 * 1024,
+            pricing: pricing(),
         });
         let plan = asset
             .update(Some("chat-renamed".to_owned()), renamed.clone(), now())
@@ -1224,6 +1247,7 @@ mod tests {
                 display_name: Some(invalid.to_owned()),
                 max_context_tokens: 32_000,
                 max_request_bytes: 1024 * 1024,
+                pricing: pricing(),
             });
             assert!(
                 matches!(

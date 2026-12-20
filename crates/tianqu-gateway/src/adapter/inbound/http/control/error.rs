@@ -10,6 +10,7 @@ use crate::application::{
     asset::{AssetApplicationError, DiscoveryError},
     identity::IdentityApplicationError,
     llm::LlmError,
+    mcp::McpError,
 };
 use crate::domain::{asset::AssetError, identity::IdentityError};
 
@@ -278,6 +279,79 @@ impl From<DiscoveryError> for ApiError {
     }
 }
 
+impl From<McpError> for ApiError {
+    fn from(error: McpError) -> Self {
+        match error {
+            McpError::Forbidden => Self::forbidden(),
+            McpError::Denied => Self::new(
+                StatusCode::FORBIDDEN,
+                "mcp_denied",
+                "The MCP request is not authorized.",
+            ),
+            McpError::NotFound | McpError::ToolUnavailable => Self::new(
+                StatusCode::NOT_FOUND,
+                "mcp_asset_not_found",
+                "The requested MCP asset does not exist.",
+            ),
+            McpError::InvalidInput => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_mcp_request",
+                "The supplied MCP request is invalid.",
+            ),
+            McpError::InvalidArguments => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_mcp_arguments",
+                "The supplied MCP tool arguments are invalid.",
+            ),
+            McpError::InvalidDefinition(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_mcp_definition",
+                "The supplied MCP asset definition is invalid.",
+            ),
+            McpError::InvalidPolicy(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_mcp_policy",
+                "The supplied MCP policy is invalid.",
+            ),
+            McpError::Unsupported => Self::new(
+                StatusCode::BAD_REQUEST,
+                "unsupported_mcp_operation",
+                "The requested MCP capability is not supported.",
+            ),
+            McpError::NameConflict => Self::new(
+                StatusCode::CONFLICT,
+                "mcp_name_conflict",
+                "The MCP asset name is already registered.",
+            ),
+            McpError::Conflict => Self::new(
+                StatusCode::CONFLICT,
+                "mcp_conflict",
+                "The MCP asset or its references conflict with this operation.",
+            ),
+            McpError::TargetRejected => Self::new(
+                StatusCode::CONFLICT,
+                "unsafe_mcp_target",
+                "The MCP REST target was rejected by the network policy.",
+            ),
+            McpError::TargetUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "mcp_target_unavailable",
+                "MCP REST target validation is temporarily unavailable.",
+            ),
+            McpError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "mcp_unavailable",
+                "MCP storage is temporarily unavailable.",
+            ),
+            McpError::SnapshotUnavailable | McpError::SnapshotStale => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "mcp_snapshot_unavailable",
+                "The MCP runtime snapshot is unavailable or stale.",
+            ),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (
@@ -317,7 +391,7 @@ impl From<LlmError> for ApiError {
             LlmError::QuotaExceeded => Self::new(
                 StatusCode::CONFLICT,
                 "quota_exceeded",
-                "The cumulative token balance is insufficient.",
+                "The balance for the requested currency is insufficient.",
             ),
             LlmError::RateLimited => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,

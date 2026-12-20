@@ -5,7 +5,7 @@
 > 范围：Provider/Channel 拆分、上游凭证池、对外模型到上游模型的映射、Anthropic Messages 优先的数据面调用链
 > 基线：[资产与快照契约](assets.md)、[模型供应商目录设计](provider-model-catalog-design.md)、[架构与 AI 编码规范](architecture.md)、[总体设计](../rust-ai-gateway-design.md)
 
-本文最初是渠道拆分与数据面的实施方案。2026-12-17 第一阶段控制面和第二阶段 Messages 最小闭环已经实现：Provider、渠道、渠道模型、多条渠道凭证、渠道模型发现和路由候选绑定已完成领域、PostgreSQL、管理 API、生成契约及测试。当前 Provider 拥有一个协议、一个 Base URL 和供应商模型目录；Channel 只保存 Provider 引用、账号/套餐与渠道模型，并可保存多条独立凭证。历史 `00007` 迁移曾把现有 Provider 连接迁到同名默认渠道并保留 legacy AAD，后续 `00009` 再把唯一连接归位到 Provider；两步均作为迁移历史保留。`/v1/messages`、双认证、组模型授权、累计 Token 余额、非流式/SSE 和用量流水已落地，当前准确契约以 [Messages 数据面契约](messages.md) 为准。多凭证运行时调度与冷却、OpenAI 上游转换和自动对账仍未实现；下文保留原始设计推演，不能据此把后续能力写成现状。
+本文最初是渠道拆分与数据面的实施方案。2026-12-17 第一阶段控制面和第二阶段 Messages 最小闭环已经实现：Provider、渠道、渠道模型、多条渠道凭证、渠道模型发现和路由候选绑定已完成领域、PostgreSQL、管理 API、生成契约及测试。当前 Provider 拥有一个协议、一个 Base URL 和供应商模型目录；Channel 只保存 Provider 引用、账号/套餐与渠道模型，并可保存多条独立凭证。历史 `00007` 迁移曾把现有 Provider 连接迁到同名默认渠道并保留 legacy AAD，后续 `00009` 再把唯一连接归位到 Provider；两步均作为迁移历史保留。`/v1/messages`、双认证、组模型授权、按模型定价币种扣减的货币余额、非流式/SSE 和用量流水已落地，当前准确契约以 [Messages 数据面契约](messages.md) 为准。多凭证运行时调度与冷却、OpenAI 上游转换和自动对账仍未实现；下文保留原始设计推演，不能据此把后续能力写成现状。
 
 ## 1. 核心决策
 
@@ -579,7 +579,7 @@ make verify-all
 
 ### 阶段二：Anthropic Messages 最小闭环（已实现）
 
-- 已明确 OIDC UserInfo 与受控自助 API Key 双认证、用户组模型授权和累计 Token 余额契约。
+- 已明确 OIDC UserInfo 与受控自助 API Key 双认证、用户组模型授权和按模型定价币种（CNY/USD）扣减的货币余额契约。
 - 已实现 Anthropic 入站 → Anthropic 兼容上游的文本 Messages 非流式和 SSE 流式转发。
 - 已实现固定协议映射、目标校验、超时、取消和调用流水。
 - 请求已发送后的自动重试和跨渠道降级默认不启用。
@@ -587,7 +587,7 @@ make verify-all
 ### 阶段三：多 Key 调度和用户治理（部分实现）
 
 - 在已有多凭证控制面上实现调用期轮询、并发上限、运行冷却、认证失败隔离和告警。
-- 用户级累计 Token 余额、用量查询、API Key 撤销和用户禁用已实现；应用级配额、多 Key 调度和跨实例紧急撤权协调尚未实现。
+- 用户级 CNY/USD 余额、用量查询、API Key 撤销和用户禁用已实现；应用级配额、多 Key 调度和跨实例紧急撤权协调尚未实现。
 
 ### 阶段四：生产增强（尚未实施）
 

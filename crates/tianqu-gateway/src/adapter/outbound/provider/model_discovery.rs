@@ -164,7 +164,7 @@ impl ChannelModelDiscovery for HttpChannelModelDiscovery {
     }
 }
 
-pub(super) struct ValidatedDnsResolver;
+pub(crate) struct ValidatedDnsResolver;
 
 impl Resolve for ValidatedDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {

@@ -16,7 +16,7 @@ use tower_http::{
 };
 use utoipa_swagger_ui::SwaggerUi;
 
-use super::{account, auth, control, llm, openapi::document, system};
+use super::{account, auth, control, llm, mcp, openapi::document, system};
 use crate::state::AppState;
 
 const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -61,7 +61,8 @@ pub fn build_router_with_docs(state: AppState, docs_enabled: bool) -> Router {
     };
 
     router
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(mcp::router(state))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|request: &Request<Body>| {

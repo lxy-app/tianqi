@@ -1,10 +1,10 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TokenAccount {
+pub(crate) struct MoneyAccount {
     pub(crate) balance: i64,
     pub(crate) reserved: i64,
 }
 
-impl TokenAccount {
+impl MoneyAccount {
     pub(crate) fn available(self) -> Option<i64> {
         self.balance.checked_sub(self.reserved)
     }
@@ -28,29 +28,6 @@ pub(crate) struct TokenUsage {
 }
 
 impl TokenUsage {
-    /// Only confirmed fields contribute. Missing output or cache usage is never
-    /// converted to zero and remains visible in the persisted usage record.
-    pub(crate) fn confirmed_total(self) -> Option<i64> {
-        let mut total = 0_i64;
-        let mut present = false;
-        for value in [
-            self.input,
-            self.output,
-            self.cache_creation_input,
-            self.cache_read_input,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if value < 0 {
-                return None;
-            }
-            total = total.checked_add(value)?;
-            present = true;
-        }
-        present.then_some(total)
-    }
-
     pub(crate) fn merge(&mut self, newer: Self) {
         merge_field(&mut self.input, newer.input);
         merge_field(&mut self.output, newer.output);
@@ -71,7 +48,7 @@ mod tests {
 
     #[test]
     fn reservations_never_exceed_the_unreserved_balance() {
-        let account = TokenAccount {
+        let account = MoneyAccount {
             balance: 100,
             reserved: 40,
         };
@@ -79,7 +56,7 @@ mod tests {
         assert!(!account.can_reserve(61));
         assert!(!account.can_reserve(0));
         assert!(
-            !TokenAccount {
+            !MoneyAccount {
                 balance: -5,
                 reserved: 0
             }
@@ -88,35 +65,27 @@ mod tests {
     }
 
     #[test]
-    fn partial_usage_charges_only_confirmed_fields_without_inventing_zeroes() {
-        let usage = TokenUsage {
-            input: Some(20),
+    fn usage_merge_only_overwrites_present_fields() {
+        let mut usage = TokenUsage {
+            input: Some(10),
             output: None,
-            cache_creation_input: Some(3),
-            cache_read_input: Some(2),
+            cache_creation_input: Some(1),
+            cache_read_input: None,
         };
-        assert_eq!(usage.confirmed_total(), Some(25));
-        assert_eq!(TokenUsage::default().confirmed_total(), None);
-    }
-
-    #[test]
-    fn overflow_and_negative_provider_usage_are_rejected() {
+        usage.merge(TokenUsage {
+            input: None,
+            output: Some(4),
+            cache_creation_input: None,
+            cache_read_input: None,
+        });
         assert_eq!(
+            usage,
             TokenUsage {
-                input: Some(i64::MAX),
-                output: Some(1),
-                ..TokenUsage::default()
+                input: Some(10),
+                output: Some(4),
+                cache_creation_input: Some(1),
+                cache_read_input: None,
             }
-            .confirmed_total(),
-            None
-        );
-        assert_eq!(
-            TokenUsage {
-                input: Some(-1),
-                ..TokenUsage::default()
-            }
-            .confirmed_total(),
-            None
         );
     }
 }

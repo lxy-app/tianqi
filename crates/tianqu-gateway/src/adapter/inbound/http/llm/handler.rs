@@ -25,9 +25,7 @@ use super::{
 };
 use crate::{
     adapter::inbound::http::auth::middleware::request_id,
-    application::llm::{
-        BlockDelta, BlockStart, DataPlaneCredential, LlmError, MessageEvent, MessageInvocation,
-    },
+    application::llm::{BlockDelta, BlockStart, LlmError, MessageEvent, MessageInvocation},
     state::AppState,
 };
 
@@ -58,7 +56,8 @@ pub(crate) async fn list_data_plane_models(
     query: Result<Query<ModelListQueryParams>, QueryRejection>,
 ) -> Result<Json<AnthropicModelListResponse>, MessagesError> {
     validate_anthropic_version(&headers).map_err(|_| MessagesError::invalid_model_protocol())?;
-    let credential = credential(&headers)?;
+    let credential = super::super::data_plane::credential(&headers)
+        .ok_or_else(MessagesError::unauthenticated)?;
     let principal = state.llm()?.authenticator.authenticate(credential).await?;
     let Query(query) = query.map_err(|_| MessagesError::invalid_model_query())?;
     let page = state
@@ -99,7 +98,8 @@ pub(crate) async fn create_message(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, MessagesError> {
     validate_protocol_headers(&headers)?;
-    let credential = credential(&headers)?;
+    let credential = super::super::data_plane::credential(&headers)
+        .ok_or_else(MessagesError::unauthenticated)?;
     let principal = state.llm()?.authenticator.authenticate(credential).await?;
     let body = body.map_err(|_| MessagesError::body_too_large())?;
     let request: MessagesRequest =
@@ -174,26 +174,6 @@ fn validate_anthropic_version(headers: &HeaderMap) -> Result<(), MessagesError> 
         Ok(())
     } else {
         Err(MessagesError::invalid_body())
-    }
-}
-
-fn credential(headers: &HeaderMap) -> Result<DataPlaneCredential, MessagesError> {
-    let api_keys = headers.get_all("x-api-key");
-    let mut api_keys = api_keys.iter();
-    let api_key = api_keys.next().and_then(|value| value.to_str().ok());
-    let authorizations = headers.get_all(header::AUTHORIZATION);
-    let mut authorizations = authorizations.iter();
-    let bearer = authorizations
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if api_keys.next().is_some() || authorizations.next().is_some() {
-        return Err(MessagesError::unauthenticated());
-    }
-    match (api_key, bearer) {
-        (Some(_), Some(_)) | (None, None) => Err(MessagesError::unauthenticated()),
-        (Some(key), None) => Ok(DataPlaneCredential::ApiKey(key.to_owned())),
-        (None, Some(token)) => Ok(DataPlaneCredential::Oidc(token.to_owned())),
     }
 }
 

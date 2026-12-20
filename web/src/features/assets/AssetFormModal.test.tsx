@@ -56,11 +56,20 @@ function asset(kind: AssetKind, definition: AssetDefinition): Asset {
   };
 }
 
+const defaultPricing = {
+  currency: 'CNY' as const,
+  input_micros_per_million_tokens: 2_000_000,
+  output_micros_per_million_tokens: 8_000_000,
+  cache_creation_input_micros_per_million_tokens: 0,
+  cache_read_input_micros_per_million_tokens: 0,
+};
+
 const modelMutation: AssetMutationResponse = {
   asset: asset('model', {
     display_name: null,
     max_context_tokens: 8192,
     max_request_bytes: 1024,
+    pricing: defaultPricing,
   }),
   changed: true,
 };
@@ -248,6 +257,8 @@ async function fillValidModel(
   await user.type(screen.getByLabelText('模型 ID'), name);
   await user.type(screen.getByLabelText('最大上下文 Token 数'), '8192');
   await user.type(screen.getByLabelText('最大请求字节数'), '1024');
+  await user.type(screen.getByLabelText('输入单价（每百万 Token）'), '2');
+  await user.type(screen.getByLabelText('输出单价（每百万 Token）'), '8');
 }
 
 async function waitForEnabled(label: string) {
@@ -402,9 +413,25 @@ describe('AssetFormModal', () => {
       display_name: 'Deep Model',
       max_context_tokens: 8192,
       max_request_bytes: 1024,
+      pricing: defaultPricing,
     });
     expect(updateAssetMock).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a positive output price before creating a model', async () => {
+    const user = userEvent.setup();
+    renderModal();
+    await fillValidModel(user);
+    const output = screen.getByLabelText('输出单价（每百万 Token）');
+    await user.clear(output);
+    await user.type(output, '0');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    expect(
+      await screen.findByText('输出单价必须大于 0。'),
+    ).toBeInTheDocument();
+    expect(createAssetMock).not.toHaveBeenCalled();
   });
 
   it('edits an existing model with its current ID, display name, and no version fields', async () => {
@@ -414,6 +441,7 @@ describe('AssetFormModal', () => {
         display_name: 'Existing Model',
         max_context_tokens: 32_768,
         max_request_bytes: 65_536,
+        pricing: defaultPricing,
       }),
       name: 'existing-model',
     };
@@ -428,6 +456,12 @@ describe('AssetFormModal', () => {
       '32768',
     );
     expect(screen.getByLabelText('最大请求字节数')).toHaveDisplayValue('65536');
+    expect(screen.getByLabelText('输入单价（每百万 Token）')).toHaveDisplayValue(
+      '2',
+    );
+    expect(screen.getByLabelText('输出单价（每百万 Token）')).toHaveDisplayValue(
+      '8',
+    );
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
@@ -436,6 +470,7 @@ describe('AssetFormModal', () => {
       display_name: 'Existing Model',
       max_context_tokens: 32_768,
       max_request_bytes: 65_536,
+      pricing: defaultPricing,
     });
     const body = updateAssetMock.mock.calls[0][2];
     expect(body).not.toHaveProperty('version');
@@ -450,6 +485,7 @@ describe('AssetFormModal', () => {
         display_name: null,
         max_context_tokens: 32_768,
         max_request_bytes: 65_536,
+        pricing: defaultPricing,
       }),
       name: 'existing-model',
     };
@@ -479,6 +515,7 @@ describe('AssetFormModal', () => {
       display_name: 'Renamed Model',
       max_context_tokens: 32_768,
       max_request_bytes: 65_536,
+      pricing: defaultPricing,
     });
   });
 

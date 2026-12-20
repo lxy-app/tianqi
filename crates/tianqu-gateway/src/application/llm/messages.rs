@@ -89,7 +89,12 @@ impl MessagesService {
             .model_target(&command.logical_model)
             .ok_or(LlmError::NotFound)?;
         validate_command(&command, model)?;
-        let reserved_tokens = i64::from(command.max_tokens);
+        let request_bytes =
+            u64::try_from(command.request_bytes).map_err(|_| LlmError::InvalidRequest)?;
+        let reserved_micros = model
+            .pricing
+            .reservation(command.max_tokens, model.max_context_tokens, request_bytes)
+            .map_err(|_| LlmError::InvalidRequest)?;
         let call_id = self
             .store
             .begin_message(BeginMessage {
@@ -99,7 +104,9 @@ impl MessagesService {
                 api_key_id: principal.api_key_id,
                 model_id: model.id,
                 logical_model: command.logical_model.clone(),
-                reserved_tokens,
+                max_tokens: i64::from(command.max_tokens),
+                pricing: model.pricing,
+                reserved_micros,
                 created_at: OffsetDateTime::now_utc(),
             })
             .await?;
@@ -498,7 +505,8 @@ mod tests {
                 ProviderModelDefinition, ProviderProtocol, RouteCandidate, RouteDefinition,
             },
             identity::{User, UserStatus},
-            snapshot::{SnapshotAsset, SnapshotData},
+            pricing::{Currency, ModelPricing},
+            snapshot::{McpSnapshotData, SnapshotAsset, SnapshotData},
         },
     };
 
@@ -708,6 +716,13 @@ mod tests {
                     display_name: None,
                     max_context_tokens: 32_000,
                     max_request_bytes: 4096,
+                    pricing: ModelPricing {
+                        currency: Currency::Cny,
+                        input: 2_000_000,
+                        output: 8_000_000,
+                        cache_creation_input: 2_500_000,
+                        cache_read_input: 200_000,
+                    },
                 }),
             ),
             asset(
@@ -767,6 +782,7 @@ mod tests {
         SnapshotData {
             revision: 7,
             assets,
+            mcp: McpSnapshotData::default(),
         }
     }
 
@@ -793,6 +809,7 @@ mod tests {
                 tenant: "default".to_owned(),
                 status: UserStatus::Active,
                 roles: BTreeSet::new(),
+                group_ids: Vec::new(),
                 groups: Vec::new(),
                 last_login_at: None,
                 session_count: 0,
@@ -890,7 +907,9 @@ mod tests {
         );
         let begins = fixture.store.begins.lock().expect("begins");
         assert_eq!(begins.len(), 1);
-        assert_eq!(begins[0].reserved_tokens, 32);
+        assert_eq!(begins[0].max_tokens, 32);
+        assert_eq!(begins[0].reserved_micros, 416);
+        assert_eq!(begins[0].pricing.currency, Currency::Cny);
         drop(begins);
         assert_eq!(fixture.store.targets.lock().expect("targets").len(), 1);
         let finishes = fixture.store.finishes.lock().expect("finishes");
@@ -1144,6 +1163,38 @@ mod tests {
                 }
             );
             assert_eq!(finishes[0].first_byte_at.is_some(), has_output);
+        }
+    }
+
+    #[test]
+    fn missing_usage_falls_back_to_the_reservation_only_after_completion_or_output() {
+        let base = FinishMessage {
+            call_id: Uuid::nil(),
+            status: MessageTerminalStatus::Succeeded,
+            error_code: None,
+            usage: TokenUsage::default(),
+            first_byte_at: None,
+            ended_at: OffsetDateTime::UNIX_EPOCH,
+            ttft_ms: None,
+            duration_ms: None,
+        };
+        for (status, delivered, expected) in [
+            (MessageTerminalStatus::Succeeded, false, true),
+            (MessageTerminalStatus::Incomplete, true, true),
+            (MessageTerminalStatus::Incomplete, false, false),
+            (MessageTerminalStatus::Failed, true, false),
+            (MessageTerminalStatus::Unknown, true, false),
+        ] {
+            let finish = FinishMessage {
+                status,
+                first_byte_at: delivered.then_some(OffsetDateTime::UNIX_EPOCH),
+                ..base.clone()
+            };
+            assert_eq!(
+                finish.charge_reserved_when_usage_missing(),
+                expected,
+                "{status:?} delivered={delivered}"
+            );
         }
     }
 }

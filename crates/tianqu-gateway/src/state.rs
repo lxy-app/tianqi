@@ -18,6 +18,7 @@ use crate::application::{
         IdentityApplicationError, OidcProvider,
     },
     llm::{ApiKeyService, DataPlaneAuthenticator, GovernanceService, LlmError, MessagesService},
+    mcp::{McpControlService, McpDataPlaneService, McpError},
 };
 
 #[derive(Clone, Debug)]
@@ -48,6 +49,8 @@ pub struct AppState {
     model_discovery: Option<DiscoverChannelModels>,
     asset_snapshot: Option<Arc<AssetSnapshotService>>,
     llm: Option<LlmServices>,
+    mcp_control: Option<McpControlService>,
+    mcp_data_plane: Option<McpDataPlaneService>,
     http_auth: HttpAuthSettings,
 }
 
@@ -97,6 +100,18 @@ impl AppState {
     }
 
     #[must_use]
+    pub(crate) fn with_mcp_control(mut self, control: McpControlService) -> Self {
+        self.mcp_control = Some(control);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_mcp_data_plane(mut self, data_plane: McpDataPlaneService) -> Self {
+        self.mcp_data_plane = Some(data_plane);
+        self
+    }
+
+    #[must_use]
     pub(crate) const fn service_metadata(&self) -> ServiceMetadata {
         self.service_metadata
     }
@@ -137,6 +152,16 @@ impl AppState {
         self.llm.as_ref().ok_or(LlmError::StoreUnavailable)
     }
 
+    pub(crate) fn mcp_control(&self) -> Result<&McpControlService, McpError> {
+        self.mcp_control.as_ref().ok_or(McpError::StoreUnavailable)
+    }
+
+    pub(crate) fn mcp_data_plane(&self) -> Result<&McpDataPlaneService, McpError> {
+        self.mcp_data_plane
+            .as_ref()
+            .ok_or(McpError::StoreUnavailable)
+    }
+
     #[must_use]
     pub(crate) const fn http_auth(&self) -> &HttpAuthSettings {
         &self.http_auth
@@ -170,6 +195,8 @@ impl Default for AppState {
             model_discovery: None,
             asset_snapshot: None,
             llm: None,
+            mcp_control: None,
+            mcp_data_plane: None,
             http_auth: HttpAuthSettings {
                 public_origin: "http://127.0.0.1:8080".to_owned(),
                 cookie_secure: false,

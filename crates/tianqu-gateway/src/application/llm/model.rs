@@ -2,7 +2,11 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::domain::{identity::User, quota::TokenUsage};
+use crate::domain::{
+    identity::User,
+    pricing::{Currency, ModelPricing},
+    quota::TokenUsage,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DataPlaneAuthMethod {
@@ -64,6 +68,7 @@ pub(crate) struct AccountModelView {
     pub(crate) created_at: OffsetDateTime,
     pub(crate) max_context_tokens: u32,
     pub(crate) max_request_bytes: u32,
+    pub(crate) pricing: ModelPricing,
 }
 
 pub(crate) const DEFAULT_MODEL_LIST_LIMIT: u32 = 20;
@@ -89,7 +94,8 @@ pub(crate) struct ApiKeyPolicyView {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct QuotaView {
+pub(crate) struct BalanceView {
+    pub(crate) currency: Currency,
     pub(crate) balance: i64,
     pub(crate) reserved: i64,
 }
@@ -102,7 +108,12 @@ pub(crate) struct UsageView {
     pub(crate) logical_model: String,
     pub(crate) status: String,
     pub(crate) error_code: Option<String>,
-    pub(crate) reserved_tokens: i64,
+    pub(crate) max_tokens: i64,
+    pub(crate) currency: Currency,
+    pub(crate) pricing: ModelPricing,
+    pub(crate) reserved_micros: i64,
+    pub(crate) charged_micros: Option<i64>,
+    pub(crate) charge_basis: Option<String>,
     pub(crate) usage: TokenUsage,
     pub(crate) usage_source: String,
     pub(crate) created_at: OffsetDateTime,
@@ -235,7 +246,9 @@ pub(crate) struct BeginMessage {
     pub(crate) api_key_id: Option<Uuid>,
     pub(crate) model_id: Uuid,
     pub(crate) logical_model: String,
-    pub(crate) reserved_tokens: i64,
+    pub(crate) max_tokens: i64,
+    pub(crate) pricing: ModelPricing,
+    pub(crate) reserved_micros: i64,
     pub(crate) created_at: OffsetDateTime,
 }
 
@@ -281,6 +294,17 @@ pub(crate) struct FinishMessage {
     pub(crate) duration_ms: Option<u64>,
 }
 
+impl FinishMessage {
+    /// Missing usage is charged at the reserved maximum only when the call
+    /// completed, or was interrupted after output had been delivered to the
+    /// caller. Failed calls and calls that delivered nothing are released.
+    pub(crate) fn charge_reserved_when_usage_missing(&self) -> bool {
+        matches!(self.status, MessageTerminalStatus::Succeeded)
+            || (matches!(self.status, MessageTerminalStatus::Incomplete)
+                && self.first_byte_at.is_some())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct NewApiKey {
     pub(crate) user_id: Uuid,
@@ -297,7 +321,8 @@ pub(crate) struct QuotaAdjustment {
     pub(crate) actor_user_id: Uuid,
     pub(crate) target_user_id: Uuid,
     pub(crate) operation_id: Uuid,
-    pub(crate) delta: i64,
+    pub(crate) currency: Currency,
+    pub(crate) delta_micros: i64,
     pub(crate) request_id: String,
     pub(crate) created_at: OffsetDateTime,
 }

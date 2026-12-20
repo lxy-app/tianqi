@@ -1,6 +1,6 @@
 # 天衢 AI 网关
 
-天衢 AI 网关是统一模型 Provider 与企业 REST 能力接入的中间件项目。本仓库依据[总体设计](rust-ai-gateway-design.md)建设，当前已具备 Dex OIDC 管理面认证、用户管理，以及 Anthropic Messages 协议兼容的数据面最小闭环，但不代表 REST 转 MCP、Casbin 业务授权或完整生产安全能力已经完成。
+天衢 AI 网关是统一模型 Provider 与企业 REST 能力接入的中间件项目。本仓库依据[总体设计](rust-ai-gateway-design.md)建设，当前已具备 Dex OIDC 管理面认证、用户管理、Anthropic Messages 协议兼容的数据面最小闭环，以及受控的 MCP 只读 MVP（Streamable HTTP、固定 GET REST 映射、默认拒绝的组级服务和工具版本授权、运行时快照与执行记录）。这不代表写工具审批、上游凭证注入、Casbin 业务授权或完整生产安全能力已经完成。
 
 架构分层、依赖方向、代码落位和变更检查清单见[架构与 AI 编码规范](docs/architecture.md)；AI Agent 从仓库根目录的 [AGENTS.md](AGENTS.md) 进入并遵循对应约束。Dex 配置、PostgreSQL、首管理员初始化、生产构建、Nginx/systemd 部署和上线验收见[部署与 Dex 配置指南](docs/deployment.md)。
 
@@ -11,16 +11,17 @@
 - CLI 编译产物名为 `tq`，当前仅提供命令解析与未实现占位分发。
 - 服务信息、存活探针和就绪探针。
 - 请求 ID、基础 HTTP Trace、panic 隔离和优雅停机。
-- React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询额度与用量。
+- React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询 CNY/USD 余额与用量。
 - Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
-- 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称，Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
+- 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
-- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本与工具调用非流式/SSE 转发（支持 text、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、累计 Token 余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
+- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本与工具调用非流式/SSE 转发（支持 text、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
+- MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发；契约见[MCP 只读 MVP](docs/mcp.md)。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
-当前明确不包含 OpenAI Compatible 上游到 Anthropic Messages 的转换、多凭证运行时调度与冷却、自动跨渠道降级、MCP 协议、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出或 SCIM。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)；尚未验证真实公网 Provider。多租户管理、IdP 定期对账、批量撤权和可配置角色集亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
+当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、MCP 管理前端、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含 OpenAI Compatible 上游到 Anthropic Messages 的转换、多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
 
 ## 环境要求
 
@@ -59,14 +60,15 @@ curl http://127.0.0.1:9090/readyz
 | `GET /healthz` | 进程存活检查 |
 | `GET /readyz` | 服务就绪检查；停机、无可用资产快照或快照超过陈旧阈值时返回 503 |
 | `GET /v1/models` | Anthropic 兼容数据面模型目录；要求 OIDC Access Token 或受控网关 API Key，只返回当前身份已授权的逻辑模型，支持 `limit`、`before_id`、`after_id` |
-| `POST /v1/messages` | Anthropic Messages 文本与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和可用 Token 余额 |
+| `POST /v1/messages` | Anthropic Messages 文本与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和模型计价币种（CNY/USD）的可用余额 |
+| `POST /mcp/{service}` | MCP Streamable HTTP 只读数据面；要求 OIDC Access Token 或受控网关 API Key、当前用户组的服务与工具版本级策略，提供 `initialize`、`tools/list`、`tools/call` |
 | `GET /auth/login` | 创建一次性 OIDC 登录事务并跳转 Dex；`return_to` 只允许 `/`、站内管理路径和用户控制台路径 |
 | `GET /auth/callback` | 校验 state/nonce/PKCE 与 ID Token，创建轮换后的服务端会话 |
 | `GET /auth/session` | 返回当前用户与会话过期时间；匿名返回 401 |
 | `POST /auth/logout` | 撤销服务端会话并清 Cookie；要求已验证的同源 Origin |
 | `GET/POST /api/me/v1/api-keys` 与 `POST /api/me/v1/api-keys/{id}/revoke` | 当前登录用户自助 API Key 列表、创建与撤销；完整秘密只在创建时返回一次 |
 | `GET /api/me/v1/models` 与 `GET /api/me/v1/api-key-policy` | 当前用户已授权逻辑模型、有效自助 API Key 策略；不要求管理角色 |
-| `GET /api/me/v1/quota` 与 `GET /api/me/v1/usage` | 当前用户余额与用量查询，不要求管理角色 |
+| `GET /api/me/v1/quota` 与 `GET /api/me/v1/usage` | 当前用户 CNY/USD 余额与用量查询，不要求管理角色；金额为 micro 整数（10⁻⁶ 主单位） |
 | `GET /api/admin/v1/overview` | 管理后台只读概览，要求任一管理角色 |
 | `GET /api/admin/v1/users` | 用户分页、搜索和状态筛选；要求 `platform_admin` |
 | `GET /api/admin/v1/users/{id}` | 用户详情及最近审计；要求 `platform_admin` |
@@ -74,7 +76,7 @@ curl http://127.0.0.1:9090/readyz
 | `PUT /api/admin/v1/users/{id}/roles` | 分配/回收固定管理角色，保护最后平台管理员 |
 | `GET/PUT /api/admin/v1/tenant/api-key-policy` 与 `GET/PUT /api/admin/v1/users/{id}/api-key-policy` | 租户/用户自助 API Key 开关；默认关闭，任一开启才允许自助创建 |
 | `GET /api/admin/v1/groups` 与 `PUT /api/admin/v1/groups/{id}/model-grants` | 用户组及逐模型授权管理，默认无授权拒绝 |
-| `GET /api/admin/v1/users/{id}/quota`、`POST /api/admin/v1/users/{id}/quota-adjustments` 与 `GET /api/admin/v1/users/{id}/usage` | 用户余额、幂等额度调整与调用流水查询 |
+| `GET /api/admin/v1/users/{id}/quota`、`POST /api/admin/v1/users/{id}/quota-adjustments` 与 `GET /api/admin/v1/users/{id}/usage` | 用户 CNY/USD 余额、`currency + delta_micros` 幂等余额调整与调用流水查询 |
 | `GET /api/admin/v1/audit-events` | 按用户、操作者、时间查询审计；要求 `platform_admin` 或 `auditor` |
 | `GET/POST /api/admin/v1/models` | 模型资产分页/搜索/状态筛选与创建；读操作允许管理角色，写操作仅 `platform_admin` |
 | `GET/PUT /api/admin/v1/models/{id}` 与 `POST /{id}/disable` | 模型详情、直接编辑保存和禁用；不再提供版本、差异、发布或审核端点 |
@@ -82,16 +84,20 @@ curl http://127.0.0.1:9090/readyz
 | `GET/POST /api/admin/v1/channels` 及 `/{id}/...` | 渠道的 Provider 引用、账号/套餐标签与渠道模型操作；`POST /{id}/model-discovery` 执行受控模型发现 |
 | `GET/POST /api/admin/v1/channels/{id}/credentials` 及 `/{credential_id}/...` | 渠道凭证列表/创建、轮换与禁用；`api_key` 只写，凭证列表不回显秘密 |
 | `GET/POST /api/admin/v1/routes` 及 `/{id}/...` | 路由策略的同类操作；候选绑定渠道与渠道模型，保存时校验同域引用、启用状态和权重 |
+| `GET/POST /api/admin/v1/mcp/rest-apis`、`/{id}/operations` 与 `/{id}/disable`、`/{id}/enable` | MCP REST API 与固定 GET Operation 的登记、列表、禁用和显式重新启用 |
+| `GET/POST /api/admin/v1/mcp/tools`、`/{id}/versions`、`/{id}/versions/{version}/publish` 与 `/{id}/disable`、`/{id}/enable` | MCP 工具、不可变版本发布、全局禁用和显式重新启用 |
+| `GET/POST /api/admin/v1/mcp/services`、`/{id}/versions`、`/{id}/versions/{version}/publish` 与 `/{id}/disable`、`/{id}/enable` | MCP 服务、工具暴露、不可变 Release、当前 Release 切换、禁用和显式重新启用 |
+| `GET/PUT /api/admin/v1/mcp/policies/current` | 当前完整组级策略 Release 查询和原子发布 |
 | `GET /api/admin/v1/asset-snapshot` | 当前进程快照修订号、最近成功全量对账时间、陈旧阈值与健康状态 |
 | `GET /docs` | `docs.enabled=true` 且有管理会话时重定向到 `/docs/` |
 | `GET /docs/` | `docs.enabled=true` 且有管理会话时提供 Swagger UI |
 | `GET /api-docs/openapi.json` | `docs.enabled=true` 且有管理会话时返回服务自身的 OpenAPI 3.1 文档 |
 
-示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证、管理、自助账户、数据面模型目录与 Messages API，不包含探针和服务信息路径。
+示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证、管理、自助账户、数据面模型目录与 Messages API，以及 MCP 管理 API；不包含探针、服务信息和 MCP 协议端点。
 
 资产定义、直接保存语义、目标安全、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
 
-`/v1/chat/completions` 等未登记路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/api/me/v1/**` 要求 active 用户会话但不要求管理角色；数据面模型目录与 Messages 使用独立数据面凭证与 Anthropic 错误协议。`/healthz`、`/readyz` 保持匿名。
+`/v1/chat/completions` 等未登记路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口；`/mcp/{service}` 只执行登记资产中的固定 GET Operation，不接受调用方覆盖目标、方法、Header 或 Body。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/api/me/v1/**` 要求 active 用户会话但不要求管理角色；数据面模型目录与 Messages 使用独立数据面凭证与 Anthropic 错误协议，MCP 使用独立数据面凭证与 MCP 协议错误。`/healthz`、`/readyz` 保持匿名。
 
 ## CLI
 
@@ -110,7 +116,7 @@ tq quota show --user-id <USER_ID>
 tq admin recharge --user-id <USER_ID> --amount <AMOUNT>
 ```
 
-本轮只实现命令树、参数解析、帮助信息和占位分发，不调用额度或充值接口，也不处理凭证。两个业务子命令当前都会输出“尚未实现”并以非零状态退出，金额单位与校验规则等待后续 API 契约确定。
+CLI 只实现命令树、参数解析、帮助信息和占位分发，不调用额度或充值接口，也不处理凭证。两个业务子命令当前都会输出“尚未实现”并以非零状态退出；后端余额单位为 micro（10⁻⁶ 主单位），调额契约是 `currency + delta_micros`，CLI 尚未接入。
 
 ## 管理后台
 
@@ -125,9 +131,9 @@ pnpm --dir web install
 pnpm --dir web dev
 ```
 
-访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。
+访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。管理后台与用户控制台默认跟随系统浅色/暗黑偏好，可在页头切换；主题偏好只把 `light`/`dark` 写入 LocalStorage 的 `tianqu.theme`，侧栏/页头 Logo 与 favicon 随主题切换。
 
-无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的逻辑模型、创建/撤销访问密钥并查看 Token 额度与用量；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级策略、Token 余额和幂等调额。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
+无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的逻辑模型、创建/撤销访问密钥并查看 CNY/USD 余额与用量；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级策略、CNY/USD 余额和幂等调额。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
 
 生产构建：
 
@@ -135,7 +141,7 @@ pnpm --dir web dev
 pnpm --dir web build
 ```
 
-产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 以模型、Provider、渠道、路由标签页提供列表、详情、创建/编辑直接保存、禁用和当前实例快照状态，渠道详情提供凭证管理。禁用有影响确认，失败保留输入。Provider 页面维护协议、固定 Base URL、显示名称和供应商模型目录；渠道页面维护所属 Provider、账号/套餐标签和渠道模型，并可在已保存且启用的渠道上执行模型发现；凭证卡片支持新增、轮换和禁用，API Key 只写且不回显，列表只显示标签、状态、绑定 Origin 和更新时间，写操作仅 `platform_admin` 可用。渠道编辑允许切换 Provider，并在保留 `channel_model_id` 的同时重绑新 Provider 的模型；同一 Provider 内的既有模型绑定仍不可修改。路由候选按 Provider → 渠道 → 渠道模型级联选择并保存稳定 ID。写按钮按角色展示但服务端授权仍是最终边界；页面不包含 Casbin 策略编辑或任意模型试调。
+产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 以模型、Provider、渠道、路由标签页提供列表、详情、创建/编辑直接保存、禁用和当前实例快照状态，渠道详情提供凭证管理。禁用有影响确认，失败保留输入。Provider 页面维护协议、固定 Base URL、显示名称和供应商模型目录；渠道页面维护所属 Provider、账号/套餐标签和渠道模型，并可在已保存且启用的渠道上执行模型发现；凭证卡片支持新增、轮换和禁用，API Key 只写且不回显，列表只显示标签、状态、绑定 Origin 和更新时间，写操作仅 `platform_admin` 可用。渠道编辑允许切换 Provider，并在保留 `channel_model_id` 的同时重绑新 Provider 的模型；同一 Provider 内的既有模型绑定仍不可修改。路由候选按 Provider → 渠道 → 渠道模型级联选择并保存稳定 ID。写按钮按角色展示但服务端授权仍是最终边界；页面不包含 Casbin 策略编辑或任意模型试调，也尚未提供 MCP 配置页面。
 
 ## 配置
 
@@ -155,7 +161,7 @@ pnpm --dir web build
 | `auth.issuer` | `"http://127.0.0.1:5556/dex"` | 审核后的固定 Dex issuer，与 Discovery 返回值必须完全一致 |
 | `auth.client_id` | `"tianqu-local"` | Dex 机密客户端 ID |
 | `auth.client_secret` / `auth.client_secret_file` | 本地内联 secret / 生产 secret 文件 | Dex client secret；两者恰选其一，非回环部署必须用文件，Debug 输出会脱敏 |
-| `auth.public_origin` | `"http://127.0.0.1:5173"` | SPA/API 同源外部入口；回调地址由此派生，写请求 Origin 必须与其一致 |
+| `auth.public_origin` | `"http://127.0.0.1:5173"` | SPA/API 同源外部入口；回调地址由此派生，写请求 Origin 必须与其一致；MCP 端点也据此校验允许的 Host 与浏览器 Origin |
 | `auth.trusted_proxies` | `[]` | 仅这些代理 IP 可提供 `X-Forwarded-For`；代理必须覆盖客户端伪造的同名头 |
 | `auth.bootstrap_subject` | `"local-admin-sub"` | 系统没有平台管理员时，首个匹配 `(issuer, sub)` 用户获得 `platform_admin` |
 | `auth.session_idle_minutes` | `30` | 会话空闲超时，缺省 30 分钟 |
@@ -203,7 +209,7 @@ Swagger UI 和 OpenAPI JSON 复用管理会话与角色边界，不再匿名开�
 make api-generate
 ```
 
-该命令通过 `export-openapi` example 离线导出契约，不启动服务，也不要求存在 `config.toml`，随后重新生成 TypeScript 类型。`make api-check` 分别检查两个生成文件是否最新；`make verify-all` 已包含此检查。这里的契约生成不等于总体设计中尚未实现的第三方 OpenAPI 资产导入或 REST 转 MCP 能力。
+该命令通过 `export-openapi` example 离线导出契约，不启动服务，也不要求存在 `config.toml`，随后重新生成 TypeScript 类型。`make api-check` 分别检查两个生成文件是否最新；`make verify-all` 已包含此检查。这里的契约生成不等于总体设计中尚未实现的第三方 OpenAPI 资产导入能力。
 
 ## 验证
 
@@ -251,30 +257,37 @@ crates/
 │   │   ├── telemetry.rs            # tracing 初始化；OTel 后续独立接入
 │   │   ├── lib.rs                  # 公开 facade；内部分层模块不直接暴露
 │   │   ├── domain/identity.rs      # 主体、用户状态、管理角色与最后管理员 invariant
-│   │   ├── domain/quota.rs         # Token 账户预留规则与可信用量归集
-│   │   ├── domain/asset.rs         # 模型、Provider、渠道与路由定义、引用 invariant
-│   │   ├── domain/snapshot.rs      # 完整快照构建与渠道模型权重路由选择
+│   │   ├── domain/pricing.rs       # 币种、模型单价与预留/结算纯规则
+│   │   ├── domain/quota.rs         # 货币账户预留规则与 Token 用量归集
+│   │   ├── domain/asset.rs         # 模型（含必填定价）、Provider、渠道与路由定义、引用 invariant
+│   │   ├── domain/mcp.rs           # REST Operation、工具版本、Schema 子集、固定映射与不可变规则
+│   │   ├── domain/policy.rs        # MCP 组级策略、默认拒绝与工具版本级授权
+│   │   ├── domain/execution.rs     # MCP 只读执行状态
+│   │   ├── domain/snapshot.rs      # 完整快照构建、渠道模型权重路由选择与 MCP 运行时视图
 │   │   ├── application/
 │   │   │   ├── asset/              # 资产/凭证工作流、渠道模型发现、通知 Port 和快照刷新
 │   │   │   ├── control/            # 只读概览查询
 │   │   │   ├── identity/           # 登录/会话/用户用例与消费方 Port
-│   │   │   └── llm/                # 数据面模型目录、Messages、双认证、API Key、组授权与配额用例
+│   │   │   ├── llm/                # 数据面模型目录、Messages、双认证、API Key、组授权与货币余额用例
+│   │   │   └── mcp/                # MCP 控制面发布、策略发布、发现/调用用例与执行/REST Port
 │   │   └── adapter/
 │   │       ├── inbound/http/
 │   │       │   ├── router.rs       # 根路由与通用中间件
 │   │       │   ├── system.rs       # 服务信息与探针 Handler/DTO
 │   │       │   ├── openapi.rs      # 网关自身 OpenAPI 契约聚合
 │   │       │   ├── auth/           # OIDC 回调、会话、认证与同源校验
-│   │       │   ├── account/        # 当前用户 API Key、配额与用量自助接口
+│   │       │   ├── account/        # 当前用户 API Key、CNY/USD 余额与用量自助接口
 │   │       │   ├── llm/            # Anthropic Models/Messages DTO、HTTP/SSE 与错误协议
-│   │       │   └── control/        # 用户/审计及 assets/ 资产 DTO、Handler 和子路由
+│   │       │   ├── mcp/            # Streamable HTTP 端点、数据面认证中间件与 MCP 协议适配
+│   │       │   └── control/        # 用户/审计、assets/ 与 mcp/ 管理 DTO、Handler 和子路由
 │   │       └── outbound/
 │   │           ├── oidc.rs         # Dex Discovery、PKCE 与 ID Token 验证
 │   │           ├── provider_target.rs # Provider 保存/渠道引用/校准时的 DNS/IP 目标校验
 │   │           ├── credential.rs   # 渠道凭证 v2 AEAD 与数据库解析，兼容 v1
 │   │           ├── provider/       # 固定协议模型发现与 Anthropic Messages 转发
+│   │           ├── rest/           # 固定只读 REST 执行器（受控 DNS、禁用重定向/代理、有界响应）
 │   │           └── postgres/       # SQL、Row 映射、事务与迁移执行
-│   ├── migrations/                 # 身份、审计、资产、渠道凭证、API Key、配额、调用流水和账本表
+│   ├── migrations/                 # 身份、审计、资产、渠道凭证、API Key、货币账户、MCP 与调用流水表
 │   ├── examples/
 │   │   └── export-openapi.rs       # 离线导出 OpenAPI JSON
 │   └── tests/                      # 网关路由、文档与生成契约集成测试

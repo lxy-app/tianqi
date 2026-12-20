@@ -188,7 +188,8 @@ pub(crate) async fn adjust_user_quota(
             &principal,
             user_id,
             request.operation_id,
-            request.delta_tokens,
+            request.currency.into(),
+            request.delta_micros,
             request_id(&headers),
         )
         .await?;

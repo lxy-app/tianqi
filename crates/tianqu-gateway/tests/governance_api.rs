@@ -61,7 +61,8 @@ async fn ordinary_user_can_list_only_authorized_enabled_models() {
     assert_eq!(items[1]["max_context_tokens"], 64_000);
     assert_eq!(items[1]["max_request_bytes"], 1_048_576);
     for item in items {
-        assert_eq!(item.as_object().expect("model object").len(), 4);
+        assert_eq!(item.as_object().expect("model object").len(), 5);
+        assert_eq!(item["pricing"]["currency"], "CNY");
         for field in [
             "id",
             "provider",

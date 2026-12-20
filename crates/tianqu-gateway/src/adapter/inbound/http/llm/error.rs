@@ -99,7 +99,7 @@ impl From<LlmError> for MessagesError {
             LlmError::QuotaExceeded => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limit_error",
-                "The cumulative token balance is insufficient.",
+                "The balance for the model pricing currency is insufficient.",
             ),
             LlmError::RateLimited | LlmError::UpstreamRateLimited => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,

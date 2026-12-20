@@ -1,8 +1,9 @@
 //! Tianqu AI Gateway service library.
 //!
 //! This crate provides the management control plane, current model assets,
-//! local asset snapshots, and the Anthropic-compatible Messages data plane.
-//! MCP adaptation and OpenAI upstream Messages conversion remain separate capabilities.
+//! local asset snapshots, the Anthropic-compatible Messages data plane, and the
+//! controlled read-only MCP data plane. OpenAI upstream Messages conversion
+//! remains a separate capability.
 
 mod adapter;
 mod application;

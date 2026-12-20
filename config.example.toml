@@ -39,6 +39,7 @@ client_secret = "local-dex-client-secret"
 # Non-loopback deployments must instead use: client_secret_file = "/run/secrets/dex-client-secret"
 # Vite proxies /api and /auth to the gateway in local development.
 public_origin = "http://127.0.0.1:5173"
+# MCP Streamable HTTP also uses this origin to validate allowed Host and browser Origin headers.
 # Only listed proxies may supply X-Forwarded-For; proxies must overwrite client-provided headers.
 trusted_proxies = []
 # The first matching Dex subject becomes platform_admin only while no admin exists.

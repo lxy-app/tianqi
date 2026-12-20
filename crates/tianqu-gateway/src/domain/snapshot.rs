@@ -6,6 +6,13 @@ use super::asset::{
     AssetDefinition, AssetError, AssetKind, ChannelDefinition, ModelDefinition, ProviderBaseUrl,
     ProviderProtocol, validate_asset_name,
 };
+use super::pricing::ModelPricing;
+use super::{
+    mcp::{
+        McpRestBaseUrl, McpRestOperationDefinition, McpToolVersionDefinition, validate_mcp_name,
+    },
+    policy::{McpPolicyRelease, validate_policy_rules},
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotAsset {
@@ -21,6 +28,75 @@ pub(crate) struct SnapshotAsset {
 pub(crate) struct SnapshotData {
     pub(crate) revision: u64,
     pub(crate) assets: Vec<SnapshotAsset>,
+    pub(crate) mcp: McpSnapshotData,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct McpSnapshotData {
+    pub(crate) rest_apis: Vec<McpSnapshotRestApi>,
+    pub(crate) operations: Vec<McpSnapshotOperation>,
+    pub(crate) tools: Vec<McpSnapshotTool>,
+    pub(crate) tool_versions: Vec<McpSnapshotToolVersion>,
+    pub(crate) services: Vec<McpSnapshotService>,
+    pub(crate) policy: Option<McpPolicyRelease>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotRestApi {
+    pub(crate) id: Uuid,
+    pub(crate) tenant: String,
+    pub(crate) name: String,
+    pub(crate) base_url: McpRestBaseUrl,
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotOperation {
+    pub(crate) id: Uuid,
+    pub(crate) rest_api_id: Uuid,
+    pub(crate) definition: McpRestOperationDefinition,
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotTool {
+    pub(crate) id: Uuid,
+    pub(crate) tenant: String,
+    pub(crate) name: String,
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotToolVersion {
+    pub(crate) id: Uuid,
+    pub(crate) tool_id: Uuid,
+    pub(crate) version: u32,
+    pub(crate) definition: McpToolVersionDefinition,
+    pub(crate) published: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotExposure {
+    pub(crate) public_name: String,
+    pub(crate) tool_id: Uuid,
+    pub(crate) tool_version_id: Uuid,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotServiceRelease {
+    pub(crate) id: Uuid,
+    pub(crate) version: u32,
+    pub(crate) published: bool,
+    pub(crate) exposures: Vec<McpSnapshotExposure>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct McpSnapshotService {
+    pub(crate) id: Uuid,
+    pub(crate) tenant: String,
+    pub(crate) name: String,
+    pub(crate) disabled: bool,
+    pub(crate) current_release: Option<McpSnapshotServiceRelease>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,13 +137,20 @@ pub(crate) struct AssetSnapshot {
     revision: u64,
     models: BTreeMap<String, SnapshotModel>,
     routes: BTreeMap<Uuid, SnapshotRoute>,
+    mcp: McpSnapshot,
 }
 
 impl AssetSnapshot {
     pub(crate) fn build(data: SnapshotData) -> Result<Self, AssetError> {
+        let SnapshotData {
+            revision,
+            assets: snapshot_assets,
+            mcp,
+        } = data;
+        let mcp = McpSnapshot::build(mcp)?;
         let mut ids = BTreeSet::new();
         let mut assets = BTreeMap::new();
-        for asset in &data.assets {
+        for asset in &snapshot_assets {
             if asset.id.is_nil()
                 || asset.tenant != "default"
                 || asset.kind != asset.definition.kind()
@@ -82,7 +165,7 @@ impl AssetSnapshot {
         }
 
         let mut channels = BTreeMap::new();
-        for asset in &data.assets {
+        for asset in &snapshot_assets {
             if asset.disabled {
                 continue;
             }
@@ -128,7 +211,7 @@ impl AssetSnapshot {
         }
 
         let mut models = BTreeMap::new();
-        for asset in &data.assets {
+        for asset in &snapshot_assets {
             if asset.disabled {
                 continue;
             }
@@ -144,7 +227,7 @@ impl AssetSnapshot {
         }
 
         let mut routes = BTreeMap::new();
-        for asset in &data.assets {
+        for asset in &snapshot_assets {
             let AssetDefinition::Route(route) = &asset.definition else {
                 continue;
             };
@@ -224,9 +307,10 @@ impl AssetSnapshot {
             }
         }
         let snapshot = Self {
-            revision: data.revision,
+            revision,
             models,
             routes,
+            mcp,
         };
         snapshot.validate_complete()?;
         Ok(snapshot)
@@ -284,11 +368,16 @@ impl AssetSnapshot {
         self.revision
     }
 
+    pub(crate) const fn mcp(&self) -> &McpSnapshot {
+        &self.mcp
+    }
+
     pub(crate) fn model_target(&self, logical_model: &str) -> Option<ModelTarget> {
         self.models.get(logical_model).map(|model| ModelTarget {
             id: model.id,
             max_context_tokens: model.definition.max_context_tokens,
             max_request_bytes: model.definition.max_request_bytes,
+            pricing: model.definition.pricing,
         })
     }
 
@@ -341,6 +430,187 @@ impl AssetSnapshot {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct McpSnapshot {
+    rest_apis: BTreeMap<Uuid, McpSnapshotRestApi>,
+    operations: BTreeMap<Uuid, McpSnapshotOperation>,
+    tools: BTreeMap<Uuid, McpSnapshotTool>,
+    tool_versions: BTreeMap<Uuid, McpSnapshotToolVersion>,
+    services: BTreeMap<Uuid, McpSnapshotService>,
+    services_by_name: BTreeMap<String, Uuid>,
+    policy: Option<McpPolicyRelease>,
+}
+
+impl McpSnapshot {
+    fn build(data: McpSnapshotData) -> Result<Self, AssetError> {
+        let mut rest_apis = BTreeMap::new();
+        for api in data.rest_apis {
+            if api.id.is_nil()
+                || api.tenant != "default"
+                || validate_mcp_name(&api.name).is_err()
+                || rest_apis.contains_key(&api.id)
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            rest_apis.insert(api.id, api);
+        }
+
+        let mut operations = BTreeMap::new();
+        for operation in data.operations {
+            if operation.id.is_nil()
+                || operation.definition.validate().is_err()
+                || operations.contains_key(&operation.id)
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            let api = rest_apis
+                .get(&operation.rest_api_id)
+                .ok_or(AssetError::SnapshotCorruption)?;
+            if api.tenant != "default" {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            operations.insert(operation.id, operation);
+        }
+
+        let mut tools = BTreeMap::new();
+        for tool in data.tools {
+            if tool.id.is_nil()
+                || tool.tenant != "default"
+                || validate_mcp_name(&tool.name).is_err()
+                || tools.contains_key(&tool.id)
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            tools.insert(tool.id, tool);
+        }
+
+        let mut tool_versions = BTreeMap::new();
+        let mut version_keys = BTreeSet::new();
+        for version in data.tool_versions {
+            if version.id.is_nil()
+                || version.version == 0
+                || !version_keys.insert((version.tool_id, version.version))
+                || version.definition.validate().is_err()
+                || !version.definition.effect.is_read_only()
+                || tool_versions.contains_key(&version.id)
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            if !tools.contains_key(&version.tool_id) {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            let operation = operations
+                .get(&version.definition.rest_operation_id)
+                .ok_or(AssetError::SnapshotCorruption)?;
+            operation
+                .definition
+                .validate_binding(&version.definition.input_schema)
+                .map_err(|_| AssetError::SnapshotCorruption)?;
+            tool_versions.insert(version.id, version);
+        }
+
+        let mut services = BTreeMap::new();
+        let mut services_by_name = BTreeMap::new();
+        for service in data.services {
+            if service.id.is_nil()
+                || service.tenant != "default"
+                || validate_mcp_name(&service.name).is_err()
+                || services.contains_key(&service.id)
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            if let Some(release) = &service.current_release {
+                if release.id.is_nil()
+                    || release.version == 0
+                    || !release.published
+                    || release.exposures.is_empty()
+                {
+                    return Err(AssetError::SnapshotCorruption);
+                }
+                let mut public_names = BTreeSet::new();
+                let mut exposed_tools = BTreeSet::new();
+                for exposure in &release.exposures {
+                    if validate_mcp_name(&exposure.public_name).is_err()
+                        || !public_names.insert(exposure.public_name.clone())
+                        || !exposed_tools.insert(exposure.tool_id)
+                    {
+                        return Err(AssetError::SnapshotCorruption);
+                    }
+                    let version = tool_versions
+                        .get(&exposure.tool_version_id)
+                        .ok_or(AssetError::SnapshotCorruption)?;
+                    if version.tool_id != exposure.tool_id
+                        || !version.published
+                        || !tools.contains_key(&exposure.tool_id)
+                    {
+                        return Err(AssetError::SnapshotCorruption);
+                    }
+                }
+            }
+            if services_by_name
+                .insert(service.name.clone(), service.id)
+                .is_some()
+            {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            services.insert(service.id, service);
+        }
+
+        if let Some(policy) = &data.policy {
+            policy
+                .validate()
+                .map_err(|_| AssetError::SnapshotCorruption)?;
+            validate_policy_rules(&policy.rules).map_err(|_| AssetError::SnapshotCorruption)?;
+            for rule in &policy.rules {
+                if !services.contains_key(&rule.service_id) {
+                    return Err(AssetError::SnapshotCorruption);
+                }
+                if let Some(tool_version_id) = rule.tool_version_id
+                    && !tool_versions.contains_key(&tool_version_id)
+                {
+                    return Err(AssetError::SnapshotCorruption);
+                }
+            }
+        }
+
+        Ok(Self {
+            rest_apis,
+            operations,
+            tools,
+            tool_versions,
+            services,
+            services_by_name,
+            policy: data.policy,
+        })
+    }
+
+    pub(crate) fn service_by_name(&self, name: &str) -> Option<&McpSnapshotService> {
+        self.services_by_name
+            .get(name)
+            .and_then(|id| self.services.get(id))
+    }
+
+    pub(crate) fn tool(&self, id: Uuid) -> Option<&McpSnapshotTool> {
+        self.tools.get(&id)
+    }
+
+    pub(crate) fn tool_version(&self, id: Uuid) -> Option<&McpSnapshotToolVersion> {
+        self.tool_versions.get(&id)
+    }
+
+    pub(crate) fn operation(&self, id: Uuid) -> Option<&McpSnapshotOperation> {
+        self.operations.get(&id)
+    }
+
+    pub(crate) fn rest_api(&self, id: Uuid) -> Option<&McpSnapshotRestApi> {
+        self.rest_apis.get(&id)
+    }
+
+    pub(crate) fn policy(&self) -> Option<&McpPolicyRelease> {
+        self.policy.as_ref()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct RouteSelection {
     pub(crate) route_id: Uuid,
@@ -361,6 +631,7 @@ pub(crate) struct ModelTarget {
     pub(crate) id: Uuid,
     pub(crate) max_context_tokens: u32,
     pub(crate) max_request_bytes: u32,
+    pub(crate) pricing: ModelPricing,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -402,6 +673,13 @@ mod tests {
                 display_name: None,
                 max_context_tokens: 32_000,
                 max_request_bytes: 1024,
+                pricing: ModelPricing {
+                    currency: super::super::pricing::Currency::Cny,
+                    input: 1_000_000,
+                    output: 1_000_000,
+                    cache_creation_input: 0,
+                    cache_read_input: 0,
+                },
             }),
         )
     }
@@ -506,6 +784,7 @@ mod tests {
                 ),
                 route,
             ],
+            mcp: McpSnapshotData::default(),
         })
         .expect("valid snapshot");
         assert_eq!(snapshot.revision(), 7);
@@ -555,6 +834,7 @@ mod tests {
                 disabled,
                 route,
             ],
+            mcp: McpSnapshotData::default(),
         })
         .expect("legacy route does not take the whole snapshot offline");
         assert_eq!(
@@ -583,6 +863,7 @@ mod tests {
             AssetSnapshot::build(SnapshotData {
                 revision: 9,
                 assets: vec![model(model_id), route],
+                mcp: McpSnapshotData::default(),
             })
             .err(),
             Some(AssetError::SnapshotCorruption)
@@ -620,6 +901,7 @@ mod tests {
                 disabled_channel,
                 route,
             ],
+            mcp: McpSnapshotData::default(),
         })
         .expect("a disabled channel must not take the snapshot offline");
         assert_eq!(

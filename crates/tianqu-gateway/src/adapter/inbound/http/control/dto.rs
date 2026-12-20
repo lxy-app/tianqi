@@ -9,8 +9,96 @@ use uuid::Uuid;
 use crate::application::{
     control::OverviewView,
     identity::{AuditEvent, AuditPage, AuditQuery, IdentityApplicationError, UserPage, UserQuery},
+    llm::{BalanceView, LlmError},
 };
-use crate::domain::identity::{ManagementRole, User, UserStatus};
+use crate::domain::{
+    identity::{ManagementRole, User, UserStatus},
+    pricing::{Currency, ModelPricing},
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub(crate) enum CurrencyDto {
+    #[serde(rename = "CNY")]
+    Cny,
+    #[serde(rename = "USD")]
+    Usd,
+}
+
+impl From<CurrencyDto> for Currency {
+    fn from(currency: CurrencyDto) -> Self {
+        match currency {
+            CurrencyDto::Cny => Self::Cny,
+            CurrencyDto::Usd => Self::Usd,
+        }
+    }
+}
+
+impl From<Currency> for CurrencyDto {
+    fn from(currency: Currency) -> Self {
+        match currency {
+            Currency::Cny => Self::Cny,
+            Currency::Usd => Self::Usd,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PricingDto {
+    pub(crate) currency: CurrencyDto,
+    pub(crate) input_micros_per_million_tokens: i64,
+    pub(crate) output_micros_per_million_tokens: i64,
+    pub(crate) cache_creation_input_micros_per_million_tokens: i64,
+    pub(crate) cache_read_input_micros_per_million_tokens: i64,
+}
+
+impl From<PricingDto> for ModelPricing {
+    fn from(pricing: PricingDto) -> Self {
+        Self {
+            currency: pricing.currency.into(),
+            input: pricing.input_micros_per_million_tokens,
+            output: pricing.output_micros_per_million_tokens,
+            cache_creation_input: pricing.cache_creation_input_micros_per_million_tokens,
+            cache_read_input: pricing.cache_read_input_micros_per_million_tokens,
+        }
+    }
+}
+
+impl From<ModelPricing> for PricingDto {
+    fn from(pricing: ModelPricing) -> Self {
+        Self {
+            currency: pricing.currency.into(),
+            input_micros_per_million_tokens: pricing.input,
+            output_micros_per_million_tokens: pricing.output,
+            cache_creation_input_micros_per_million_tokens: pricing.cache_creation_input,
+            cache_read_input_micros_per_million_tokens: pricing.cache_read_input,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+pub(crate) struct BalanceResponse {
+    pub(crate) currency: CurrencyDto,
+    pub(crate) balance_micros: i64,
+    pub(crate) reserved_micros: i64,
+    pub(crate) available_micros: i64,
+}
+
+impl TryFrom<BalanceView> for BalanceResponse {
+    type Error = LlmError;
+
+    fn try_from(balance: BalanceView) -> Result<Self, Self::Error> {
+        Ok(Self {
+            currency: balance.currency.into(),
+            balance_micros: balance.balance,
+            reserved_micros: balance.reserved,
+            available_micros: balance
+                .balance
+                .checked_sub(balance.reserved)
+                .ok_or(LlmError::StoreUnavailable)?,
+        })
+    }
+}
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct OverviewResponse {

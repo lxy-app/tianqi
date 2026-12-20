@@ -6,8 +6,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AccountModelView, ApiKeyPolicyView, ApiKeyView, BeginMessage, FinishMessage, GroupView,
-    InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey, QuotaAdjustment, QuotaView,
+    AccountModelView, ApiKeyPolicyView, ApiKeyView, BalanceView, BeginMessage, FinishMessage,
+    GroupView, InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey, QuotaAdjustment,
     ToolDefinition, UsagePage, VerifiedAccessToken,
 };
 use crate::{
@@ -156,8 +156,9 @@ pub(crate) trait GovernanceStore: Send + Sync {
         model_ids: Vec<Uuid>,
         request_id: String,
     ) -> Result<GroupView, LlmError>;
-    async fn quota(&self, user_id: Uuid) -> Result<QuotaView, LlmError>;
-    async fn adjust_quota(&self, adjustment: QuotaAdjustment) -> Result<QuotaView, LlmError>;
+    async fn quota(&self, user_id: Uuid) -> Result<Vec<BalanceView>, LlmError>;
+    async fn adjust_quota(&self, adjustment: QuotaAdjustment)
+    -> Result<Vec<BalanceView>, LlmError>;
     async fn usage(&self, user_id: Uuid, page: u64, page_size: u64) -> Result<UsagePage, LlmError>;
 }
 

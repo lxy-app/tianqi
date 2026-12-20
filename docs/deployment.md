@@ -2,7 +2,7 @@
 
 > 适用版本：当前工作区 `tianqu-gateway` / `tq` 0.1.0，Dex 2.46.x。
 >
-> 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Anthropic Messages 数据面已开放，部署前另读[Messages 数据面契约](messages.md)；MCP、Casbin、SCIM、KMS/Vault 尚未实现，不应视为已开放能力。
+> 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Anthropic Messages 数据面已开放，部署前另读[Messages 数据面契约](messages.md)；MCP 已开放只读 MVP，部署前另读[MCP 只读 MVP 契约](mcp.md)，但其写工具、上游凭证注入和管理前端、Casbin、SCIM、KMS/Vault 尚未实现，不应视为已开放能力。
 
 ## 1. 部署形态
 
@@ -572,7 +572,7 @@ curl https://dex.example.com/dex/.well-known/openid-configuration
 - [ ] 最后一个平台管理员保护、禁用撤会话、角色变更撤会话和审计查询已验收。
 - [ ] `docs.enabled=false`，或已确认文档也需要暴露并受管理会话保护。
 - [ ] 已配置边缘限流、日志轮转、审计归档和数据库恢复演练。
-- [ ] 已明确当前登出不注销 Dex/上游 IdP，Casbin、MCP 尚未开放；Messages 数据面已按 `docs/messages.md` 配置身份、组授权和初始 Token 余额。
+- [ ] 已明确当前登出不注销 Dex/上游 IdP，Casbin 尚未开放；Messages 数据面已按 `docs/messages.md` 配置身份、组授权、模型定价和初始 CNY/USD 余额（micro 单位）；MCP 如需开放，已按 `docs/mcp.md` 配置策略、服务 Release 与只读 GET Operation，并确认没有依赖尚未实现的上游凭证注入或写工具。
 
 ## 参考
 

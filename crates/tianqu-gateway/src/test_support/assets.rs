@@ -24,7 +24,7 @@ use crate::{
             Asset, AssetDefinition, AssetKind, DisablePlan, InputModality, ProviderBaseUrl,
             UpdatePlan,
         },
-        snapshot::{SnapshotAsset, SnapshotData},
+        snapshot::{McpSnapshotData, SnapshotAsset, SnapshotData},
     },
     state::AppState,
 };
@@ -653,6 +653,7 @@ impl AssetSnapshotStore for MemoryAssetStore {
         Ok(SnapshotData {
             revision: state.revision,
             assets,
+            mcp: McpSnapshotData::default(),
         })
     }
 }

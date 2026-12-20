@@ -15,6 +15,7 @@ import type { TableProps } from 'antd';
 import { useState } from 'react';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
+import { formatAmount } from '../../shared/money';
 import { CopyButton } from './CopyButton';
 import { useQuotaQuery, useUsageQuery } from './queries';
 import type { AccountUsage, UsageQuery } from './types';
@@ -50,6 +51,19 @@ export function UsagePage() {
       dataIndex: 'status',
       key: 'status',
       render: (value: string) => <Tag color={statusColor(value)}>{value}</Tag>,
+    },
+    {
+      title: '币种',
+      dataIndex: 'currency',
+      key: 'currency',
+    },
+    {
+      title: '扣费',
+      key: 'charged',
+      render: (_, usage) =>
+        usage.charged_micros == null
+          ? '—'
+          : formatAmount(usage.charged_micros, usage.currency),
     },
     {
       title: '输入 Token',
@@ -106,27 +120,31 @@ export function UsagePage() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      <Card title="Token 额度" loading={quotaQuery.isPending}>
+      <Card title="余额（按计价币种）" loading={quotaQuery.isPending}>
         {quotaQuery.isError ? (
           <ApiErrorState
-            title="无法加载 Token 额度"
+            title="无法加载余额"
             error={quotaQuery.error}
             onRetry={() => void quotaQuery.refetch()}
           />
         ) : quotaQuery.data ? (
           <Row gutter={[16, 16]}>
-            <Col xs={24} sm={8}>
-              <Statistic title="余额 Token" value={quotaQuery.data.balance_tokens} />
-            </Col>
-            <Col xs={24} sm={8}>
-              <Statistic title="预留 Token" value={quotaQuery.data.reserved_tokens} />
-            </Col>
-            <Col xs={24} sm={8}>
-              <Statistic
-                title="可用 Token"
-                value={quotaQuery.data.available_tokens}
-              />
-            </Col>
+            {quotaQuery.data.accounts.map((account) => (
+              <Col xs={24} sm={12} key={account.currency}>
+                <Statistic
+                  title={`${account.currency} 可用余额`}
+                  value={formatAmount(
+                    account.available_micros,
+                    account.currency,
+                  )}
+                />
+                <Typography.Text type="secondary">
+                  余额 {formatAmount(account.balance_micros, account.currency)}{' '}
+                  · 预留{' '}
+                  {formatAmount(account.reserved_micros, account.currency)}
+                </Typography.Text>
+              </Col>
+            ))}
           </Row>
         ) : null}
       </Card>
@@ -198,6 +216,47 @@ export function UsagePage() {
                 key: 'status',
                 label: '状态',
                 children: selectedUsage.status,
+              },
+              {
+                key: 'currency',
+                label: '计价币种',
+                children: selectedUsage.currency,
+              },
+              {
+                key: 'charged',
+                label: '扣费',
+                children:
+                  selectedUsage.charged_micros == null
+                    ? '—'
+                    : formatAmount(
+                        selectedUsage.charged_micros,
+                        selectedUsage.currency,
+                      ),
+              },
+              {
+                key: 'reserved',
+                label: '预留下限金额',
+                children: formatAmount(
+                  selectedUsage.reserved_micros,
+                  selectedUsage.currency,
+                ),
+              },
+              {
+                key: 'charge_basis',
+                label: '扣费依据',
+                children:
+                  selectedUsage.charge_basis === 'reservation'
+                    ? '上游未返回用量，按预留金额扣费'
+                    : selectedUsage.charge_basis === 'none'
+                      ? '未扣费'
+                      : selectedUsage.charge_basis === 'usage'
+                        ? '按实际用量'
+                        : '—',
+              },
+              {
+                key: 'max_tokens',
+                label: '请求输出上限（max_tokens）',
+                children: selectedUsage.max_tokens,
               },
               {
                 key: 'error',

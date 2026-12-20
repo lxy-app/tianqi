@@ -4,10 +4,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AccountModelPage, AccountModelQuery, AccountModelView, GovernanceStore, GroupView, LlmError,
-    MAX_MODEL_LIST_LIMIT, QuotaAdjustment, QuotaView, UsagePage,
+    AccountModelPage, AccountModelQuery, AccountModelView, BalanceView, GovernanceStore, GroupView,
+    LlmError, MAX_MODEL_LIST_LIMIT, QuotaAdjustment, UsagePage,
 };
-use crate::domain::identity::{ManagementRole, Principal};
+use crate::domain::{
+    identity::{ManagementRole, Principal},
+    pricing::Currency,
+};
 
 #[derive(Clone)]
 pub(crate) struct GovernanceService {
@@ -115,7 +118,7 @@ impl GovernanceService {
             .await
     }
 
-    pub(crate) async fn own_quota(&self, user_id: Uuid) -> Result<QuotaView, LlmError> {
+    pub(crate) async fn own_quota(&self, user_id: Uuid) -> Result<Vec<BalanceView>, LlmError> {
         self.store.quota(user_id).await
     }
 
@@ -123,7 +126,7 @@ impl GovernanceService {
         &self,
         principal: &Principal,
         target_user_id: Uuid,
-    ) -> Result<QuotaView, LlmError> {
+    ) -> Result<Vec<BalanceView>, LlmError> {
         require_reader(principal)?;
         self.store.quota(target_user_id).await
     }
@@ -133,11 +136,12 @@ impl GovernanceService {
         principal: &Principal,
         target_user_id: Uuid,
         operation_id: Uuid,
-        delta: i64,
+        currency: Currency,
+        delta_micros: i64,
         request_id: String,
-    ) -> Result<QuotaView, LlmError> {
+    ) -> Result<Vec<BalanceView>, LlmError> {
         require_admin(principal)?;
-        if operation_id.is_nil() || delta == 0 {
+        if operation_id.is_nil() || delta_micros == 0 {
             return Err(LlmError::InvalidRequest);
         }
         self.store
@@ -145,7 +149,8 @@ impl GovernanceService {
                 actor_user_id: principal.user_id,
                 target_user_id,
                 operation_id,
-                delta,
+                currency,
+                delta_micros,
                 request_id,
                 created_at: OffsetDateTime::now_utc(),
             })
@@ -263,7 +268,17 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::application::llm::ApiKeyPolicyView;
+    use crate::{application::llm::ApiKeyPolicyView, domain::pricing::ModelPricing};
+
+    fn pricing() -> ModelPricing {
+        ModelPricing {
+            currency: Currency::Cny,
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_creation_input: 0,
+            cache_read_input: 0,
+        }
+    }
 
     struct FakeStore {
         calls: Mutex<usize>,
@@ -340,19 +355,21 @@ mod tests {
             Err(LlmError::NotFound)
         }
 
-        async fn quota(&self, _: Uuid) -> Result<QuotaView, LlmError> {
-            Ok(QuotaView {
+        async fn quota(&self, _: Uuid) -> Result<Vec<BalanceView>, LlmError> {
+            Ok(vec![BalanceView {
+                currency: Currency::Cny,
                 balance: 10,
                 reserved: 2,
-            })
+            }])
         }
 
-        async fn adjust_quota(&self, _: QuotaAdjustment) -> Result<QuotaView, LlmError> {
+        async fn adjust_quota(&self, _: QuotaAdjustment) -> Result<Vec<BalanceView>, LlmError> {
             *self.calls.lock().expect("calls") += 1;
-            Ok(QuotaView {
+            Ok(vec![BalanceView {
+                currency: Currency::Cny,
                 balance: 10,
                 reserved: 0,
-            })
+            }])
         }
 
         async fn usage(&self, _: Uuid, _: u64, _: u64) -> Result<UsagePage, LlmError> {
@@ -386,6 +403,7 @@ mod tests {
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 64_000,
                 max_request_bytes: 1_048_576,
+                pricing: pricing(),
             },
             AccountModelView {
                 id: Uuid::from_u128(1),
@@ -394,6 +412,7 @@ mod tests {
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 32_000,
                 max_request_bytes: 262_144,
+                pricing: pricing(),
             },
         ];
         let service = GovernanceService::new(store.clone());
@@ -477,6 +496,7 @@ mod tests {
                     &viewer,
                     Uuid::new_v4(),
                     Uuid::new_v4(),
+                    Currency::Cny,
                     10,
                     "req".to_owned(),
                 )
@@ -497,6 +517,8 @@ mod tests {
                 .admin_quota(&auditor, Uuid::new_v4())
                 .await
                 .expect("auditor reads quota")
+                .first()
+                .expect("one currency account")
                 .balance,
             10
         );
@@ -551,6 +573,7 @@ mod tests {
                 created_at: OffsetDateTime::UNIX_EPOCH,
                 max_context_tokens: 32_000,
                 max_request_bytes: 262_144,
+                pricing: pricing(),
             })
             .collect();
         let service = GovernanceService::new(store);

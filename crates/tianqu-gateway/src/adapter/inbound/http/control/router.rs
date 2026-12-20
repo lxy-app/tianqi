@@ -3,7 +3,7 @@ use axum::{
     routing::{get, post, put},
 };
 
-use super::{assets, error::ApiError, governance, handler};
+use super::{assets, error::ApiError, governance, handler, mcp};
 use crate::{adapter::inbound::http::auth::middleware::authenticate_admin, state::AppState};
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -92,6 +92,60 @@ pub fn router(state: AppState) -> Router<AppState> {
             get(assets::handler::get_route).put(assets::handler::update_route),
         )
         .route("/routes/{id}/disable", post(assets::handler::disable_route))
+        .route(
+            "/mcp/rest-apis",
+            get(mcp::handler::list_rest_apis).post(mcp::handler::create_rest_api),
+        )
+        .route(
+            "/mcp/rest-apis/{id}/disable",
+            post(mcp::handler::disable_rest_api),
+        )
+        .route(
+            "/mcp/rest-apis/{id}/enable",
+            post(mcp::handler::enable_rest_api),
+        )
+        .route(
+            "/mcp/rest-apis/{id}/operations",
+            post(mcp::handler::create_operation),
+        )
+        .route(
+            "/mcp/tools",
+            get(mcp::handler::list_tools).post(mcp::handler::create_tool),
+        )
+        .route(
+            "/mcp/tools/{id}/versions",
+            post(mcp::handler::create_tool_version),
+        )
+        .route(
+            "/mcp/tools/{id}/versions/{version}/publish",
+            post(mcp::handler::publish_tool_version),
+        )
+        .route("/mcp/tools/{id}/disable", post(mcp::handler::disable_tool))
+        .route("/mcp/tools/{id}/enable", post(mcp::handler::enable_tool))
+        .route(
+            "/mcp/services",
+            get(mcp::handler::list_services).post(mcp::handler::create_service),
+        )
+        .route(
+            "/mcp/services/{id}/versions",
+            post(mcp::handler::create_service_version),
+        )
+        .route(
+            "/mcp/services/{id}/versions/{version}/publish",
+            post(mcp::handler::publish_service_version),
+        )
+        .route(
+            "/mcp/services/{id}/disable",
+            post(mcp::handler::disable_service),
+        )
+        .route(
+            "/mcp/services/{id}/enable",
+            post(mcp::handler::enable_service),
+        )
+        .route(
+            "/mcp/policies/current",
+            get(mcp::handler::current_policy).put(mcp::handler::publish_policy),
+        )
         .route("/asset-snapshot", get(assets::handler::get_asset_snapshot))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(state, authenticate_admin))

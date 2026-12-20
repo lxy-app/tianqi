@@ -24,9 +24,20 @@ const admin: AdminUser = {
 };
 
 const initialQuota: AdminQuota = {
-  balance_tokens: 100,
-  reserved_tokens: 20,
-  available_tokens: 80,
+  accounts: [
+    {
+      currency: 'CNY',
+      balance_micros: 100_000_000,
+      reserved_micros: 20_000_000,
+      available_micros: 80_000_000,
+    },
+    {
+      currency: 'USD',
+      balance_micros: 0,
+      reserved_micros: 0,
+      available_micros: 0,
+    },
+  ],
 };
 
 function detailResponse(user = admin): UserDetailResponse {
@@ -134,9 +145,9 @@ function callsTo(
 async function submitQuota(user: ReturnType<typeof userEvent.setup>, value: string) {
   await user.click(await screen.findByRole('button', { name: '调整额度' }));
   const dialog = await screen.findByRole('dialog', {
-    name: '调整用户 Token 额度',
+    name: '调整用户余额',
   });
-  await user.type(within(dialog).getByLabelText('调额 Token 数'), value);
+  await user.type(within(dialog).getByLabelText('调额金额'), value);
   await user.click(within(dialog).getByRole('button', { name: '提交调额' }));
 }
 
@@ -301,9 +312,20 @@ describe('UserDetailPage', () => {
         attempts += 1;
         if (attempts === 1) throw new TypeError('network down');
         return jsonResponse({
-          balance_tokens: 150,
-          reserved_tokens: 20,
-          available_tokens: 130,
+          accounts: [
+            {
+              currency: 'CNY',
+              balance_micros: 150_000_000,
+              reserved_micros: 20_000_000,
+              available_micros: 130_000_000,
+            },
+            {
+              currency: 'USD',
+              balance_micros: 0,
+              reserved_micros: 0,
+              available_micros: 0,
+            },
+          ],
         });
       }
       return undefined;
@@ -322,17 +344,17 @@ describe('UserDetailPage', () => {
     ).toHaveLength(1);
 
     const dialog = screen.getByRole('dialog', {
-      name: '调整用户 Token 额度',
+      name: '调整用户余额',
     });
     await user.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     await user.click(screen.getByRole('button', { name: '调整额度' }));
     const reopenedDialog = screen.getByRole('dialog', {
-      name: '调整用户 Token 额度',
+      name: '调整用户余额',
     });
     expect(
-      within(reopenedDialog).getByLabelText('调额 Token 数'),
+      within(reopenedDialog).getByLabelText('调额金额'),
     ).toHaveDisplayValue('50');
     expect(within(reopenedDialog).getByText(new RegExp(operationId))).toBeInTheDocument();
     await user.click(
@@ -342,7 +364,7 @@ describe('UserDetailPage', () => {
     expect(
       await screen.findByText('额度已由后端确认调整，余额已更新'),
     ).toBeInTheDocument();
-    expect(screen.getByText('150')).toBeInTheDocument();
+    expect(screen.getByText('¥150')).toBeInTheDocument();
     const posts = callsTo(
       fetchMock,
       '/api/admin/v1/users/user-1/quota-adjustments',
@@ -351,8 +373,8 @@ describe('UserDetailPage', () => {
     expect(posts).toHaveLength(2);
     const bodies = posts.map(([, init]) => JSON.parse(String(init?.body)));
     expect(bodies).toEqual([
-      { delta_tokens: 50, operation_id: operationId },
-      { delta_tokens: 50, operation_id: operationId },
+      { currency: 'CNY', delta_micros: 50_000_000, operation_id: operationId },
+      { currency: 'CNY', delta_micros: 50_000_000, operation_id: operationId },
     ]);
   }, 15000);
 
@@ -375,15 +397,15 @@ describe('UserDetailPage', () => {
     await submitQuota(user, '50');
 
     const dialog = await screen.findByRole('dialog', {
-      name: '调整用户 Token 额度',
+      name: '调整用户余额',
     });
-    const input = within(dialog).getByLabelText('调额 Token 数');
+    const input = within(dialog).getByLabelText('调额金额');
     await user.clear(input);
     await user.type(input, '75');
     await user.click(within(dialog).getByRole('button', { name: '提交调额' }));
 
     expect(
-      await within(dialog).findByText(/上一次调额结果未知，请保持原 Token 数重试/),
+      await within(dialog).findByText(/上一次调额结果未知，请保持原币种和金额重试/),
     ).toBeInTheDocument();
     expect(randomUUID).toHaveBeenCalledTimes(1);
     expect(
@@ -423,7 +445,10 @@ describe('UserDetailPage', () => {
       'POST',
     );
     expect(posts).toHaveLength(1);
-    expect(JSON.parse(String(posts[0][1]?.body)).delta_tokens).toBe(-25);
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+      currency: 'CNY',
+      delta_micros: -25_000_000,
+    });
 
     if (status === 503) {
       await user.click(
@@ -449,7 +474,7 @@ describe('UserDetailPage', () => {
     renderDetail(['auditor']);
 
     expect(await screen.findByText('当前为只读模式')).toBeInTheDocument();
-    expect(await screen.findByText('100')).toBeInTheDocument();
+    expect(await screen.findByText('¥100')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '调整额度' })).toBeNull();
     expect(screen.queryByRole('button', { name: '禁用用户' })).toBeNull();
     expect(screen.queryByRole('button', { name: '保存角色' })).toBeNull();

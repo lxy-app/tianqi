@@ -48,6 +48,16 @@ async fn mutate(app: Router, uri: &str, token: &str, body: Value) -> Response {
     call(app, "POST", uri, Some(token), Some(body), true).await
 }
 
+fn model_pricing() -> Value {
+    json!({
+        "currency": "CNY",
+        "input_micros_per_million_tokens": 2000000,
+        "output_micros_per_million_tokens": 8000000,
+        "cache_creation_input_micros_per_million_tokens": 2500000,
+        "cache_read_input_micros_per_million_tokens": 200000
+    })
+}
+
 async fn create_model(app: &Router, token: &str, name: &str, max_context_tokens: u32) -> Value {
     let response = mutate(
         app.clone(),
@@ -56,7 +66,8 @@ async fn create_model(app: &Router, token: &str, name: &str, max_context_tokens:
         json!({
             "name": name,
             "max_context_tokens": max_context_tokens,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         }),
     )
     .await;
@@ -234,7 +245,8 @@ async fn asset_reads_and_writes_keep_existing_auth_and_csrf_boundaries() {
     let create = json!({
         "name": "chat-default",
         "max_context_tokens": 32000,
-        "max_request_bytes": 1048576
+        "max_request_bytes": 1048576,
+            "pricing": model_pricing()
     });
     let response = mutate(app.clone(), "/api/admin/v1/models", &token, create.clone()).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -558,7 +570,8 @@ async fn created_assets_reach_the_local_snapshot_and_updates_apply_directly() {
         Some(json!({
             "name": "chat-default",
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )
@@ -918,7 +931,8 @@ async fn invalid_route_inputs_never_report_success() {
         Some(json!({
             "name": "chat-default",
             "max_context_tokens": 32000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )
@@ -964,7 +978,8 @@ async fn stale_version_fields_are_rejected_on_update() {
             "source_state": "published",
             "name": "chat-default",
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )
@@ -1243,7 +1258,8 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
         "name": "chat-renamed",
         "display_name": "默认对话",
         "max_context_tokens": 64000,
-        "max_request_bytes": 1048576
+        "max_request_bytes": 1048576,
+            "pricing": model_pricing()
     });
 
     let response = call(
@@ -1270,8 +1286,13 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
     let definition = detail["definition"]
         .as_object()
         .expect("model definition object");
-    assert_eq!(definition.len(), 3);
+    assert_eq!(definition.len(), 4);
     assert!(definition.get("capabilities").is_none());
+    assert_eq!(definition["pricing"]["currency"], "CNY");
+    assert_eq!(
+        definition["pricing"]["output_micros_per_million_tokens"],
+        8000000
+    );
 
     let response = call(
         app.clone(),
@@ -1314,7 +1335,8 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
             "name": "chat-renamed",
             "display_name": null,
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )
@@ -1332,7 +1354,8 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
         Some(json!({
             "name": "chat-other",
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )
@@ -1347,13 +1370,15 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
         json!({
             "name": "Chat Renamed",
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         }),
         json!({
             "name": "chat-renamed",
             "display_name": "x".repeat(101),
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         }),
     ] {
         let response = call(app.clone(), "PUT", &path, Some(&token), Some(body), true).await;
@@ -1362,12 +1387,14 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
     }
 
     for body in [
-        json!({"max_context_tokens": 64000, "max_request_bytes": 1048576}),
+        json!({"max_context_tokens": 64000, "max_request_bytes": 1048576,
+            "pricing": model_pricing()}),
         json!({
             "name": "chat-renamed",
             "capabilities": ["text_chat"],
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         }),
     ] {
         let response = call(app.clone(), "PUT", &path, Some(&token), Some(body), true).await;
@@ -1398,7 +1425,8 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
         Some(json!({
             "name": "chat-viewer",
             "max_context_tokens": 64000,
-            "max_request_bytes": 1048576
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
         })),
         true,
     )

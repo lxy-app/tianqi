@@ -12,6 +12,7 @@ import {
 } from 'antd';
 import { Link, useParams } from 'react-router-dom';
 import { getErrorMessage } from '../../shared/api/errors';
+import { formatAmount } from '../../shared/money';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { NotFoundPage } from '../../shared/components/NotFoundPage';
@@ -181,6 +182,43 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
             key: 'max_request_bytes',
             label: '最大请求字节数',
             children: definition.max_request_bytes,
+          },
+          {
+            key: 'pricing_currency',
+            label: '计价币种',
+            children: definition.pricing.currency,
+          },
+          {
+            key: 'pricing_input',
+            label: '输入单价（每百万 Token）',
+            children: formatAmount(
+              definition.pricing.input_micros_per_million_tokens,
+              definition.pricing.currency,
+            ),
+          },
+          {
+            key: 'pricing_output',
+            label: '输出单价（每百万 Token）',
+            children: formatAmount(
+              definition.pricing.output_micros_per_million_tokens,
+              definition.pricing.currency,
+            ),
+          },
+          {
+            key: 'pricing_cache_creation',
+            label: '缓存写入单价（每百万 Token）',
+            children: formatAmount(
+              definition.pricing.cache_creation_input_micros_per_million_tokens,
+              definition.pricing.currency,
+            ),
+          },
+          {
+            key: 'pricing_cache_read',
+            label: '缓存读取单价（每百万 Token）',
+            children: formatAmount(
+              definition.pricing.cache_read_input_micros_per_million_tokens,
+              definition.pricing.currency,
+            ),
           },
         ]}
       />

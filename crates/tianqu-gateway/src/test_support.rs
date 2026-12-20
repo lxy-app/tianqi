@@ -4,11 +4,19 @@
 
 mod assets;
 mod llm;
+pub(crate) mod mcp;
 
 #[doc(hidden)]
 pub use assets::{authenticated_asset_state, refresh_asset_snapshot, snapshot_provider};
 #[doc(hidden)]
 pub use llm::{authenticated_data_plane_state, authenticated_governance_state};
+#[doc(hidden)]
+pub use mcp::{
+    MCP_TEST_SERVICE_NAME, MCP_TEST_TOOL_NAME, authenticated_mcp_admin_state,
+    authenticated_mcp_denied_state, authenticated_mcp_state,
+};
+
+pub(crate) const MCP_TEST_GROUP_ID: Uuid = Uuid::from_u128(0x3001);
 
 use std::{
     collections::HashMap,
@@ -49,6 +57,7 @@ pub fn authenticated_state(roles: &[&str]) -> (AppState, String) {
         tenant: "default".to_owned(),
         status: UserStatus::Active,
         roles,
+        group_ids: Vec::new(),
         groups: vec!["platform".to_owned()],
         last_login_at: Some(OffsetDateTime::now_utc()),
         session_count: 1,

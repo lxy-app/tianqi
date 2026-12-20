@@ -9,10 +9,13 @@ use uuid::Uuid;
 use super::{NewAuditEvent, PgTransaction, PostgresStore, insert_audit_event, pagination};
 use crate::{
     application::llm::{
-        AccountModelView, ApiKeyPolicyView, DataPlaneAuthMethod, GovernanceStore, GroupView,
-        LlmError, QuotaAdjustment, QuotaView, UsagePage, UsageView,
+        AccountModelView, ApiKeyPolicyView, BalanceView, DataPlaneAuthMethod, GovernanceStore,
+        GroupView, LlmError, QuotaAdjustment, UsagePage, UsageView,
     },
-    domain::quota::TokenUsage,
+    domain::{
+        pricing::{Currency, ModelPricing},
+        quota::TokenUsage,
+    },
 };
 
 type GovernanceResult<T> = Result<T, LlmError>;
@@ -25,6 +28,11 @@ struct AccountModelRow {
     created_at: OffsetDateTime,
     max_context_tokens: i64,
     max_request_bytes: i64,
+    pricing_currency: String,
+    price_input_micros: i64,
+    price_output_micros: i64,
+    price_cache_creation_input_micros: i64,
+    price_cache_read_input_micros: i64,
 }
 
 impl TryFrom<AccountModelRow> for AccountModelView {
@@ -40,8 +48,33 @@ impl TryFrom<AccountModelRow> for AccountModelView {
                 .map_err(|_| LlmError::StoreUnavailable)?,
             max_request_bytes: u32::try_from(row.max_request_bytes)
                 .map_err(|_| LlmError::StoreUnavailable)?,
+            pricing: pricing_from_columns(
+                &row.pricing_currency,
+                row.price_input_micros,
+                row.price_output_micros,
+                row.price_cache_creation_input_micros,
+                row.price_cache_read_input_micros,
+            )?,
         })
     }
+}
+
+fn pricing_from_columns(
+    currency: &str,
+    input: i64,
+    output: i64,
+    cache_creation_input: i64,
+    cache_read_input: i64,
+) -> GovernanceResult<ModelPricing> {
+    let pricing = ModelPricing {
+        currency: Currency::from_str(currency).ok_or(LlmError::StoreUnavailable)?,
+        input,
+        output,
+        cache_creation_input,
+        cache_read_input,
+    };
+    pricing.validate().map_err(|_| LlmError::StoreUnavailable)?;
+    Ok(pricing)
 }
 
 #[derive(FromRow)]
@@ -79,17 +112,21 @@ struct GroupGrantRow {
 }
 
 #[derive(FromRow)]
-struct QuotaRow {
-    balance_tokens: i64,
-    reserved_tokens: i64,
+struct BalanceRow {
+    currency: String,
+    balance_micros: i64,
+    reserved_micros: i64,
 }
 
-impl From<QuotaRow> for QuotaView {
-    fn from(row: QuotaRow) -> Self {
-        Self {
-            balance: row.balance_tokens,
-            reserved: row.reserved_tokens,
-        }
+impl TryFrom<BalanceRow> for BalanceView {
+    type Error = LlmError;
+
+    fn try_from(row: BalanceRow) -> GovernanceResult<Self> {
+        Ok(Self {
+            currency: Currency::from_str(&row.currency).ok_or(LlmError::StoreUnavailable)?,
+            balance: row.balance_micros,
+            reserved: row.reserved_micros,
+        })
     }
 }
 
@@ -101,7 +138,15 @@ struct UsageRow {
     logical_model: String,
     status: String,
     error_code: Option<String>,
-    reserved_tokens: i64,
+    max_tokens: i64,
+    currency: String,
+    price_input_micros: i64,
+    price_output_micros: i64,
+    price_cache_creation_input_micros: i64,
+    price_cache_read_input_micros: i64,
+    reserved_micros: i64,
+    charged_micros: Option<i64>,
+    charge_basis: Option<String>,
     input_tokens: Option<i64>,
     output_tokens: Option<i64>,
     cache_creation_input_tokens: Option<i64>,
@@ -129,7 +174,13 @@ impl TryFrom<UsageRow> for UsageView {
         ) || !matches!(
             row.usage_source.as_str(),
             "provider" | "partial" | "missing"
-        ) || row.reserved_tokens <= 0
+        ) || row.max_tokens <= 0
+            || row.reserved_micros <= 0
+            || row.charged_micros.is_some_and(|charged| charged < 0)
+            || row
+                .charge_basis
+                .as_deref()
+                .is_some_and(|basis| !matches!(basis, "usage" | "reservation" | "none"))
         {
             return Err(LlmError::StoreUnavailable);
         }
@@ -141,7 +192,18 @@ impl TryFrom<UsageRow> for UsageView {
             logical_model: row.logical_model,
             status: row.status,
             error_code: row.error_code,
-            reserved_tokens: row.reserved_tokens,
+            max_tokens: row.max_tokens,
+            currency: Currency::from_str(&row.currency).ok_or(LlmError::StoreUnavailable)?,
+            pricing: pricing_from_columns(
+                &row.currency,
+                row.price_input_micros,
+                row.price_output_micros,
+                row.price_cache_creation_input_micros,
+                row.price_cache_read_input_micros,
+            )?,
+            reserved_micros: row.reserved_micros,
+            charged_micros: row.charged_micros,
+            charge_basis: row.charge_basis,
             usage: TokenUsage {
                 input: non_negative_option(row.input_tokens)?,
                 output: non_negative_option(row.output_tokens)?,
@@ -206,7 +268,9 @@ impl GovernanceStore for PostgresStore {
     async fn account_models(&self, user_id: Uuid) -> GovernanceResult<Vec<AccountModelView>> {
         sqlx::query_as::<_, AccountModelRow>(
             "SELECT DISTINCT a.id, a.name, m.display_name, a.created_at,
-                    m.max_context_tokens, m.max_request_bytes
+                    m.max_context_tokens, m.max_request_bytes,
+                    m.pricing_currency, m.price_input_micros, m.price_output_micros,
+                    m.price_cache_creation_input_micros, m.price_cache_read_input_micros
              FROM users u
              JOIN user_group_memberships ugm ON ugm.user_id = u.id
              JOIN \"groups\" g ON g.id = ugm.group_id AND g.tenant_id = u.tenant_id
@@ -526,26 +590,36 @@ impl GovernanceStore for PostgresStore {
         })
     }
 
-    async fn quota(&self, user_id: Uuid) -> GovernanceResult<QuotaView> {
-        sqlx::query_as::<_, QuotaRow>(
-            "SELECT balance_tokens, reserved_tokens
-             FROM token_accounts
-             WHERE user_id = $1",
+    async fn quota(&self, user_id: Uuid) -> GovernanceResult<Vec<BalanceView>> {
+        let balances = sqlx::query_as::<_, BalanceRow>(
+            "SELECT currency, balance_micros, reserved_micros
+             FROM money_accounts
+             WHERE user_id = $1
+             ORDER BY currency",
         )
         .bind(user_id)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
-        .map(QuotaView::from)
-        .ok_or(LlmError::NotFound)
+        .into_iter()
+        .map(BalanceView::try_from)
+        .collect::<GovernanceResult<Vec<_>>>()?;
+        if balances.is_empty() {
+            return Err(LlmError::NotFound);
+        }
+        Ok(balances)
     }
 
-    async fn adjust_quota(&self, adjustment: QuotaAdjustment) -> GovernanceResult<QuotaView> {
+    async fn adjust_quota(
+        &self,
+        adjustment: QuotaAdjustment,
+    ) -> GovernanceResult<Vec<BalanceView>> {
         let QuotaAdjustment {
             actor_user_id,
             target_user_id,
             operation_id,
-            delta,
+            currency,
+            delta_micros,
             request_id,
             created_at,
         } = adjustment;
@@ -554,22 +628,23 @@ impl GovernanceStore for PostgresStore {
             .begin()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
-        let current = sqlx::query_as::<_, QuotaRow>(
-            "SELECT balance_tokens, reserved_tokens
-             FROM token_accounts
-             WHERE user_id = $1
+        let current = sqlx::query_as::<_, BalanceRow>(
+            "SELECT currency, balance_micros, reserved_micros
+             FROM money_accounts
+             WHERE user_id = $1 AND currency = $2
              FOR UPDATE",
         )
         .bind(target_user_id)
+        .bind(currency.as_str())
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
-        .map(QuotaView::from)
         .ok_or(LlmError::NotFound)?;
+        let current = BalanceView::try_from(current)?;
 
-        let previous_delta = sqlx::query_scalar::<_, i64>(
-            "SELECT delta_tokens
-             FROM quota_adjustments
+        let previous = sqlx::query_as::<_, (String, i64)>(
+            "SELECT currency, delta_micros
+             FROM balance_adjustments
              WHERE user_id = $1 AND operation_id = $2",
         )
         .bind(target_user_id)
@@ -577,29 +652,30 @@ impl GovernanceStore for PostgresStore {
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
-        if let Some(previous_delta) = previous_delta {
-            if previous_delta != delta {
+        if let Some((previous_currency, previous_delta)) = previous {
+            if previous_currency != currency.as_str() || previous_delta != delta_micros {
                 return Err(LlmError::Conflict);
             }
             transaction
                 .commit()
                 .await
                 .map_err(|_| LlmError::StoreUnavailable)?;
-            return Ok(current);
+            return self.quota(target_user_id).await;
         }
 
         let next_balance = current
             .balance
-            .checked_add(delta)
+            .checked_add(delta_micros)
             .ok_or(LlmError::StoreUnavailable)?;
         let updated = sqlx::query(
-            "UPDATE token_accounts
-             SET balance_tokens = $2, updated_at = $3
-             WHERE user_id = $1",
+            "UPDATE money_accounts
+             SET balance_micros = $2, updated_at = $3
+             WHERE user_id = $1 AND currency = $4",
         )
         .bind(target_user_id)
         .bind(next_balance)
         .bind(created_at)
+        .bind(currency.as_str())
         .execute(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
@@ -608,29 +684,32 @@ impl GovernanceStore for PostgresStore {
             return Err(LlmError::StoreUnavailable);
         }
         let adjustment_id = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO quota_adjustments (
-                user_id, operation_id, actor_user_id, delta_tokens, request_id, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO balance_adjustments (
+                user_id, currency, operation_id, actor_user_id, delta_micros, request_id, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
              RETURNING id",
         )
         .bind(target_user_id)
+        .bind(currency.as_str())
         .bind(operation_id)
         .bind(actor_user_id)
-        .bind(delta)
+        .bind(delta_micros)
         .bind(&request_id)
         .bind(created_at)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
         sqlx::query(
-            "INSERT INTO token_ledger (
-                user_id, quota_adjustment_id, kind, balance_delta, reserved_delta,
-                balance_after, reserved_after, created_at
-             ) VALUES ($1, $2, 'adjustment', $3, 0, $4, $5, $6)",
+            "INSERT INTO money_ledger (
+                user_id, currency, balance_adjustment_id, kind,
+                balance_delta_micros, reserved_delta_micros,
+                balance_after_micros, reserved_after_micros, created_at
+             ) VALUES ($1, $2, $3, 'adjustment', $4, 0, $5, $6, $7)",
         )
         .bind(target_user_id)
+        .bind(currency.as_str())
         .bind(adjustment_id)
-        .bind(delta)
+        .bind(delta_micros)
         .bind(next_balance)
         .bind(current.reserved)
         .bind(created_at)
@@ -639,7 +718,7 @@ impl GovernanceStore for PostgresStore {
         .map_err(|_| LlmError::StoreUnavailable)?;
         record_audit(
             &mut transaction,
-            "quota.adjust",
+            "balance.adjust",
             actor_user_id,
             Some(target_user_id),
             request_id,
@@ -650,19 +729,20 @@ impl GovernanceStore for PostgresStore {
                     target_user_id.to_string().into(),
                 ),
                 ("operation_id".to_owned(), operation_id.to_string().into()),
-                ("delta_tokens".to_owned(), delta.into()),
+                ("currency".to_owned(), currency.as_str().into()),
+                ("delta_micros".to_owned(), delta_micros.into()),
                 (
                     "before".to_owned(),
                     serde_json::json!({
-                        "balance_tokens": current.balance,
-                        "reserved_tokens": current.reserved,
+                        "balance_micros": current.balance,
+                        "reserved_micros": current.reserved,
                     }),
                 ),
                 (
                     "after".to_owned(),
                     serde_json::json!({
-                        "balance_tokens": next_balance,
-                        "reserved_tokens": current.reserved,
+                        "balance_micros": next_balance,
+                        "reserved_micros": current.reserved,
                     }),
                 ),
             ]),
@@ -672,10 +752,7 @@ impl GovernanceStore for PostgresStore {
             .commit()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
-        Ok(QuotaView {
-            balance: next_balance,
-            reserved: current.reserved,
-        })
+        self.quota(target_user_id).await
     }
 
     async fn usage(&self, user_id: Uuid, page: u64, page_size: u64) -> GovernanceResult<UsagePage> {
@@ -691,7 +768,10 @@ impl GovernanceStore for PostgresStore {
             pagination(page, page_size).map_err(|_| LlmError::StoreUnavailable)?;
         let items = sqlx::query_as::<_, UsageRow>(
             "SELECT id, request_id, auth_method, logical_model, status, error_code,
-                    reserved_tokens, input_tokens, output_tokens,
+                    max_tokens, currency, price_input_micros, price_output_micros,
+                    price_cache_creation_input_micros, price_cache_read_input_micros,
+                    reserved_micros, charged_micros, charge_basis,
+                    input_tokens, output_tokens,
                     cache_creation_input_tokens, cache_read_input_tokens, usage_source,
                     created_at, first_byte_at, ended_at, ttft_ms, duration_ms
              FROM message_calls
@@ -873,14 +953,16 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO model_assets (
-                asset_id, display_name, max_context_tokens, max_request_bytes
+                asset_id, display_name, max_context_tokens, max_request_bytes,
+                pricing_currency, price_input_micros, price_output_micros,
+                price_cache_creation_input_micros, price_cache_read_input_micros
              ) VALUES
-                ($1, 'Alpha Chat', 32000, 262144),
-                ($2, NULL, 64000, 1048576),
-                ($3, NULL, 32000, 262144),
-                ($4, NULL, 32000, 262144),
-                ($5, NULL, 32000, 262144),
-                ($6, NULL, 32000, 262144)",
+                ($1, 'Alpha Chat', 32000, 262144, 'CNY', 2000000, 8000000, 2500000, 200000),
+                ($2, NULL, 64000, 1048576, 'CNY', 2000000, 8000000, 2500000, 200000),
+                ($3, NULL, 32000, 262144, 'CNY', 2000000, 8000000, 2500000, 200000),
+                ($4, NULL, 32000, 262144, 'CNY', 2000000, 8000000, 2500000, 200000),
+                ($5, NULL, 32000, 262144, 'CNY', 2000000, 8000000, 2500000, 200000),
+                ($6, NULL, 32000, 262144, 'CNY', 2000000, 8000000, 2500000, 200000)",
         )
         .bind(alpha)
         .bind(zeta)
@@ -928,6 +1010,13 @@ mod tests {
                     created_at: models[0].created_at,
                     max_context_tokens: 32_000,
                     max_request_bytes: 262_144,
+                    pricing: ModelPricing {
+                        currency: Currency::Cny,
+                        input: 2_000_000,
+                        output: 8_000_000,
+                        cache_creation_input: 2_500_000,
+                        cache_read_input: 200_000,
+                    },
                 },
                 AccountModelView {
                     id: zeta,
@@ -936,6 +1025,13 @@ mod tests {
                     created_at: models[1].created_at,
                     max_context_tokens: 64_000,
                     max_request_bytes: 1_048_576,
+                    pricing: ModelPricing {
+                        currency: Currency::Cny,
+                        input: 2_000_000,
+                        output: 8_000_000,
+                        cache_creation_input: 2_500_000,
+                        cache_read_input: 200_000,
+                    },
                 },
             ],
             "only distinct authorized same-tenant enabled models are returned in order"

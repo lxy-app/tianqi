@@ -3,6 +3,7 @@ mod discovery;
 mod governance;
 mod llm_identity;
 mod llm_messages;
+mod mcp;
 mod record;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -37,6 +38,13 @@ SELECT
          FROM user_roles ur WHERE ur.user_id = u.id),
         ARRAY[]::text[]
     ) AS roles,
+    COALESCE(
+        (SELECT array_agg(g.id ORDER BY g.id)
+         FROM "groups" g
+         JOIN user_group_memberships ugm ON ugm.group_id = g.id
+         WHERE ugm.user_id = u.id),
+        ARRAY[]::uuid[]
+    ) AS group_ids,
     COALESCE(
         (SELECT array_agg(g.name ORDER BY g.name)
          FROM "groups" g
@@ -537,15 +545,18 @@ impl LoginTransaction for PostgresLoginTransaction {
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?
         };
 
-        sqlx::query(
-            "INSERT INTO token_accounts (user_id, updated_at) VALUES ($1, $2)
-             ON CONFLICT (user_id) DO NOTHING",
-        )
-        .bind(user_id)
-        .bind(now)
-        .execute(&mut *self.transaction)
-        .await
-        .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
+        for currency in ["CNY", "USD"] {
+            sqlx::query(
+                "INSERT INTO money_accounts (user_id, currency, updated_at) VALUES ($1, $2, $3)
+                 ON CONFLICT (user_id, currency) DO NOTHING",
+            )
+            .bind(user_id)
+            .bind(currency)
+            .bind(now)
+            .execute(&mut *self.transaction)
+            .await
+            .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
+        }
 
         sqlx::query("DELETE FROM user_group_memberships WHERE user_id = $1")
             .bind(user_id)

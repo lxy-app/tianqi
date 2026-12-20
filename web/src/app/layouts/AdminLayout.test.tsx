@@ -379,6 +379,31 @@ describe('AdminLayout', () => {
     expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
   });
 
+  it('switches the brand logo and color theme together', async () => {
+    const user = userEvent.setup();
+    renderLayout();
+
+    const brand = screen.getByLabelText('天衢 AI 网关');
+    expect(brand.querySelector('img')).toHaveAttribute(
+      'src',
+      '/TianQi-Light.png',
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: '切换到暗黑主题' }),
+    );
+
+    expect(brand.querySelector('img')).toHaveAttribute(
+      'src',
+      '/TianQi-Dark.png',
+    );
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(window.localStorage.getItem('tianqu.theme')).toBe('dark');
+    expect(
+      screen.getByRole('button', { name: '切换到浅色主题' }),
+    ).toBeInTheDocument();
+  });
+
   it('does not report a successful logout when the backend rejects it', async () => {
     const user = userEvent.setup();
     vi.stubGlobal(

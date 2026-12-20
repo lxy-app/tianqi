@@ -151,7 +151,7 @@ pub(crate) async fn revoke_api_key(
     path = "/api/me/v1/quota",
     tag = "Account",
     responses(
-        (status = 200, description = "Current user's token quota", body = QuotaResponse),
+        (status = 200, description = "Current user's CNY/USD balances", body = QuotaResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 503, description = "Account storage unavailable or inconsistent", body = ErrorResponse)
     )

@@ -10,7 +10,7 @@ pub(crate) enum LlmError {
     InvalidRequest,
     #[error("self-service API keys are disabled for this user")]
     ApiKeyCreationDisabled,
-    #[error("the token balance is insufficient")]
+    #[error("the balance for the model pricing currency is insufficient")]
     QuotaExceeded,
     #[error("too many concurrent model invocations")]
     RateLimited,

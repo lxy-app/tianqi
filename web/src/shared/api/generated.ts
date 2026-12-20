@@ -180,6 +180,246 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/mcp/policies/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["current_policy"];
+        put: operations["publish_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/rest-apis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_rest_apis"];
+        put?: never;
+        post: operations["create_rest_api"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/rest-apis/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disable_rest_api"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/rest-apis/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enable_rest_api"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/rest-apis/{id}/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_operation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_services"];
+        put?: never;
+        post: operations["create_service"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/services/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disable_service"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/services/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enable_service"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/services/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_service_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/services/{id}/versions/{version}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["publish_service_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_tools"];
+        put?: never;
+        post: operations["create_tool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/tools/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disable_tool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/tools/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enable_tool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/tools/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_tool_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/mcp/tools/{id}/versions/{version}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["publish_tool_version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/models": {
         parameters: {
             query?: never;
@@ -691,10 +931,15 @@ export interface components {
             /** Format: int32 */
             max_request_bytes: number;
             name: string;
+            pricing: components["schemas"]["PricingDto"];
         };
         AccountUsageResponse: {
             auth_method: string;
+            charge_basis?: string | null;
+            /** Format: int64 */
+            charged_micros?: number | null;
             created_at: string;
+            currency: components["schemas"]["CurrencyDto"];
             /** Format: int64 */
             duration_ms?: number | null;
             ended_at?: string | null;
@@ -703,9 +948,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             logical_model: string;
+            /** Format: int64 */
+            max_tokens: number;
+            pricing: components["schemas"]["PricingDto"];
             request_id: string;
             /** Format: int64 */
-            reserved_tokens: number;
+            reserved_micros: number;
             status: string;
             /** Format: int64 */
             ttft_ms?: number | null;
@@ -713,18 +961,14 @@ export interface components {
             usage_source: string;
         };
         AdjustQuotaRequest: {
+            currency: components["schemas"]["CurrencyDto"];
             /** Format: int64 */
-            delta_tokens: number;
+            delta_micros: number;
             /** Format: uuid */
             operation_id: string;
         };
         AdminQuotaResponse: {
-            /** Format: int64 */
-            available_tokens: number;
-            /** Format: int64 */
-            balance_tokens: number;
-            /** Format: int64 */
-            reserved_tokens: number;
+            accounts: components["schemas"]["BalanceResponse"][];
         };
         AdminTokenUsageResponse: {
             /** Format: int64 */
@@ -747,7 +991,11 @@ export interface components {
         };
         AdminUsageResponse: {
             auth_method: string;
+            charge_basis?: string | null;
+            /** Format: int64 */
+            charged_micros?: number | null;
             created_at: string;
+            currency: components["schemas"]["CurrencyDto"];
             /** Format: int64 */
             duration_ms?: number | null;
             ended_at?: string | null;
@@ -756,9 +1004,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             logical_model: string;
+            /** Format: int64 */
+            max_tokens: number;
+            pricing: components["schemas"]["PricingDto"];
             request_id: string;
             /** Format: int64 */
-            reserved_tokens: number;
+            reserved_micros: number;
             status: string;
             /** Format: int64 */
             ttft_ms?: number | null;
@@ -879,6 +1130,15 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        BalanceResponse: {
+            /** Format: int64 */
+            available_micros: number;
+            /** Format: int64 */
+            balance_micros: number;
+            currency: components["schemas"]["CurrencyDto"];
+            /** Format: int64 */
+            reserved_micros: number;
+        };
         ChannelCredentialListResponse: {
             items: components["schemas"]["ChannelCredentialStatusResponse"][];
         };
@@ -949,6 +1209,13 @@ export interface components {
             /** Format: int32 */
             max_request_bytes: number;
             name: string;
+            pricing: components["schemas"]["PricingDto"];
+        };
+        CreateOperationRequest: {
+            method: components["schemas"]["HttpMethodDto"];
+            name: string;
+            path_template: string;
+            query_parameters?: string[];
         };
         CreateProviderRequest: {
             base_url: string;
@@ -957,11 +1224,39 @@ export interface components {
             name: string;
             protocol: components["schemas"]["ProviderProtocolDto"];
         };
+        CreateRestApiRequest: {
+            base_url: string;
+            name: string;
+        };
         CreateRouteRequest: {
             candidates: components["schemas"]["RouteCandidateRequest"][];
             /** Format: uuid */
             model_id: string;
             name: string;
+        };
+        CreateServiceRequest: {
+            name: string;
+        };
+        CreateServiceVersionRequest: {
+            tools: components["schemas"]["ToolExposureRequest"][];
+        };
+        CreateToolRequest: {
+            name: string;
+        };
+        CreateToolVersionRequest: {
+            description?: string | null;
+            effect: components["schemas"]["ToolEffectDto"];
+            input_schema: unknown;
+            /** Format: uuid */
+            rest_operation_id: string;
+            risk_level: components["schemas"]["RiskLevelDto"];
+            /** Format: int32 */
+            timeout_seconds: number;
+        };
+        /** @enum {string} */
+        CurrencyDto: "CNY" | "USD";
+        CurrentPolicyResponse: {
+            release?: components["schemas"]["PolicyReleaseResponse"] | null;
         };
         ErrorBody: {
             code: string;
@@ -979,6 +1274,8 @@ export interface components {
             model_ids: string[];
             name: string;
         };
+        /** @enum {string} */
+        HttpMethodDto: "GET";
         /** @enum {string} */
         InputModalityDto: "text" | "image";
         /** @enum {string} */
@@ -1046,6 +1343,7 @@ export interface components {
             max_context_tokens: number;
             /** Format: int32 */
             max_request_bytes: number;
+            pricing: components["schemas"]["PricingDto"];
         };
         ModelDiscoveryItemResponse: {
             display_name?: string | null;
@@ -1070,6 +1368,39 @@ export interface components {
             service: string;
             status: string;
             version: string;
+        };
+        /** @enum {string} */
+        PolicyActionDto: "service.use" | "tool.discover" | "tool.invoke";
+        /** @enum {string} */
+        PolicyEffectDto: "allow" | "deny";
+        PolicyReleaseResponse: {
+            /** Format: uuid */
+            id: string;
+            published_at: string;
+            rules: components["schemas"]["PolicyRuleDto"][];
+            /** Format: int64 */
+            version: number;
+        };
+        PolicyRuleDto: {
+            action: components["schemas"]["PolicyActionDto"];
+            effect: components["schemas"]["PolicyEffectDto"];
+            /** Format: uuid */
+            group_id: string;
+            /** Format: uuid */
+            service_id: string;
+            /** Format: uuid */
+            tool_version_id?: string | null;
+        };
+        PricingDto: {
+            /** Format: int64 */
+            cache_creation_input_micros_per_million_tokens: number;
+            /** Format: int64 */
+            cache_read_input_micros_per_million_tokens: number;
+            currency: components["schemas"]["CurrencyDto"];
+            /** Format: int64 */
+            input_micros_per_million_tokens: number;
+            /** Format: int64 */
+            output_micros_per_million_tokens: number;
         };
         ProviderDefinitionResponse: {
             base_url: string;
@@ -1119,16 +1450,41 @@ export interface components {
         ProviderReasoningResponse: {
             levels: components["schemas"]["ProviderReasoningLevelResponse"][];
         };
+        PublishPolicyRequest: {
+            rules: components["schemas"]["PolicyRuleDto"][];
+        };
         QuotaResponse: {
-            /** Format: int64 */
-            available_tokens: number;
-            /** Format: int64 */
-            balance_tokens: number;
-            /** Format: int64 */
-            reserved_tokens: number;
+            accounts: components["schemas"]["BalanceResponse"][];
         };
         /** @enum {string} */
         ReasoningLevelKeyDto: "off" | "low" | "medium" | "high" | "max";
+        RestApiListResponse: {
+            items: components["schemas"]["RestApiResponse"][];
+        };
+        RestApiResponse: {
+            base_url: string;
+            created_at: string;
+            disabled: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            operations: components["schemas"]["RestOperationResponse"][];
+            updated_at: string;
+        };
+        RestOperationResponse: {
+            created_at: string;
+            disabled: boolean;
+            /** Format: uuid */
+            id: string;
+            method: components["schemas"]["HttpMethodDto"];
+            name: string;
+            path_template: string;
+            query_parameters: string[];
+            /** Format: uuid */
+            rest_api_id: string;
+        };
+        /** @enum {string} */
+        RiskLevelDto: "low" | "medium" | "high";
         RotateChannelCredentialRequest: {
             api_key: string;
         };
@@ -1152,6 +1508,32 @@ export interface components {
             candidates: components["schemas"]["RouteCandidateResponse"][];
             /** Format: uuid */
             model_id: string;
+        };
+        ServiceListResponse: {
+            items: components["schemas"]["ServiceResponse"][];
+        };
+        ServiceResponse: {
+            created_at: string;
+            /** Format: uuid */
+            current_release_id?: string | null;
+            disabled: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            updated_at: string;
+            versions: components["schemas"]["ServiceVersionResponse"][];
+        };
+        ServiceVersionResponse: {
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            published_at?: string | null;
+            retired_at?: string | null;
+            /** Format: uuid */
+            service_id: string;
+            tools: components["schemas"]["ToolExposureResponse"][];
+            /** Format: int32 */
+            version: number;
         };
         SessionResponse: {
             expires_at: string;
@@ -1183,6 +1565,22 @@ export interface components {
             /** Format: int64 */
             output_tokens?: number | null;
         };
+        /** @enum {string} */
+        ToolEffectDto: "read" | "write";
+        ToolExposureRequest: {
+            public_name: string;
+            /** Format: uuid */
+            tool_version_id: string;
+        };
+        ToolExposureResponse: {
+            /** Format: int32 */
+            position: number;
+            public_name: string;
+            /** Format: uuid */
+            tool_id: string;
+            /** Format: uuid */
+            tool_version_id: string;
+        };
         ToolInput: {
             cache_control?: unknown;
             description?: string | null;
@@ -1195,7 +1593,37 @@ export interface components {
             name: string;
             strict?: boolean | null;
         };
+        ToolListResponse: {
+            items: components["schemas"]["ToolResponse"][];
+        };
+        ToolResponse: {
+            created_at: string;
+            disabled: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            updated_at: string;
+            versions: components["schemas"]["ToolVersionResponse"][];
+        };
         ToolResultContentInput: string | components["schemas"]["TextBlockInput"][];
+        ToolVersionResponse: {
+            created_at: string;
+            description?: string | null;
+            effect: components["schemas"]["ToolEffectDto"];
+            /** Format: uuid */
+            id: string;
+            input_schema: unknown;
+            published_at?: string | null;
+            /** Format: uuid */
+            rest_operation_id: string;
+            risk_level: components["schemas"]["RiskLevelDto"];
+            /** Format: int32 */
+            timeout_seconds: number;
+            /** Format: uuid */
+            tool_id: string;
+            /** Format: int32 */
+            version: number;
+        };
         UpdateChannelRequest: {
             account_label?: string | null;
             models: components["schemas"]["ChannelModelRequest"][];
@@ -1213,6 +1641,7 @@ export interface components {
             /** Format: int32 */
             max_request_bytes: number;
             name: string;
+            pricing: components["schemas"]["PricingDto"];
         };
         UpdateProviderRequest: {
             base_url: string;
@@ -2187,6 +2616,1279 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    current_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current published MCP policy release */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentPolicyResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No management role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    publish_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Published complete MCP policy release */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentPolicyResponse"];
+                };
+            };
+            /** @description Invalid policy rules or references */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Policy publication conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_rest_apis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered REST API assets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestApiListResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No management role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_rest_api: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRestApiRequest"];
+            };
+        };
+        responses: {
+            /** @description Created REST API asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestApiResponse"];
+                };
+            };
+            /** @description Invalid REST API name or target */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unsafe target or duplicate name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage or target validation unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disable_rest_api: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description REST API asset ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled REST API asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestApiResponse"];
+                };
+            };
+            /** @description Invalid REST API ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description REST API not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    enable_rest_api: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description REST API asset ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled REST API asset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestApiResponse"];
+                };
+            };
+            /** @description Invalid REST API ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description REST API not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description REST API asset ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOperationRequest"];
+            };
+        };
+        responses: {
+            /** @description Created REST operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestOperationResponse"];
+                };
+            };
+            /** @description Invalid REST operation mapping */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description REST API not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Disabled REST API or duplicate operation name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_services: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered MCP services and releases */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceListResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No management role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Created MCP service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceResponse"];
+                };
+            };
+            /** @description Invalid service name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service name conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disable_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP service ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled MCP service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceResponse"];
+                };
+            };
+            /** @description Invalid service ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    enable_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP service ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled MCP service */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceResponse"];
+                };
+            };
+            /** @description Invalid service ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_service_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP service ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Created draft MCP service version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceVersionResponse"];
+                };
+            };
+            /** @description Invalid service version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service or tool version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Disabled service or tool, or unpublished tool version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    publish_service_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP service ID */
+                id: string;
+                /** @description MCP service version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published MCP service release */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceResponse"];
+                };
+            };
+            /** @description Invalid service ID or version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service or version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Disabled service, tool, REST asset, or invalid reference */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered MCP tools and their versions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolListResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No management role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_tool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToolRequest"];
+            };
+        };
+        responses: {
+            /** @description Created MCP tool */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolResponse"];
+                };
+            };
+            /** @description Invalid tool name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tool name conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disable_tool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP tool ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled MCP tool */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolResponse"];
+                };
+            };
+            /** @description Invalid tool ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tool not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    enable_tool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP tool ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled MCP tool */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolResponse"];
+                };
+            };
+            /** @description Invalid tool ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tool not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_tool_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP tool ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToolVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Created draft MCP tool version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolVersionResponse"];
+                };
+            };
+            /** @description Invalid tool definition or schema */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tool or REST operation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Disabled tool, REST API, or operation */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    publish_tool_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MCP tool ID */
+                id: string;
+                /** @description MCP tool version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published MCP tool version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolResponse"];
+                };
+            };
+            /** @description Invalid tool ID or version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tool or version not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Disabled tool, REST API, or operation */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description MCP storage unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4120,7 +5822,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current user's token quota */
+            /** @description Current user's CNY/USD balances */
             200: {
                 headers: {
                     [name: string]: unknown;

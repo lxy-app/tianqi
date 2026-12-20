@@ -7,7 +7,9 @@ import {
   DashboardOutlined,
   LogoutOutlined,
   MenuOutlined,
+  MoonOutlined,
   SafetyCertificateOutlined,
+  SunOutlined,
   UserSwitchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -20,6 +22,8 @@ import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
 import { getErrorMessage } from '../../shared/api/errors';
 import { redirectToLogin } from '../../shared/api/navigation';
+import { BrandMark } from '../BrandMark';
+import { useTheme } from '../theme-context';
 
 const sidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
 
@@ -156,7 +160,7 @@ function saveDesktopCollapsed(collapsed: boolean) {
 function AdminBrand() {
   return (
     <div className="admin-brand" aria-label="天衢 AI 网关">
-      <span className="admin-brand__mark">天</span>
+      <BrandMark className="admin-brand__mark" />
       <span className="admin-brand__text">
         <strong>天衢 AI 网关</strong>
         <small>管理控制面</small>
@@ -206,6 +210,7 @@ export function AdminLayout() {
   const queryClient = useQueryClient();
   const { message } = AntdApp.useApp();
   const { user } = useSession();
+  const { theme, toggleTheme } = useTheme();
   const screens = Grid.useBreakpoint();
   const isDesktop = screens.lg === true;
   const mobileNavRef = useRef<HTMLDivElement>(null);
@@ -335,6 +340,15 @@ export function AdminLayout() {
             </div>
           </div>
           <div className="admin-header__account">
+            <Button
+              type="text"
+              icon={theme === 'dark' ? <SunOutlined /> : <MoonOutlined />}
+              aria-label={
+                theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'
+              }
+              title={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
+              onClick={toggleTheme}
+            />
             <Button
               icon={<UserSwitchOutlined />}
               aria-label="用户控制台"

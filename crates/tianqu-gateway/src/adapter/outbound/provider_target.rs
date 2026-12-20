@@ -4,8 +4,11 @@ use async_trait::async_trait;
 use url::Host;
 
 use crate::{
-    application::asset::{ChannelTargetError, ChannelTargetValidator},
-    domain::asset::ProviderBaseUrl,
+    application::{
+        asset::{ChannelTargetError, ChannelTargetValidator},
+        mcp::{McpTargetError, McpTargetValidator},
+    },
+    domain::{asset::ProviderBaseUrl, mcp::McpRestBaseUrl},
 };
 
 /// Revalidates DNS on publication and every full snapshot reconciliation.
@@ -16,33 +19,48 @@ pub(crate) struct DnsChannelTargetValidator;
 #[async_trait]
 impl ChannelTargetValidator for DnsChannelTargetValidator {
     async fn validate(&self, target: &ProviderBaseUrl) -> Result<(), ChannelTargetError> {
-        let url = target.url();
-        let host = url.host().ok_or(ChannelTargetError::Rejected)?;
-        let port = url
-            .port_or_known_default()
-            .ok_or(ChannelTargetError::Rejected)?;
-        let allow_loopback = is_local_target(&host);
-        match host {
-            Host::Ipv4(address) => validate_ip(IpAddr::V4(address), allow_loopback),
-            Host::Ipv6(address) => validate_ip(IpAddr::V6(address), allow_loopback),
-            Host::Domain(domain) => {
-                let lookup = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    tokio::net::lookup_host((domain, port)),
-                )
-                .await
-                .map_err(|_| ChannelTargetError::Unavailable)?
-                .map_err(|_| ChannelTargetError::Unavailable)?;
-                let mut found = false;
-                for address in lookup {
-                    found = true;
-                    validate_ip(address.ip(), allow_loopback)?;
-                }
-                if found {
-                    Ok(())
-                } else {
-                    Err(ChannelTargetError::Unavailable)
-                }
+        validate_outbound_url(target.url()).await
+    }
+}
+
+#[async_trait]
+impl McpTargetValidator for DnsChannelTargetValidator {
+    async fn validate(&self, target: &McpRestBaseUrl) -> Result<(), McpTargetError> {
+        validate_outbound_url(target.url())
+            .await
+            .map_err(|error| match error {
+                ChannelTargetError::Rejected => McpTargetError::Rejected,
+                ChannelTargetError::Unavailable => McpTargetError::Unavailable,
+            })
+    }
+}
+
+async fn validate_outbound_url(url: &url::Url) -> Result<(), ChannelTargetError> {
+    let host = url.host().ok_or(ChannelTargetError::Rejected)?;
+    let port = url
+        .port_or_known_default()
+        .ok_or(ChannelTargetError::Rejected)?;
+    let allow_loopback = is_local_target(&host);
+    match host {
+        Host::Ipv4(address) => validate_ip(IpAddr::V4(address), allow_loopback),
+        Host::Ipv6(address) => validate_ip(IpAddr::V6(address), allow_loopback),
+        Host::Domain(domain) => {
+            let lookup = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::lookup_host((domain, port)),
+            )
+            .await
+            .map_err(|_| ChannelTargetError::Unavailable)?
+            .map_err(|_| ChannelTargetError::Unavailable)?;
+            let mut found = false;
+            for address in lookup {
+                found = true;
+                validate_ip(address.ip(), allow_loopback)?;
+            }
+            if found {
+                Ok(())
+            } else {
+                Err(ChannelTargetError::Unavailable)
             }
         }
     }

@@ -3,7 +3,7 @@
 > 文档状态：当前实现说明
 > 日期：2026-12-18
 
-本文描述 `GET /v1/models`、`POST /v1/messages`、Anthropic 兼容上游转发、数据面双认证、用户组模型授权、累计 Token 余额和用量流水。这里的“真实转发”指真实执行 Anthropic Messages 协议的 HTTP 请求与响应处理，**不是硬编码连接 Anthropic 官方服务**。上游地址、协议、渠道凭证和实际上游模型名只来自当前路由选中的已启用资产。
+本文描述 `GET /v1/models`、`POST /v1/messages`、Anthropic 兼容上游转发、数据面双认证、用户组模型授权、按模型定价币种（CNY/USD）扣减的货币余额和用量流水。这里的“真实转发”指真实执行 Anthropic Messages 协议的 HTTP 请求与响应处理，**不是硬编码连接 Anthropic 官方服务**。上游地址、协议、渠道凭证和实际上游模型名只来自当前路由选中的已启用资产。
 
 ## 1. 公开数据面协议
 
@@ -79,10 +79,10 @@ DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例�
 | `GET /api/me/v1/api-keys` | 当前用户 Key 元数据列表 |
 | `POST /api/me/v1/api-keys` | 创建当前用户 Key，秘密仅返回一次 |
 | `POST /api/me/v1/api-keys/{id}/revoke` | 撤销当前用户自己的 Key，成功 204 |
-| `GET /api/me/v1/quota` | 当前用户余额、预留和可用 Token |
+| `GET /api/me/v1/quota` | 当前用户 CNY/USD 两个账户的余额、预留和可用金额（micro 整数，10⁻⁶ 主单位）；调用按模型计价币种扣减对应账户 |
 | `GET /api/me/v1/usage?page=1&page_size=20` | 当前用户调用/用量分页，单页最大 100 |
 
-Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型、访问密钥和额度/用量页面。模型列表表示“当前身份已获授权”，不代表上游连通性已经验证；复制调用示例后，实际请求仍执行本文完整认证、授权、路由和配额检查。创建秘密只保存在当前页面的临时状态中，不写入浏览器持久化存储。
+Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型、访问密钥和余额/用量页面。模型列表表示“当前身份已获授权”，不代表上游连通性已经验证；复制调用示例后，实际请求仍执行本文完整认证、授权、路由和配额检查。创建秘密只保存在当前页面的临时状态中，不写入浏览器持久化存储。
 
 ## 3. 用户组模型授权
 
@@ -96,30 +96,34 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 | `GET/PUT /api/admin/v1/users/{id}/api-key-policy` | 用户级 API Key 允许开关的读取与修改；仅 `platform_admin` |
 | `GET /api/admin/v1/groups` | 组及模型授权列表；仅 `platform_admin` |
 | `PUT /api/admin/v1/groups/{id}/model-grants` | 全量替换组授权 `model_ids`；仅 `platform_admin` |
-| `GET /api/admin/v1/users/{id}/quota` | 用户额度；`platform_admin` 或 `auditor` |
-| `POST /api/admin/v1/users/{id}/quota-adjustments` | 以 `operation_id + delta_tokens` 幂等调整余额；仅 `platform_admin` |
+| `GET /api/admin/v1/users/{id}/quota` | 用户 CNY/USD 余额；`platform_admin` 或 `auditor` |
+| `POST /api/admin/v1/users/{id}/quota-adjustments` | 以 `operation_id + currency + delta_micros` 幂等调整指定币种余额；仅 `platform_admin` |
 | `GET /api/admin/v1/users/{id}/usage` | 用户调用流水；`platform_admin` 或 `auditor` |
 
-策略、组授权和人工额度调整与审计事件在同一事务提交。相同用户和 `operation_id` 的相同 delta 重放不重复调整；不同 delta 返回冲突。`delta_tokens=0` 无效，不涉及金额或费用。
+策略、组授权和人工余额调整与审计事件在同一事务提交（审计事件 `balance.adjust`）。相同用户和 `operation_id` 的相同币种与金额重放不重复调整；币种或金额不同返回冲突。`delta_micros=0` 无效；金额是 micro（10⁻⁶ 主单位）整数。模型定价币种决定调用扣减哪个账户，不换汇、不跨币种兜底。
 
-管理页面对网络失败或 503 的未知调额保留原 Token 数和 `operation_id`，关闭再打开弹窗也不会自动变成新操作；只有完成对账并由管理员明确确认“发起新调额”后才生成新的 ID。组授权中的目录外历史模型 ID 会明确展示，服务端仍默认拒绝包含未知 ID 的全量保存，管理员需核对后显式移除再提交。
+模型资产的创建与编辑必须提供 `pricing`（币种与四档 micro / 每百万 Token 单价，输出单价必须大于 0）；改价写入 `asset.update` 审计的 `pricing` 与 `previous_pricing`，并只影响后续调用。
 
-## 4. 配额、结算与调用流水
+管理页面对网络失败或 503 的未知调额保留原币种、原金额和 `operation_id`，关闭再打开弹窗也不会自动变成新操作；只有完成对账并由管理员明确确认“发起新调额”后才生成新的 ID。组授权中的目录外历史模型 ID 会明确展示，服务端仍默认拒绝包含未知 ID 的全量保存，管理员需核对后显式移除再提交。
 
-用户初始累计 Token 余额为 0。一次调用的顺序为：
+## 4. 余额、计费与调用流水
+
+每个用户有 CNY 和 USD 两个货币账户，初始余额均为 0；模型资产的必填定价决定调用使用哪一个币种。金额与单价都是 micro（10⁻⁶）整数，单价单位为"micro / 每百万 Token"。一次调用的顺序为：
 
 ```text
-双认证 → 快照查找逻辑模型 → 用户组授权 + 原子预留 max_tokens
+双认证 → 快照查找逻辑模型（含定价） → 用户组授权 + 按定价币种原子预留
 → 参数和有效上限复核 → 权重选择 ChannelModel → 解密所选 ChannelCredential
 → 固定 Anthropic Messages operation → 非流式/SSE → 同事务结束流水与结算
 ```
 
-- `token_accounts.balance_tokens - reserved_tokens` 必须足以覆盖 `max_tokens` 才可预留；账户行锁保证多实例并发预留不会超额预留。
-- 成功后按上游确认的 `input_tokens + output_tokens + cache_creation_input_tokens + cache_read_input_tokens` 结算并释放预留。缺少的 usage 字段保持 `NULL`，不按零补写。
-- 采用已确认的**末次透支**口径：实际总量可超过预留及剩余余额，余额可因此变负并阻断后续调用；不会为保持非负而少记真实用量。
+- 预留金额 `reserve = ceil((max_tokens × output + input_bound × input_price) / 1_000_000)`，其中 `input_bound = min(request_bytes, model.max_context_tokens − max_tokens)`，`input_price = max(input, cache_creation_input, cache_read_input)`。`money_accounts.balance_micros - reserved_micros` 必须足以覆盖预留；`(user_id, currency)` 账户行锁保证多实例并发预留不会超额预留。
+- 成功后按已确认 usage 结算：`charge = ceil(Σ 已确认类别 tokens × 对应单价 / 1_000_000)`，并释放预留。缺少的 usage 字段保持 `NULL`，不按零补写、不计费。
+- 采用已确认的**末次透支**口径：实际金额可超过预留及剩余余额，余额可因此变负并阻断后续调用；不会为保持非负而少记真实扣费。
+- 四档 usage 全部缺失时：`succeeded` 以及已交付过输出（首字节非空）的 `incomplete` 按预留金额扣费并记录 `charge_basis=reservation`；未交付输出的 `incomplete` 与 `failed` 释放预留、不扣费（`charge_basis=none`）。
 - `failed` 表示未发送或收到明确拒绝；请求发出后的超时/网络或协议不确定结果记录 `unknown`，不自动重放。`unknown` 持有预留且允许幂等重写诊断，只有后续明确对账为终态才一次性结算/释放；当前没有自动对账任务。已产生部分流后异常或客户端断连记录 `incomplete`，保存已确认 usage。
-- `message_calls` 保存主体、认证方式、逻辑模型、路由/快照/Channel/ChannelModel/Credential ID、状态、错误分类、预留、usage、首字节、TTFT 和耗时，不保存 Prompt、响应正文、Authorization 或 Key。
-- `token_ledger` 保存每次预留、释放、结算和人工调整的 balance/reserved delta 及事后值。结束操作按调用 ID 幂等，避免重复结算。崩溃时尚未结束的记录保持 `unknown`，需后续对账；当前没有自动对账任务。
+- `message_calls` 记录调用开始时的币种与四档冻结单价（`currency`、`price_*_micros`）、请求输出上限 `max_tokens`、预留金额 `reserved_micros`、结算金额 `charged_micros` 与依据 `charge_basis`（`usage` / `reservation` / `none`，未结算为 `NULL`）；模型改价只影响后续调用。行内还保存主体、认证方式、逻辑模型、路由/快照/Channel/ChannelModel/Credential ID、状态、错误分类、usage、首字节、TTFT 和耗时，不保存 Prompt、响应正文、Authorization 或 Key。
+- `money_ledger` 保存每次预留、释放、结算和人工调整的 `currency`、balance/reserved delta 及事后值。结束操作按调用 ID 幂等，避免重复结算。崩溃时尚未结束的记录保持 `unknown`，需后续对账；当前没有自动对账任务。
+- 迁移 `20261219000011_currency_billing.sql` 用货币账户、余额调整和货币账本替换旧 Token 表；该功能未上线，不保留或折算存量 Token 余额。
 
 ## 5. 上游与 SSE 工程边界
 

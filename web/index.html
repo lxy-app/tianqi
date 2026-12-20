@@ -4,6 +4,36 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="天衢 AI 网关管理控制面" />
+    <meta name="color-scheme" content="light dark" />
+    <link
+      rel="icon"
+      id="app-favicon"
+      type="image/png"
+      href="/TianQi-Light.png"
+    />
+    <link rel="apple-touch-icon" href="/TianQi-Light.png" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('tianqu.theme');
+          var theme =
+            stored === 'light' || stored === 'dark'
+              ? stored
+              : window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+          var favicon = document.getElementById('app-favicon');
+          if (favicon) {
+            favicon.href =
+              theme === 'dark' ? '/TianQi-Dark.png' : '/TianQi-Light.png';
+          }
+        } catch (error) {
+          // Theme preference is optional; the app falls back to light.
+        }
+      })();
+    </script>
     <title>天衢 AI 网关 · 管理控制面</title>
   </head>
   <body>

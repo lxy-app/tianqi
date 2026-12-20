@@ -3,10 +3,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::super::control::dto::format_timestamp;
+use super::super::control::dto::{BalanceResponse, CurrencyDto, PricingDto, format_timestamp};
 use crate::{
     application::llm::{
-        AccountModelView, ApiKeyView, CreatedApiKey, LlmError, QuotaView, UsagePage, UsageView,
+        AccountModelView, ApiKeyView, BalanceView, CreatedApiKey, LlmError, UsagePage, UsageView,
     },
     domain::quota::TokenUsage,
 };
@@ -17,6 +17,7 @@ pub(crate) struct AccountModelResponse {
     display_name: Option<String>,
     max_context_tokens: u32,
     max_request_bytes: u32,
+    pricing: PricingDto,
 }
 
 impl From<AccountModelView> for AccountModelResponse {
@@ -26,6 +27,7 @@ impl From<AccountModelView> for AccountModelResponse {
             display_name: model.display_name,
             max_context_tokens: model.max_context_tokens,
             max_request_bytes: model.max_request_bytes,
+            pricing: model.pricing.into(),
         }
     }
 }
@@ -119,25 +121,21 @@ impl From<CreatedApiKey> for CreateApiKeyResponse {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QuotaResponse {
-    balance_tokens: i64,
-    reserved_tokens: i64,
-    available_tokens: i64,
+    accounts: Vec<BalanceResponse>,
 }
 
-impl TryFrom<QuotaView> for QuotaResponse {
+impl TryFrom<Vec<BalanceView>> for QuotaResponse {
     type Error = LlmError;
 
-    fn try_from(quota: QuotaView) -> Result<Self, Self::Error> {
+    fn try_from(balances: Vec<BalanceView>) -> Result<Self, Self::Error> {
         Ok(Self {
-            balance_tokens: quota.balance,
-            reserved_tokens: quota.reserved,
-            available_tokens: quota
-                .balance
-                .checked_sub(quota.reserved)
-                .ok_or(LlmError::StoreUnavailable)?,
+            accounts: balances
+                .into_iter()
+                .map(BalanceResponse::try_from)
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 }
@@ -177,7 +175,12 @@ pub(crate) struct AccountUsageResponse {
     logical_model: String,
     status: String,
     error_code: Option<String>,
-    reserved_tokens: i64,
+    max_tokens: i64,
+    currency: CurrencyDto,
+    pricing: PricingDto,
+    reserved_micros: i64,
+    charged_micros: Option<i64>,
+    charge_basis: Option<String>,
     usage: TokenUsageResponse,
     usage_source: String,
     created_at: String,
@@ -196,7 +199,12 @@ impl From<UsageView> for AccountUsageResponse {
             logical_model: usage.logical_model,
             status: usage.status,
             error_code: usage.error_code,
-            reserved_tokens: usage.reserved_tokens,
+            max_tokens: usage.max_tokens,
+            currency: usage.currency.into(),
+            pricing: usage.pricing.into(),
+            reserved_micros: usage.reserved_micros,
+            charged_micros: usage.charged_micros,
+            charge_basis: usage.charge_basis,
             usage: usage.usage.into(),
             usage_source: usage.usage_source,
             created_at: format_timestamp(usage.created_at),
@@ -251,7 +259,10 @@ impl From<UsagePage> for UsagePageResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::llm::DataPlaneAuthMethod;
+    use crate::{
+        application::llm::DataPlaneAuthMethod,
+        domain::pricing::{Currency, ModelPricing},
+    };
 
     fn timestamp(value: &str) -> OffsetDateTime {
         OffsetDateTime::parse(value, &Rfc3339).expect("valid test timestamp")
@@ -303,14 +314,26 @@ mod tests {
                 created_at: timestamp("2026-12-17T12:34:56Z"),
                 max_context_tokens: 64_000,
                 max_request_bytes: 1_048_576,
+                pricing: ModelPricing {
+                    currency: Currency::Cny,
+                    input: 2_000_000,
+                    output: 8_000_000,
+                    cache_creation_input: 2_500_000,
+                    cache_read_input: 200_000,
+                },
             }]))
             .expect("serialize account models");
         let item = &response["items"][0];
-        assert_eq!(item.as_object().expect("model object").len(), 4);
+        assert_eq!(item.as_object().expect("model object").len(), 5);
         assert_eq!(item["name"], "chat-default");
         assert_eq!(item["display_name"], "默认对话");
         assert_eq!(item["max_context_tokens"], 64_000);
         assert_eq!(item["max_request_bytes"], 1_048_576);
+        assert_eq!(item["pricing"]["currency"], "CNY");
+        assert_eq!(
+            item["pricing"]["input_micros_per_million_tokens"],
+            2_000_000
+        );
         assert!(item.get("id").is_none());
         assert!(item.get("provider").is_none());
         assert!(item.get("channel").is_none());
@@ -320,20 +343,23 @@ mod tests {
 
     #[test]
     fn quota_available_uses_checked_subtraction() {
-        let quota = QuotaResponse::try_from(QuotaView {
+        let quota = QuotaResponse::try_from(vec![BalanceView {
+            currency: Currency::Cny,
             balance: 100,
             reserved: 30,
-        })
+        }])
         .expect("valid quota");
-        assert_eq!(quota.balance_tokens, 100);
-        assert_eq!(quota.reserved_tokens, 30);
-        assert_eq!(quota.available_tokens, 70);
+        assert_eq!(quota.accounts[0].currency, CurrencyDto::Cny);
+        assert_eq!(quota.accounts[0].balance_micros, 100);
+        assert_eq!(quota.accounts[0].reserved_micros, 30);
+        assert_eq!(quota.accounts[0].available_micros, 70);
 
         assert_eq!(
-            QuotaResponse::try_from(QuotaView {
+            QuotaResponse::try_from(vec![BalanceView {
+                currency: Currency::Cny,
                 balance: i64::MIN,
                 reserved: 1,
-            })
+            }])
             .expect_err("overflow is a storage failure"),
             LlmError::StoreUnavailable
         );
@@ -370,7 +396,18 @@ mod tests {
             logical_model: "model-a".to_owned(),
             status: "succeeded".to_owned(),
             error_code: None,
-            reserved_tokens: 25,
+            max_tokens: 25,
+            currency: Currency::Cny,
+            pricing: ModelPricing {
+                currency: Currency::Cny,
+                input: 2_000_000,
+                output: 8_000_000,
+                cache_creation_input: 2_500_000,
+                cache_read_input: 200_000,
+            },
+            reserved_micros: 400,
+            charged_micros: Some(200),
+            charge_basis: Some("usage".to_owned()),
             usage: TokenUsage {
                 input: Some(10),
                 output: Some(5),
@@ -396,9 +433,18 @@ mod tests {
         assert_eq!(response["page_size"], 20);
         assert_eq!(response["total"], 21);
         let item = &response["items"][0];
-        assert_eq!(item.as_object().expect("usage object").len(), 14);
+        assert_eq!(item.as_object().expect("usage object").len(), 19);
         assert_eq!(item["auth_method"], "api_key");
-        assert_eq!(item["reserved_tokens"], 25);
+        assert_eq!(item["max_tokens"], 25);
+        assert_eq!(item["currency"], "CNY");
+        assert_eq!(item["pricing"]["currency"], "CNY");
+        assert_eq!(
+            item["pricing"]["output_micros_per_million_tokens"],
+            8_000_000
+        );
+        assert_eq!(item["reserved_micros"], 400);
+        assert_eq!(item["charged_micros"], 200);
+        assert_eq!(item["charge_basis"], "usage");
         assert_eq!(item["usage"]["input_tokens"], 10);
         assert_eq!(item["usage"]["output_tokens"], 5);
         assert_eq!(item["usage"]["cache_creation_input_tokens"], 2);

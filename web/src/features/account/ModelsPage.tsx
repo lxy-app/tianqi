@@ -1,5 +1,6 @@
 import { Alert, Card, Descriptions, Empty, Space, Typography } from 'antd';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
+import { formatAmount } from '../../shared/money';
 import { CopyButton } from './CopyButton';
 import { buildMessagesCurl } from './modelsCurl';
 import { useAccountModelsQuery } from './queries';
@@ -45,6 +46,38 @@ function ModelCard({ model }: { model: AccountModel }) {
               label: '请求大小',
               children: `最大 ${formatBytes(model.max_request_bytes)}`,
             },
+            {
+              key: 'pricing-currency',
+              label: '计价币种',
+              children: model.pricing.currency,
+            },
+            {
+              key: 'pricing-output',
+              label: '输出单价（每百万 Token）',
+              children: formatAmount(
+                model.pricing.output_micros_per_million_tokens,
+                model.pricing.currency,
+              ),
+            },
+            {
+              key: 'pricing-input',
+              label: '输入单价（每百万 Token）',
+              children: formatAmount(
+                model.pricing.input_micros_per_million_tokens,
+                model.pricing.currency,
+              ),
+            },
+            {
+              key: 'pricing-cache',
+              label: '缓存单价（写入 / 读取，每百万 Token）',
+              children: `${formatAmount(
+                model.pricing.cache_creation_input_micros_per_million_tokens,
+                model.pricing.currency,
+              )} / ${formatAmount(
+                model.pricing.cache_read_input_micros_per_million_tokens,
+                model.pricing.currency,
+              )}`,
+            },
           ]}
         />
         <div>
@@ -63,7 +96,7 @@ function ModelCard({ model }: { model: AccountModel }) {
               margin: 0,
               padding: 16,
               borderRadius: 8,
-              background: '#f6f8fa',
+              background: 'var(--tq-bg-subtle)',
               fontSize: 12,
             }}
           >

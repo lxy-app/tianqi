@@ -7,7 +7,7 @@ import {
   Descriptions,
   Flex,
   Form,
-  InputNumber,
+  Input,
   Modal,
   Popconfirm,
   Select,
@@ -23,6 +23,8 @@ import { Link, useParams } from 'react-router-dom';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { ApiError, getErrorMessage } from '../../shared/api/errors';
+import { formatAmount, parseSignedMicros } from '../../shared/money';
+import type { Currency } from '../../shared/money';
 import type { Role } from '../auth/types';
 import { useSession } from '../auth/session-context';
 import {
@@ -77,7 +79,8 @@ const auditColumns: TableProps<AuditEvent>['columns'] = [
 ];
 
 interface QuotaOperation {
-  deltaTokens: number;
+  currency: Currency;
+  deltaMicros: number;
   operationId: string;
 }
 
@@ -97,7 +100,8 @@ function UserAccessQuotaSection({
   const userPolicy = useUserApiKeyPolicyQuery(userId);
   const quota = useUserQuotaQuery(userId);
   const [quotaModalOpen, setQuotaModalOpen] = useState(false);
-  const [deltaTokens, setDeltaTokens] = useState<number | null>(null);
+  const [currency, setCurrency] = useState<Currency>('CNY');
+  const [amount, setAmount] = useState('');
   const [deltaError, setDeltaError] = useState<string | null>(null);
   const [operation, setOperation] = useState<QuotaOperation | null>(null);
 
@@ -112,7 +116,8 @@ function UserAccessQuotaSection({
   const quotaMutation = useMutation({
     mutationFn: (nextOperation: QuotaOperation) =>
       adjustUserQuota(userId, {
-        delta_tokens: nextOperation.deltaTokens,
+        currency: nextOperation.currency,
+        delta_micros: nextOperation.deltaMicros,
         operation_id: nextOperation.operationId,
       }),
     retry: false,
@@ -120,7 +125,7 @@ function UserAccessQuotaSection({
       queryClient.setQueryData<AdminQuota>(userQuotaQueryKey(userId), nextQuota);
       setQuotaModalOpen(false);
       setOperation(null);
-      setDeltaTokens(null);
+      setAmount('');
       setDeltaError(null);
       void queryClient.invalidateQueries({
         queryKey: userDetailQueryKey(userId),
@@ -135,29 +140,32 @@ function UserAccessQuotaSection({
 
   const submitQuotaAdjustment = () => {
     if (quotaMutation.isPending) return;
-    if (deltaTokens === null || !Number.isSafeInteger(deltaTokens)) {
-      setDeltaError('请输入安全整数 Token 数。');
+    const deltaMicros = parseSignedMicros(amount);
+    if (deltaMicros === null) {
+      setDeltaError('请输入最多 6 位小数的金额，正数增加，负数扣减。');
       return;
     }
-    if (deltaTokens === 0) {
+    if (deltaMicros === 0) {
       setDeltaError('调额不能为 0；正数增加，负数扣减。');
       return;
     }
     if (
       operation &&
-      operation.deltaTokens !== deltaTokens &&
+      (operation.currency !== currency || operation.deltaMicros !== deltaMicros) &&
       isUnknownQuotaOutcome(quotaMutation.error)
     ) {
       setDeltaError(
-        '上一次调额结果未知，请保持原 Token 数重试；只有完成对账并明确确认新调额后才能更换操作 ID。',
+        '上一次调额结果未知，请保持原币种和金额重试；只有完成对账并明确确认新调额后才能更换操作 ID。',
       );
       return;
     }
     setDeltaError(null);
     const nextOperation =
-      operation?.deltaTokens === deltaTokens
+      operation &&
+      operation.currency === currency &&
+      operation.deltaMicros === deltaMicros
         ? operation
-        : { deltaTokens, operationId: globalThis.crypto.randomUUID() };
+        : { currency, deltaMicros, operationId: globalThis.crypto.randomUUID() };
     setOperation(nextOperation);
     quotaMutation.mutate(nextOperation);
   };
@@ -295,8 +303,8 @@ function UserAccessQuotaSection({
             ) : null}
           </section>
 
-          <section aria-label="Token 额度">
-            <Typography.Title level={5}>Token 额度</Typography.Title>
+          <section aria-label="货币余额">
+            <Typography.Title level={5}>货币余额</Typography.Title>
             {quotaMutation.isSuccess ? (
               <Alert
                 type="success"
@@ -305,34 +313,50 @@ function UserAccessQuotaSection({
               />
             ) : null}
             {quota.isPending ? (
-              <Spin aria-label="正在加载 Token 额度" />
+              <Spin aria-label="正在加载货币余额" />
             ) : quota.isError ? (
               <ApiErrorState
-                title="无法加载 Token 额度"
+                title="无法加载货币余额"
                 error={quota.error}
                 onRetry={() => void quota.refetch()}
               />
             ) : (
-              <Descriptions
-                column={{ xs: 1, sm: 3 }}
-                items={[
-                  {
-                    key: 'balance',
-                    label: '累计余额（balance）',
-                    children: quota.data.balance_tokens,
-                  },
-                  {
-                    key: 'reserved',
-                    label: '已预留（reserved）',
-                    children: quota.data.reserved_tokens,
-                  },
-                  {
-                    key: 'available',
-                    label: '当前可用（available）',
-                    children: quota.data.available_tokens,
-                  },
-                ]}
-              />
+              <Space orientation="vertical" size="small" className="full-width">
+                {quota.data.accounts.map((account) => (
+                  <Descriptions
+                    key={account.currency}
+                    size="small"
+                    title={account.currency}
+                    column={{ xs: 1, sm: 3 }}
+                    items={[
+                      {
+                        key: 'balance',
+                        label: '累计余额',
+                        children: formatAmount(
+                          account.balance_micros,
+                          account.currency,
+                        ),
+                      },
+                      {
+                        key: 'reserved',
+                        label: '已预留',
+                        children: formatAmount(
+                          account.reserved_micros,
+                          account.currency,
+                        ),
+                      },
+                      {
+                        key: 'available',
+                        label: '当前可用',
+                        children: formatAmount(
+                          account.available_micros,
+                          account.currency,
+                        ),
+                      },
+                    ]}
+                  />
+                ))}
+              </Space>
             )}
           </section>
         </Space>
@@ -341,7 +365,7 @@ function UserAccessQuotaSection({
       {canWrite ? (
         <Modal
           open={quotaModalOpen}
-          title="调整用户 Token 额度"
+          title="调整用户余额"
           okText="提交调额"
           cancelText="取消"
           confirmLoading={quotaMutation.isPending}
@@ -393,7 +417,7 @@ function UserAccessQuotaSection({
                             onConfirm={() => {
                               setOperation(null);
                               quotaMutation.reset();
-                              setDeltaTokens(null);
+                              setAmount('');
                               setDeltaError(null);
                             }}
                           >
@@ -406,7 +430,7 @@ function UserAccessQuotaSection({
                     ) : null}
                     {quotaConflict ? (
                       <span>
-                        请核对 operation_id 对应的既有操作；不要修改原操作后重放。修改 Token 数会创建新操作，请先确认本次业务意图。
+                        请核对 operation_id 对应的既有操作；不要修改原操作后重放。修改币种或金额会创建新操作，请先确认本次业务意图。
                       </span>
                     ) : null}
                   </Space>
@@ -414,22 +438,31 @@ function UserAccessQuotaSection({
               />
             ) : null}
             <Form layout="vertical">
+              <Form.Item label="调额币种" required>
+                <Select<Currency>
+                  aria-label="调额币种"
+                  value={currency}
+                  options={[
+                    { value: 'CNY', label: '人民币（CNY）' },
+                    { value: 'USD', label: '美元（USD）' },
+                  ]}
+                  onChange={(value) => setCurrency(value)}
+                />
+              </Form.Item>
               <Form.Item
-                label="调额 Token 数（delta_tokens）"
+                label="调额金额"
                 required
                 validateStatus={deltaError ? 'error' : undefined}
                 help={
                   deltaError ??
-                  '必须是非零安全整数；正数增加余额，负数扣减余额，不涉及金额。'
+                  '以主单位输入，最多 6 位小数；正数增加余额，负数扣减余额。'
                 }
               >
-                <InputNumber
-                  aria-label="调额 Token 数"
-                  value={deltaTokens}
-                  precision={0}
-                  step={1}
-                  className="full-width"
-                  onChange={(value) => setDeltaTokens(value)}
+                <Input
+                  aria-label="调额金额"
+                  value={amount}
+                  inputMode="decimal"
+                  onChange={(event) => setAmount(event.target.value)}
                 />
               </Form.Item>
             </Form>

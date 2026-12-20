@@ -3,7 +3,9 @@ import {
   ArrowLeftOutlined,
   KeyOutlined,
   LogoutOutlined,
+  MoonOutlined,
   PieChartOutlined,
+  SunOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Layout, Menu, Space, Typography } from 'antd';
@@ -12,6 +14,8 @@ import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
 import { getErrorMessage } from '../../shared/api/errors';
 import { redirectToLogin } from '../../shared/api/navigation';
+import { BrandMark } from '../BrandMark';
+import { useTheme } from '../theme-context';
 
 const navigationItems = [
   {
@@ -37,6 +41,7 @@ export function ConsoleLayout() {
   const queryClient = useQueryClient();
   const { message } = AntdApp.useApp();
   const { user } = useSession();
+  const { theme, toggleTheme } = useTheme();
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: () => {
@@ -62,18 +67,28 @@ export function ConsoleLayout() {
           height: 'auto',
           minHeight: 72,
           padding: '12px 24px',
-          borderBottom: '1px solid #edf0f5',
-          background: '#fff',
+          borderBottom: '1px solid var(--tq-border)',
+          background: 'var(--tq-bg-container)',
           lineHeight: 'normal',
         }}
       >
-        <div style={{ flex: '0 0 auto' }}>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            用户控制台
-          </Typography.Title>
-          <Typography.Text type="secondary">
-            {user.display_name || user.email}
-          </Typography.Text>
+        <div
+          style={{
+            display: 'flex',
+            flex: '0 0 auto',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <BrandMark />
+          <div>
+            <Typography.Title level={4} style={{ margin: 0 }}>
+              用户控制台
+            </Typography.Title>
+            <Typography.Text type="secondary">
+              {user.display_name || user.email}
+            </Typography.Text>
+          </div>
         </div>
         <Menu
           aria-label="用户控制台导航"
@@ -89,6 +104,13 @@ export function ConsoleLayout() {
           style={{ flex: '1 1 360px', minWidth: 0, borderBottom: 'none' }}
         />
         <Space wrap>
+          <Button
+            type="text"
+            icon={theme === 'dark' ? <SunOutlined /> : <MoonOutlined />}
+            aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
+            title={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
+            onClick={toggleTheme}
+          />
           {user.roles.length > 0 ? (
             <Button
               icon={<ArrowLeftOutlined />}

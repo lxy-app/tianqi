@@ -40,15 +40,16 @@
 - 管理 API 包含 overview、用户列表/详情、用户状态/角色更新、审计查询，以及模型/Provider/渠道（Channel）/路由资产的分页、详情、创建/编辑直接保存、禁用和本实例快照状态；渠道另有按当前已启用渠道及其 Provider 连接和渠道启用凭证执行的受控模型发现，并可管理多条凭证。`/api/admin/v1/**` 统一要求 PostgreSQL 服务端会话，任一固定管理角色才可进入管理面，用户管理、资产写操作、凭证写操作和模型发现要求 `platform_admin`，审计查询允许 `platform_admin` 或 `auditor`，资产读操作和凭证列表允许任一管理角色。匿名返回 JSON 401，已认证未授权返回 403，未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
 - Dex OIDC Authorization Code + S256 PKCE 已接入；ID Token 固定 RS256，并校验签名、`iss`、`aud`、`exp` 与 nonce。登录事务短时且一次性，并以独立预登录 Cookie 绑定浏览器；回调同时匹配 state 与该 Cookie 的哈希。会话 Cookie 为 HttpOnly/SameSite=Lax，生产必须 Secure；数据库只保存会话 Token 的 SHA-256 哈希。用户禁用、角色变化、最后管理员保护、会话撤销和审计在 PostgreSQL 事务中完成。非回环部署必须通过受控 secret 文件提供数据库 URL 与 Dex client secret。
 - 启用后的 `/docs` 与 `/api-docs/openapi.json` 也要求管理会话；探针保持匿名。当前明确采用仅本地登出，不把原始 ID Token 以 `id_token_hint` 放入 URL；Dex/上游 IdP 会话由其自身管理。
-- `tianqu-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；充值 `amount` 仍是 `String`，单位、精度和范围等待正式 API 契约。
+- `tianqu-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；CLI 尚未接入网关，后端余额单位为 micro（10⁻⁶ 主单位），调额契约是 `currency + delta_micros`。
 - 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQU_*` 环境变量。实际启动需要 `database` 与 `auth` 配置，缺失会在监听前失败，不存在匿名管理面回退。
-- 模型、Provider、渠道和路由资产已使用 PostgreSQL 关系表保存每个资产的一份当前定义，支持创建、编辑直接保存生效、禁用和审计；资产定义或生命周期变更与审计同事务提交，不再存在资产版本、版本差异、发布/人工审核状态、遗留草稿或全局 release。只有模型 ID 可以在编辑时修改并带可选模型名称，模型定义不保存能力标记；Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，不保存 API Key 或凭证状态；渠道保存 Provider 引用、账号/套餐标签和渠道模型目录，不单独保存连接。路由候选绑定渠道及渠道模型，渠道模型引用 Provider 的 `provider_model_id` 并保存实际上游模型名；路由保存要求 Model、渠道、Provider 和渠道模型启用、同租户且引用一致，删除被渠道模型引用的 ProviderModel 返回 `provider_model_in_use`，删除或禁用被启用路由引用的 ChannelModel 返回 `channel_model_in_use`。渠道可保存多条由全局主密钥加密的凭证，新凭证使用 v2 AEAD 绑定渠道名、标签和 Origin，迁移的旧凭证保留 `aad_version=1` 的旧 Provider 名/Origin 绑定；KMS/Vault 托管主密钥仍由后续 Issue 实现。
+- 模型、Provider、渠道和路由资产已使用 PostgreSQL 关系表保存每个资产的一份当前定义，支持创建、编辑直接保存生效、禁用和审计；资产定义或生命周期变更与审计同事务提交，不再存在资产版本、版本差异、发布/人工审核状态、遗留草稿或全局 release。只有模型 ID 可以在编辑时修改并带可选模型名称和必填定价（币种与四档 micro / 每百万 Token 单价，输出单价必须大于 0），模型定义不保存能力标记；Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，不保存 API Key 或凭证状态；渠道保存 Provider 引用、账号/套餐标签和渠道模型目录，不单独保存连接。路由候选绑定渠道及渠道模型，渠道模型引用 Provider 的 `provider_model_id` 并保存实际上游模型名；路由保存要求 Model、渠道、Provider 和渠道模型启用、同租户且引用一致，删除被渠道模型引用的 ProviderModel 返回 `provider_model_in_use`，删除或禁用被启用路由引用的 ChannelModel 返回 `channel_model_in_use`。渠道可保存多条由全局主密钥加密的凭证，新凭证使用 v2 AEAD 绑定渠道名、标签和 Origin，迁移的旧凭证保留 `aad_version=1` 的旧 Provider 名/Origin 绑定；KMS/Vault 托管主密钥仍由后续 Issue 实现。
 - 迁移 `20261217000007_channels.sql` 为每个存量 Provider 创建同名默认渠道，复制供应商模型为渠道模型、迁移路由候选，并将 `provider_credentials` 密文原样复制为默认渠道下 `label='default'`、`aad_version=1` 的凭证；迁移不执行离线解密重绑，旧绑定由 v1 解密路径继续支持。
 - 迁移 `20261217000009_provider_connections.sql` 将既有渠道协议和 Base URL 归并到 Provider；同一 Provider 连接冲突或没有渠道可确定连接时失败，不发明默认值或改写凭证。渠道模型的渠道外键改为单列引用，以支持事务内 Provider 切换和稳定 ChannelModel 身份重绑。
 - 渠道可以修改 `provider_id`，同一次事务必须把保留的 `channel_model_id` 重绑到新 Provider 的 `provider_model_id`，使既有路由候选继续引用稳定身份；未切换 Provider 时该模型绑定不可修改。`route_candidates.channel_model_id` 使用 `ON DELETE SET NULL`。应用层拒绝删除仍被已启用路由引用的 ChannelModel；仅被禁用路由引用时允许删除并将对应绑定置为 NULL，路由在重新编辑或启用前必须重新绑定。Provider Origin 变化会检查其全部渠道的启用凭证，渠道切换至不同 Origin 的 Provider 也执行同等检查。
 - 本地资产快照通过 `READ ONLY REPEATABLE READ` 全量加载，完整校验后原子替换；进程内 watch 通知只加速刷新，周期全量校准保证通知丢失后的收敛。上一良好快照在数据库故障时保留，超过配置的陈旧阈值后失败关闭。快照在渠道或 Provider 禁用时排除对应候选，路由选择返回唯一渠道、渠道模型、有效限制和实际 `upstream_model` 领域执行目标，供 Messages 数据面使用；凭证不在快照中。
-- 管理后台 `/admin/assets` 已提供模型、Provider、渠道、路由标签页的列表、详情、直接编辑保存、禁用和当前实例快照状态；渠道详情提供凭证列表及新增/轮换/禁用，渠道表单支持已保存渠道的模型发现，路由候选按 Provider → 渠道 → 渠道模型级联选择。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权，用户详情提供用户级策略和幂等 Token 调额；无管理角色的 active 用户进入 `/console/models`，可查看本人已授权文本模型、创建/撤销访问密钥并查询额度与用量。写按钮由角色控制展示但服务端授权仍为最终边界；左侧导航按运行观测、模型接入、系统管理分组，桌面折叠 64px。
-- `GET /v1/models` 已实现 Anthropic 兼容的数据面模型目录，复用 OIDC UserInfo 或受控自助 API Key 认证，只返回当前用户组已授权且启用的逻辑模型（`display_name` 取模型名称，未配置时回退为逻辑模型 ID），并支持有界游标分页；`POST /v1/messages` 已实现 Anthropic 兼容 Channel 的文本与工具调用非流式/SSE 转发，以 PostgreSQL 用户组关系逐模型授权，按累计 Token 余额预留/结算并保存调用与账本流水。当前契约和边界见 `docs/messages.md`。OpenAI 上游 Messages 转换、多凭证运行时调度与冷却、自动对账、MCP、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍尚未实现；多租户管理、SCIM 与可配置角色集也不在本期现状内。旧 Provider 模型发现路径已移除；当前没有跨实例可靠通知或集中式快照节点注册表。
+- 管理后台 `/admin/assets` 已提供模型、Provider、渠道、路由标签页的列表、详情、直接编辑保存、禁用和当前实例快照状态；渠道详情提供凭证列表及新增/轮换/禁用，渠道表单支持已保存渠道的模型发现，路由候选按 Provider → 渠道 → 渠道模型级联选择。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权，用户详情提供用户级策略和 `currency + delta_micros` 幂等余额调整；无管理角色的 active 用户进入 `/console/models`，可查看本人已授权文本模型、创建/撤销访问密钥并查询 CNY/USD 余额与用量。写按钮由角色控制展示但服务端授权仍为最终边界；左侧导航按运行观测、模型接入、系统管理分组，桌面折叠 64px。
+- `GET /v1/models` 已实现 Anthropic 兼容的数据面模型目录，复用 OIDC UserInfo 或受控自助 API Key 认证，只返回当前用户组已授权且启用的逻辑模型（`display_name` 取模型名称，未配置时回退为逻辑模型 ID），并支持有界游标分页；`POST /v1/messages` 已实现 Anthropic 兼容 Channel 的文本与工具调用非流式/SSE 转发，以 PostgreSQL 用户组关系逐模型授权，按模型定价币种（CNY/USD）的货币余额预留/结算并保存调用与账本流水。当前契约和边界见 `docs/messages.md`。OpenAI 上游 Messages 转换、多凭证运行时调度与冷却、自动对账、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍尚未实现；多租户管理、SCIM 与可配置角色集也不在本期现状内。旧 Provider 模型发现路径已移除；当前没有跨实例可靠通知或集中式快照节点注册表。
+- MCP 只读 MVP 已实现：管理 REST API/固定 GET Operation、工具与不可变工具版本、服务与不可变 Release、完整组级策略 Release；`POST /mcp/{service}` 使用 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每个 HTTP 请求重新认证并检查当前策略的服务使用授权，每次 `tools/call` 重新检查确切工具版本级的 `tool.invoke`，默认拒绝且显式拒绝优先；`tools/list` 过滤不替代调用授权。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集、固定 Base URL/Path/Query 映射、禁用重定向/代理、受控 DNS、超时和有界响应；执行记录不保存参数或输出。MCP 管理 API 与策略发布已接入 OpenAPI 和审计，当前没有 MCP 管理前端、执行记录查询、上游凭证引用、写工具/审批/幂等/对账、OpenAPI 导入、用户 human/digital 类型、AgentRef、ABAC 参数条件、配额/限流/并发隔离、远程 MCP 聚合或跨节点会话恢复。当前契约和边界见 `docs/mcp.md`。OpenAI 上游 Messages 转换、多凭证运行时调度与冷却、自动对账、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍尚未实现；多租户管理、SCIM 与可配置角色集也不在本期现状内。旧 Provider 模型发现路径已移除；当前没有跨实例可靠通知或集中式快照节点注册表。
 
 新增代码不得擅自改变这些行为。需求确实要求改变时，应同步修改调用方、测试、README、示例配置和本文相关事实。
 
@@ -88,11 +89,15 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 | `application/control/overview.rs` | application query | 接收服务元数据和 ready，返回 `OverviewView`，不依赖 HTTP 或 `AppState` |
 | `domain/identity.rs` | domain | 用户、Principal、固定管理角色与最后平台管理员 invariant，不依赖 Web/DB/Tokio |
 | `domain/asset.rs` + `domain/snapshot.rs` | domain | 模型、Provider、渠道和路由当前定义、启用状态、引用/权重/目标 invariant、完整快照与渠道模型权重选择 |
+| `domain/mcp.rs` + `domain/policy.rs` + `domain/execution.rs` | domain | REST Operation/工具版本/服务 Release 定义、Schema 子集与固定映射、组级默认拒绝策略、工具版本级授权和 MCP 执行状态 |
 | `application/asset/` | application use case + port | 资产/凭证直接保存与禁用事务、渠道模型发现、通知、凭证/上游/目标验证 Port 和快照刷新 |
+| `application/mcp/` | application use case + port | REST API/工具/服务/策略发布、发现与调用编排、执行记录与固定 REST 执行 Port |
 | `application/identity/` | application use case + port | OIDC 登录、会话认证、用户/角色/审计用例；Port 由消费方定义 |
 | `adapter/inbound/http/auth/` | inbound HTTP adapter | 登录/回调/登出、Cookie、认证中间件和写请求同源校验 |
+| `adapter/inbound/http/mcp/` | inbound MCP adapter | Streamable HTTP 会话、数据面认证中间件、MCP 错误映射和工具结果协议转换 |
 | `adapter/outbound/oidc.rs` | outbound OIDC adapter | Dex Discovery、PKCE、Token 协议防腐与 RS256 验证 |
-| `adapter/outbound/postgres/` + `migrations/` | outbound PostgreSQL adapter | SQL、Row 映射、事务、会话撤销、资产/渠道凭证/修订号和审计持久化，含 `channels.sql` 存量迁移 |
+| `adapter/outbound/rest.rs` | outbound REST adapter | 只执行固定 GET Operation；受控 DNS、禁用重定向/代理、超时和有界响应 |
+| `adapter/outbound/postgres/` + `migrations/` | outbound PostgreSQL adapter | SQL、Row 映射、事务、会话撤销、资产/渠道凭证/MCP 版本与策略/执行记录/修订号和审计持久化，含存量迁移 |
 | `adapter/outbound/provider_target.rs` | outbound target validator | Provider 保存、渠道引用和全量校准执行有界 DNS/IP 检查；发现 Client 复用同一地址策略 |
 | `adapter/outbound/credential.rs` + `provider/model_discovery.rs` | outbound credential/provider adapter | 主密钥 AEAD 加解密（v2 渠道绑定、兼容 v1 旧绑定）、按渠道解析数据库凭证、共享 Client、连接时地址校验、固定发现协议与有界响应 |
 | `state.rs` | 进程运行态与部署侧元数据 | 显式保存认证/用户/资产应用服务与不可变快照句柄，不是无边界全局容器 |
@@ -109,7 +114,9 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 快照刷新：通知或周期 tick → AssetSnapshotStore::load_snapshot（只读 Repeatable Read）→ DNS/IP + Domain 完整校验 → 原子替换上一良好快照；失败保留并计算陈旧时间
 数据面模型目录：GET /v1/models → OIDC UserInfo 或受控 API Key → GovernanceService 查询当前用户组已授权且启用的文本逻辑模型 → 有界游标分页 → Anthropic Models List DTO
 Messages：POST /v1/messages → OIDC UserInfo 或受控 API Key → 快照逻辑模型 → 用户组授权 + PostgreSQL 原子余额预留 → 快照选择 ChannelModel → 解密渠道凭证 → Anthropic 兼容固定 operation（文本与工具块）→ 非流式/SSE → 同事务结算与用量流水
-自助与治理：active 会话（自助）或管理角色 → ApiKeyService / GovernanceService → PostgreSQL 授权模型/策略/配额/用量查询，以及策略、授权、额度写入与审计
+MCP 控制面：认证/同源中间件 → McpControlService → Domain/引用与不可变规则 → PostgreSQL 单事务（REST/Operation、工具版本、服务 Release、策略 Release、审计和快照修订号）→ 有界通知
+MCP 数据面：POST /mcp/{service} → OIDC/API Key 认证 + 当前策略 service.use → rmcp 会话 → 每次 tools/call 重新检查 service.use/tool.invoke 与工具版本 → Schema 子集校验 → 固定 GET REST 映射 → 受控 DNS/无重定向执行 → 执行记录与 MCP 结果
+自助与治理：active 会话（自助）或管理角色 → ApiKeyService / GovernanceService → PostgreSQL 授权模型/策略/CNY 与 USD 余额/用量查询，以及策略、授权、余额写入与审计
 登录：GET /auth/login → AuthService → OidcProvider + AuthStore → 一次性登录事务 → Dex 302
 回调：GET /auth/callback → 原子消费 state → Dex code+PKCE 交换 → ID Token 验证 → PostgreSQL JIT/bootstrap + 会话 + 审计事务 → Set-Cookie + 站内 303
 用户更新：认证/同源中间件 → DirectoryService → Domain invariant → UserUpdateTransaction → 状态/角色 + 会话撤销 + 审计同事务提交
@@ -142,7 +149,8 @@ crates/tianqu-gateway/
 │   │   │   └── port.rs             # 仅当领域规则本身需要该端口
 │   │   ├── policy/                 # Principal、授权输入、PolicyRelease 等
 │   │   ├── execution/              # 执行状态、幂等、unknown outcome
-│   │   └── quota/                  # 配额值对象与纯规则
+│   │   ├── pricing.rs              # 币种、模型定价与预留/结算纯规则
+│   │   └── quota/                  # 余额值对象与纯规则
 │   │
 │   ├── application/                # 一个文件围绕一个用例，而非围绕技术类型
 │   │   ├── control/                # 概览、资产和策略管理用例

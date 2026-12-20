@@ -11,7 +11,7 @@ use super::{
     NotificationError,
 };
 use crate::domain::{
-    asset::{AssetDefinition, AssetKind},
+    asset::{AssetDefinition, AssetKind, ProviderBaseUrl},
     snapshot::{AssetSnapshot, SnapshotResolveError},
 };
 
@@ -150,6 +150,21 @@ impl AssetSnapshotService {
                     })?;
             }
         }
+        for rest_api in &data.mcp.rest_apis {
+            if rest_api.disabled {
+                continue;
+            }
+            let target = ProviderBaseUrl::parse(rest_api.base_url.as_str())
+                .map_err(|_| SnapshotRefreshError::Validation)?;
+            self.target_validator
+                .validate(&target)
+                .await
+                .map_err(|error| match error {
+                    ChannelTargetError::Rejected | ChannelTargetError::Unavailable => {
+                        SnapshotRefreshError::Target
+                    }
+                })?;
+        }
         AssetSnapshot::build(data).map_err(|_| SnapshotRefreshError::Validation)
     }
 
@@ -286,7 +301,8 @@ mod tests {
         application::asset::AssetApplicationError,
         domain::{
             asset::ModelDefinition,
-            snapshot::{SnapshotAsset, SnapshotData},
+            pricing::{Currency, ModelPricing},
+            snapshot::{McpSnapshotData, SnapshotAsset, SnapshotData},
         },
     };
 
@@ -351,8 +367,16 @@ mod tests {
                     display_name: None,
                     max_context_tokens: 1000,
                     max_request_bytes: 1024,
+                    pricing: ModelPricing {
+                        currency: Currency::Cny,
+                        input: 1_000_000,
+                        output: 1_000_000,
+                        cache_creation_input: 0,
+                        cache_read_input: 0,
+                    },
                 }),
             }],
+            mcp: McpSnapshotData::default(),
         }
     }
 
@@ -362,6 +386,7 @@ mod tests {
         let (service, store) = service(SnapshotData {
             revision: 1,
             assets: Vec::new(),
+            mcp: McpSnapshotData::default(),
         });
         service.refresh_at(started).await.expect("initial refresh");
         assert_eq!(service.current_at(started).expect("snapshot").revision(), 1);
@@ -383,6 +408,7 @@ mod tests {
         store.replace(SnapshotData {
             revision: 2,
             assets: Vec::new(),
+            mcp: McpSnapshotData::default(),
         });
         service
             .refresh_at(started + time::Duration::seconds(20))
@@ -430,6 +456,7 @@ mod tests {
         let (service, _) = service(SnapshotData {
             revision: 0,
             assets: Vec::new(),
+            mcp: McpSnapshotData::default(),
         });
         assert_eq!(service.current().err(), Some(SnapshotUseError::Unavailable));
         assert_eq!(service.status().health, SnapshotHealth::Unavailable);

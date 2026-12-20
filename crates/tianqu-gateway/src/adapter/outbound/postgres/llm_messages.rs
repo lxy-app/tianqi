@@ -9,9 +9,23 @@ use crate::{
     },
     domain::{
         identity::UserStatus,
-        quota::{TokenAccount, TokenUsage},
+        pricing::{ChargeBasis, Currency, ModelPricing},
+        quota::{MoneyAccount, TokenUsage},
     },
 };
+
+#[derive(sqlx::FromRow)]
+struct CallSettlementRow {
+    user_id: Uuid,
+    reserved_micros: i64,
+    status: String,
+    ended_at: Option<OffsetDateTime>,
+    currency: String,
+    price_input_micros: i64,
+    price_output_micros: i64,
+    price_cache_creation_input_micros: i64,
+    price_cache_read_input_micros: i64,
+}
 
 #[async_trait]
 impl MessageStore for PostgresStore {
@@ -66,40 +80,47 @@ impl MessageStore for PostgresStore {
                 return Err(LlmError::Unauthenticated);
             }
         }
+        if begin.max_tokens <= 0 || begin.reserved_micros <= 0 {
+            return Err(LlmError::InvalidRequest);
+        }
+        let currency = begin.pricing.currency.as_str();
         sqlx::query(
-            "INSERT INTO token_accounts (user_id, updated_at) VALUES ($1, $2)
-             ON CONFLICT (user_id) DO NOTHING",
+            "INSERT INTO money_accounts (user_id, currency, updated_at) VALUES ($1, $2, $3)
+             ON CONFLICT (user_id, currency) DO NOTHING",
         )
         .bind(begin.user_id)
+        .bind(currency)
         .bind(begin.created_at)
         .execute(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
         let current = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT balance_tokens, reserved_tokens FROM token_accounts
-             WHERE user_id = $1 FOR UPDATE",
+            "SELECT balance_micros, reserved_micros FROM money_accounts
+             WHERE user_id = $1 AND currency = $2 FOR UPDATE",
         )
         .bind(begin.user_id)
+        .bind(currency)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
-        let current = TokenAccount {
+        let current = MoneyAccount {
             balance: current.0,
             reserved: current.1,
         };
-        if !current.can_reserve(begin.reserved_tokens) {
+        if !current.can_reserve(begin.reserved_micros) {
             return Err(LlmError::QuotaExceeded);
         }
         let account = sqlx::query_as::<_, (i64, i64)>(
-            "UPDATE token_accounts
-             SET reserved_tokens = reserved_tokens + $2, updated_at = $3
-             WHERE user_id = $1
-               AND balance_tokens - reserved_tokens >= $2
-               AND reserved_tokens + $2 >= 0
-             RETURNING balance_tokens, reserved_tokens",
+            "UPDATE money_accounts
+             SET reserved_micros = reserved_micros + $3, updated_at = $4
+             WHERE user_id = $1 AND currency = $2
+               AND balance_micros - reserved_micros >= $3
+               AND reserved_micros + $3 >= 0
+             RETURNING balance_micros, reserved_micros",
         )
         .bind(begin.user_id)
-        .bind(begin.reserved_tokens)
+        .bind(currency)
+        .bind(begin.reserved_micros)
         .bind(begin.created_at)
         .fetch_optional(&mut *transaction)
         .await
@@ -108,9 +129,14 @@ impl MessageStore for PostgresStore {
         let call_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO message_calls (
                 request_id, user_id, api_key_id, auth_method,
-                logical_model_id, logical_model, status, reserved_tokens,
-                usage_source, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, 'missing', $8)
+                logical_model_id, logical_model, status, max_tokens,
+                currency, price_input_micros, price_output_micros,
+                price_cache_creation_input_micros, price_cache_read_input_micros,
+                reserved_micros, usage_source, created_at
+             ) VALUES (
+                $1, $2, $3, $4, $5, $6, 'pending', $7,
+                $8, $9, $10, $11, $12, $13, 'missing', $14
+             )
              RETURNING id",
         )
         .bind(&begin.request_id)
@@ -119,7 +145,13 @@ impl MessageStore for PostgresStore {
         .bind(begin.auth_method.as_str())
         .bind(begin.model_id)
         .bind(&begin.logical_model)
-        .bind(begin.reserved_tokens)
+        .bind(begin.max_tokens)
+        .bind(currency)
+        .bind(begin.pricing.input)
+        .bind(begin.pricing.output)
+        .bind(begin.pricing.cache_creation_input)
+        .bind(begin.pricing.cache_read_input)
+        .bind(begin.reserved_micros)
         .bind(begin.created_at)
         .fetch_one(&mut *transaction)
         .await
@@ -127,11 +159,12 @@ impl MessageStore for PostgresStore {
         insert_ledger(
             &mut transaction,
             begin.user_id,
+            currency,
             Some(call_id),
             None,
             "reservation",
             0,
-            begin.reserved_tokens,
+            begin.reserved_micros,
             account.0,
             account.1,
             begin.created_at,
@@ -176,8 +209,11 @@ impl MessageStore for PostgresStore {
             .begin()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
-        let call = sqlx::query_as::<_, (Uuid, i64, String, Option<OffsetDateTime>)>(
-            "SELECT user_id, reserved_tokens, status, ended_at FROM message_calls
+        let call = sqlx::query_as::<_, CallSettlementRow>(
+            "SELECT user_id, reserved_micros, status, ended_at, currency,
+                    price_input_micros, price_output_micros,
+                    price_cache_creation_input_micros, price_cache_read_input_micros
+             FROM message_calls
              WHERE id = $1 FOR UPDATE",
         )
         .bind(finish.call_id)
@@ -185,15 +221,15 @@ impl MessageStore for PostgresStore {
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
         .ok_or(LlmError::NotFound)?;
-        if !matches!(call.2.as_str(), "pending" | "unknown") {
+        if !matches!(call.status.as_str(), "pending" | "unknown") {
             transaction
                 .commit()
                 .await
                 .map_err(|_| LlmError::StoreUnavailable)?;
             return Ok(());
         }
-        if call.2 == "unknown"
-            && call.3.is_some()
+        if call.status == "unknown"
+            && call.ended_at.is_some()
             && finish.status == MessageTerminalStatus::Unknown
         {
             transaction
@@ -202,16 +238,19 @@ impl MessageStore for PostgresStore {
                 .map_err(|_| LlmError::StoreUnavailable)?;
             return Ok(());
         }
-        if finish.status != MessageTerminalStatus::Unknown {
-            settle_and_release(&mut transaction, &finish, &call).await?;
-        }
+        let (charged_micros, charge_basis) = if finish.status != MessageTerminalStatus::Unknown {
+            settle_and_release(&mut transaction, &finish, &call).await?
+        } else {
+            (None, None)
+        };
         sqlx::query(
             "UPDATE message_calls
              SET status = $2, error_code = $3,
                  input_tokens = $4, output_tokens = $5,
                  cache_creation_input_tokens = $6, cache_read_input_tokens = $7,
                  usage_source = $8, first_byte_at = $9, ended_at = $10,
-                 ttft_ms = $11, duration_ms = $12
+                 ttft_ms = $11, duration_ms = $12,
+                 charged_micros = $13, charge_basis = $14
              WHERE id = $1",
         )
         .bind(finish.call_id)
@@ -226,6 +265,8 @@ impl MessageStore for PostgresStore {
         .bind(finish.ended_at)
         .bind(optional_i64(finish.ttft_ms)?)
         .bind(optional_i64(finish.duration_ms)?)
+        .bind(charged_micros)
+        .bind(charge_basis)
         .execute(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
@@ -239,51 +280,62 @@ impl MessageStore for PostgresStore {
 async fn settle_and_release(
     transaction: &mut super::PgTransaction,
     finish: &FinishMessage,
-    call: &(Uuid, i64, String, Option<OffsetDateTime>),
-) -> Result<(), LlmError> {
-    let confirmed_total = match finish.usage.confirmed_total() {
-        Some(total) => Some(
-            total
-                .checked_neg()
-                .ok_or(LlmError::InvalidUpstreamResponse)?,
-        ),
-        None => None,
+    call: &CallSettlementRow,
+) -> Result<(Option<i64>, Option<&'static str>), LlmError> {
+    let currency = Currency::from_str(&call.currency).ok_or(LlmError::StoreUnavailable)?;
+    let pricing = ModelPricing {
+        currency,
+        input: call.price_input_micros,
+        output: call.price_output_micros,
+        cache_creation_input: call.price_cache_creation_input_micros,
+        cache_read_input: call.price_cache_read_input_micros,
     };
-    let balance_delta = confirmed_total.unwrap_or(0);
+    let (charge, basis) = pricing
+        .settle(
+            finish.usage,
+            call.reserved_micros,
+            finish.charge_reserved_when_usage_missing(),
+        )
+        .map_err(|_| LlmError::InvalidUpstreamResponse)?;
+    let balance_delta = charge
+        .checked_neg()
+        .ok_or(LlmError::InvalidUpstreamResponse)?;
     let account = sqlx::query_as::<_, (i64, i64)>(
-        "UPDATE token_accounts
-         SET balance_tokens = balance_tokens + $2,
-             reserved_tokens = reserved_tokens - $3,
-             updated_at = $4
-         WHERE user_id = $1 AND reserved_tokens >= $3
-         RETURNING balance_tokens, reserved_tokens",
+        "UPDATE money_accounts
+         SET balance_micros = balance_micros + $3,
+             reserved_micros = reserved_micros - $4,
+             updated_at = $5
+         WHERE user_id = $1 AND currency = $2 AND reserved_micros >= $4
+         RETURNING balance_micros, reserved_micros",
     )
-    .bind(call.0)
+    .bind(call.user_id)
+    .bind(currency.as_str())
     .bind(balance_delta)
-    .bind(call.1)
+    .bind(call.reserved_micros)
     .bind(finish.ended_at)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| LlmError::StoreUnavailable)?
     .ok_or(LlmError::Conflict)?;
-    let kind = if confirmed_total.is_some() {
-        "settlement"
-    } else {
-        "release"
+    let kind = match basis {
+        ChargeBasis::Usage | ChargeBasis::Reservation => "settlement",
+        ChargeBasis::None => "release",
     };
     insert_ledger(
         transaction,
-        call.0,
+        call.user_id,
+        currency.as_str(),
         Some(finish.call_id),
         None,
         kind,
         balance_delta,
-        -call.1,
+        -call.reserved_micros,
         account.0,
         account.1,
         finish.ended_at,
     )
-    .await
+    .await?;
+    Ok((Some(charge), Some(basis.as_str())))
 }
 
 fn usage_source(usage: TokenUsage) -> &'static str {
@@ -305,6 +357,7 @@ fn optional_i64(value: Option<u64>) -> Result<Option<i64>, LlmError> {
 async fn insert_ledger(
     transaction: &mut super::PgTransaction,
     user_id: Uuid,
+    currency: &str,
     call_id: Option<Uuid>,
     adjustment_id: Option<Uuid>,
     kind: &str,
@@ -315,12 +368,14 @@ async fn insert_ledger(
     created_at: OffsetDateTime,
 ) -> Result<(), LlmError> {
     sqlx::query(
-        "INSERT INTO token_ledger (
-            user_id, message_call_id, quota_adjustment_id, kind,
-            balance_delta, reserved_delta, balance_after, reserved_after, created_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO money_ledger (
+            user_id, currency, message_call_id, balance_adjustment_id, kind,
+            balance_delta_micros, reserved_delta_micros,
+            balance_after_micros, reserved_after_micros, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(user_id)
+    .bind(currency)
     .bind(call_id)
     .bind(adjustment_id)
     .bind(kind)
@@ -361,11 +416,24 @@ mod tests {
 
     #[derive(Debug, Eq, PartialEq, sqlx::FromRow)]
     struct LedgerEntry {
+        currency: String,
         kind: String,
-        balance_delta: i64,
-        reserved_delta: i64,
-        balance_after: i64,
-        reserved_after: i64,
+        balance_delta_micros: i64,
+        reserved_delta_micros: i64,
+        balance_after_micros: i64,
+        reserved_after_micros: i64,
+    }
+
+    const USD_BALANCE: i64 = 12_345;
+
+    fn pricing() -> ModelPricing {
+        ModelPricing {
+            currency: Currency::Cny,
+            input: 2_000_000,
+            output: 8_000_000,
+            cache_creation_input: 2_500_000,
+            cache_read_input: 200_000,
+        }
     }
 
     impl TestDatabase {
@@ -421,16 +489,19 @@ mod tests {
             .fetch_one(&self.store.pool)
             .await
             .expect("insert test user");
-            sqlx::query(
-                "INSERT INTO token_accounts (
-                    user_id, balance_tokens, reserved_tokens, updated_at
-                 ) VALUES ($1, $2, 0, NOW())",
-            )
-            .bind(user_id)
-            .bind(balance)
-            .execute(&self.store.pool)
-            .await
-            .expect("insert token account");
+            for (currency, amount) in [("CNY", balance), ("USD", USD_BALANCE)] {
+                sqlx::query(
+                    "INSERT INTO money_accounts (
+                        user_id, currency, balance_micros, reserved_micros, updated_at
+                     ) VALUES ($1, $2, $3, 0, NOW())",
+                )
+                .bind(user_id)
+                .bind(currency)
+                .bind(amount)
+                .execute(&self.store.pool)
+                .await
+                .expect("insert money account");
+            }
             let group_id = sqlx::query_scalar::<_, Uuid>(
                 "INSERT INTO \"groups\" (tenant_id, name, created_at)
                  SELECT id, $1, NOW() FROM tenants WHERE slug = 'default'
@@ -461,8 +532,10 @@ mod tests {
             .expect("insert model asset");
             sqlx::query(
                 "INSERT INTO model_assets (
-                    asset_id, max_context_tokens, max_request_bytes
-                 ) VALUES ($1, 32000, 1048576)",
+                    asset_id, max_context_tokens, max_request_bytes,
+                    pricing_currency, price_input_micros, price_output_micros,
+                    price_cache_creation_input_micros, price_cache_read_input_micros
+                 ) VALUES ($1, 32000, 1048576, 'CNY', 2000000, 8000000, 2500000, 200000)",
             )
             .bind(model_id)
             .execute(&self.store.pool)
@@ -496,7 +569,7 @@ mod tests {
         }
     }
 
-    fn begin(fixture: &Fixture, request_id: &str, reserved_tokens: i64) -> BeginMessage {
+    fn begin(fixture: &Fixture, request_id: &str, reserved_micros: i64) -> BeginMessage {
         BeginMessage {
             request_id: request_id.to_owned(),
             user_id: fixture.user_id,
@@ -504,7 +577,9 @@ mod tests {
             api_key_id: None,
             model_id: fixture.model_id,
             logical_model: "test-chat".to_owned(),
-            reserved_tokens,
+            max_tokens: 1000,
+            pricing: pricing(),
+            reserved_micros,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -527,34 +602,55 @@ mod tests {
         }
     }
 
-    async fn account(database: &TestDatabase, user_id: Uuid) -> (i64, i64) {
+    async fn account(database: &TestDatabase, user_id: Uuid, currency: &str) -> (i64, i64) {
         sqlx::query_as::<_, (i64, i64)>(
-            "SELECT balance_tokens, reserved_tokens FROM token_accounts WHERE user_id = $1",
+            "SELECT balance_micros, reserved_micros FROM money_accounts
+             WHERE user_id = $1 AND currency = $2",
         )
         .bind(user_id)
+        .bind(currency)
         .fetch_one(&database.store.pool)
         .await
-        .expect("read token account")
+        .expect("read money account")
     }
 
     async fn ledger(database: &TestDatabase, call_id: Uuid) -> Vec<LedgerEntry> {
         sqlx::query_as::<_, LedgerEntry>(
-            "SELECT kind, balance_delta, reserved_delta, balance_after, reserved_after
-             FROM token_ledger WHERE message_call_id = $1
+            "SELECT currency, kind, balance_delta_micros, reserved_delta_micros,
+                    balance_after_micros, reserved_after_micros
+             FROM money_ledger WHERE message_call_id = $1
              ORDER BY created_at, id",
         )
         .bind(call_id)
         .fetch_all(&database.store.pool)
         .await
-        .expect("read token ledger")
+        .expect("read money ledger")
     }
 
     async fn persisted_call(
         database: &TestDatabase,
         call_id: Uuid,
-    ) -> (String, Option<i64>, Option<i64>, String) {
-        sqlx::query_as::<_, (String, Option<i64>, Option<i64>, String)>(
-            "SELECT status, input_tokens, output_tokens, usage_source
+    ) -> (
+        String,
+        Option<i64>,
+        Option<i64>,
+        String,
+        Option<i64>,
+        Option<String>,
+    ) {
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                Option<i64>,
+                Option<i64>,
+                String,
+                Option<i64>,
+                Option<String>,
+            ),
+        >(
+            "SELECT status, input_tokens, output_tokens, usage_source,
+                    charged_micros, charge_basis
              FROM message_calls WHERE id = $1",
         )
         .bind(call_id)
@@ -563,16 +659,23 @@ mod tests {
         .expect("read message call")
     }
 
+    const USAGE: TokenUsage = TokenUsage {
+        input: Some(50_000),
+        output: Some(20_000),
+        cache_creation_input: None,
+        cache_read_input: None,
+    };
+
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
     async fn concurrent_reservations_allow_one_winner_and_settlement_is_idempotent() {
         let database = TestDatabase::new().await;
-        let fixture = database.fixture(100).await;
+        let fixture = database.fixture(1_000_000).await;
         let barrier = Arc::new(Barrier::new(2));
         let first = {
             let store = database.store.clone();
             let barrier = barrier.clone();
-            let begin = begin(&fixture, "req-concurrent-first", 60);
+            let begin = begin(&fixture, "req-concurrent-first", 600_000);
             async move {
                 barrier.wait().await;
                 store.begin_message(begin).await
@@ -581,7 +684,7 @@ mod tests {
         let second = {
             let store = database.store.clone();
             let barrier = barrier.clone();
-            let begin = begin(&fixture, "req-concurrent-second", 60);
+            let begin = begin(&fixture, "req-concurrent-second", 600_000);
             async move {
                 barrier.wait().await;
                 store.begin_message(begin).await
@@ -595,58 +698,64 @@ mod tests {
                 panic!("expected one reservation and one quota error: {first:?}, {second:?}")
             }
         };
-        assert_eq!(account(&database, fixture.user_id).await, (100, 60));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (1_000_000, 600_000)
+        );
 
         let ended_at = OffsetDateTime::now_utc();
-        let finish = || {
-            finish(
-                call_id,
-                MessageTerminalStatus::Succeeded,
-                TokenUsage {
-                    input: Some(50),
-                    output: Some(20),
-                    ..TokenUsage::default()
-                },
-                ended_at,
-            )
-        };
+        let finish = || finish(call_id, MessageTerminalStatus::Succeeded, USAGE, ended_at);
         database
             .store
             .finish_message(finish())
             .await
             .expect("settle confirmed usage");
-        assert_eq!(account(&database, fixture.user_id).await, (30, 0));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (740_000, 0)
+        );
+        assert_eq!(
+            account(&database, fixture.user_id, "USD").await,
+            (USD_BALANCE, 0)
+        );
         database
             .store
             .finish_message(finish())
             .await
             .expect("replay identical finish");
-        assert_eq!(account(&database, fixture.user_id).await, (30, 0));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (740_000, 0)
+        );
         assert_eq!(
             persisted_call(&database, call_id).await,
             (
                 "succeeded".to_owned(),
-                Some(50),
-                Some(20),
-                "provider".to_owned()
+                Some(50_000),
+                Some(20_000),
+                "provider".to_owned(),
+                Some(260_000),
+                Some("usage".to_owned())
             )
         );
         assert_eq!(
             ledger(&database, call_id).await,
             vec![
                 LedgerEntry {
+                    currency: "CNY".to_owned(),
                     kind: "reservation".to_owned(),
-                    balance_delta: 0,
-                    reserved_delta: 60,
-                    balance_after: 100,
-                    reserved_after: 60,
+                    balance_delta_micros: 0,
+                    reserved_delta_micros: 600_000,
+                    balance_after_micros: 1_000_000,
+                    reserved_after_micros: 600_000,
                 },
                 LedgerEntry {
+                    currency: "CNY".to_owned(),
                     kind: "settlement".to_owned(),
-                    balance_delta: -70,
-                    reserved_delta: -60,
-                    balance_after: 30,
-                    reserved_after: 0,
+                    balance_delta_micros: -260_000,
+                    reserved_delta_micros: -600_000,
+                    balance_after_micros: 740_000,
+                    reserved_after_micros: 0,
                 },
             ]
         );
@@ -657,10 +766,10 @@ mod tests {
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
     async fn unknown_holds_reservation_until_final_overdraw_settlement() {
         let database = TestDatabase::new().await;
-        let fixture = database.fixture(65).await;
+        let fixture = database.fixture(250_000).await;
         let call_id = database
             .store
-            .begin_message(begin(&fixture, "req-overdraw", 60))
+            .begin_message(begin(&fixture, "req-overdraw", 200_000))
             .await
             .expect("reserve within remaining balance");
         for _ in 0..2 {
@@ -674,7 +783,10 @@ mod tests {
                 ))
                 .await
                 .expect("record and replay unknown without releasing the reservation");
-            assert_eq!(account(&database, fixture.user_id).await, (65, 60));
+            assert_eq!(
+                account(&database, fixture.user_id, "CNY").await,
+                (250_000, 200_000)
+            );
         }
         assert_eq!(ledger(&database, call_id).await.len(), 1);
         database
@@ -682,35 +794,37 @@ mod tests {
             .finish_message(finish(
                 call_id,
                 MessageTerminalStatus::Succeeded,
-                TokenUsage {
-                    input: Some(50),
-                    output: Some(20),
-                    ..TokenUsage::default()
-                },
+                USAGE,
                 OffsetDateTime::now_utc(),
             ))
             .await
             .expect("allow final settlement to overdraw");
-        assert_eq!(account(&database, fixture.user_id).await, (-5, 0));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (-10_000, 0)
+        );
         let next = database
             .store
-            .begin_message(begin(&fixture, "req-after-overdraw", 60))
+            .begin_message(begin(&fixture, "req-after-overdraw", 200_000))
             .await;
         assert!(matches!(next, Err(LlmError::QuotaExceeded)));
-        assert_eq!(account(&database, fixture.user_id).await, (-5, 0));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (-10_000, 0)
+        );
         database.cleanup().await;
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
-    async fn missing_usage_releases_reservation_and_revoked_grant_forbids_begin() {
+    async fn missing_usage_without_output_releases_and_revoked_grant_forbids_begin() {
         let database = TestDatabase::new().await;
-        let fixture = database.fixture(100).await;
+        let fixture = database.fixture(1_000_000).await;
         let call_id = database
             .store
-            .begin_message(begin(&fixture, "req-missing-usage", 60))
+            .begin_message(begin(&fixture, "req-missing-usage", 600_000))
             .await
-            .expect("reserve tokens");
+            .expect("reserve");
         database
             .store
             .finish_message(finish(
@@ -721,27 +835,39 @@ mod tests {
             ))
             .await
             .expect("release reservation without confirmed usage");
-        assert_eq!(account(&database, fixture.user_id).await, (100, 0));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (1_000_000, 0)
+        );
         assert_eq!(
             persisted_call(&database, call_id).await,
-            ("incomplete".to_owned(), None, None, "missing".to_owned())
+            (
+                "incomplete".to_owned(),
+                None,
+                None,
+                "missing".to_owned(),
+                Some(0),
+                Some("none".to_owned())
+            )
         );
         assert_eq!(
             ledger(&database, call_id).await,
             vec![
                 LedgerEntry {
+                    currency: "CNY".to_owned(),
                     kind: "reservation".to_owned(),
-                    balance_delta: 0,
-                    reserved_delta: 60,
-                    balance_after: 100,
-                    reserved_after: 60,
+                    balance_delta_micros: 0,
+                    reserved_delta_micros: 600_000,
+                    balance_after_micros: 1_000_000,
+                    reserved_after_micros: 600_000,
                 },
                 LedgerEntry {
+                    currency: "CNY".to_owned(),
                     kind: "release".to_owned(),
-                    balance_delta: 0,
-                    reserved_delta: -60,
-                    balance_after: 100,
-                    reserved_after: 0,
+                    balance_delta_micros: 0,
+                    reserved_delta_micros: -600_000,
+                    balance_after_micros: 1_000_000,
+                    reserved_after_micros: 0,
                 },
             ]
         );
@@ -754,7 +880,7 @@ mod tests {
             .expect("revoke model grant");
         let revoked = database
             .store
-            .begin_message(begin(&fixture, "req-after-revoke", 60))
+            .begin_message(begin(&fixture, "req-after-revoke", 600_000))
             .await;
         assert!(matches!(revoked, Err(LlmError::Forbidden)));
         database.cleanup().await;
@@ -762,53 +888,132 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
+    async fn missing_usage_charges_the_reservation_only_after_output_or_completion() {
+        let database = TestDatabase::new().await;
+        for (status, delivered, expected_charge, expected_basis) in [
+            (
+                MessageTerminalStatus::Succeeded,
+                false,
+                600_000,
+                "reservation",
+            ),
+            (
+                MessageTerminalStatus::Incomplete,
+                true,
+                600_000,
+                "reservation",
+            ),
+            (MessageTerminalStatus::Incomplete, false, 0, "none"),
+            (MessageTerminalStatus::Failed, true, 0, "none"),
+        ] {
+            let fixture = database.fixture(1_000_000).await;
+            let call_id = database
+                .store
+                .begin_message(begin(&fixture, "req-missing-usage", 600_000))
+                .await
+                .expect("reserve");
+            let mut finish = finish(
+                call_id,
+                status,
+                TokenUsage::default(),
+                OffsetDateTime::now_utc(),
+            );
+            finish.first_byte_at = delivered.then_some(finish.ended_at);
+            database
+                .store
+                .finish_message(finish)
+                .await
+                .expect("settle missing usage");
+            assert_eq!(
+                account(&database, fixture.user_id, "CNY").await,
+                (1_000_000 - expected_charge, 0),
+                "{status:?} delivered={delivered}"
+            );
+            assert_eq!(
+                persisted_call(&database, call_id).await,
+                (
+                    status.as_str().to_owned(),
+                    None,
+                    None,
+                    "missing".to_owned(),
+                    Some(expected_charge),
+                    Some(expected_basis.to_owned())
+                ),
+                "{status:?} delivered={delivered}"
+            );
+        }
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQU_TEST_DATABASE_URL"]
     async fn quota_adjustment_replay_is_idempotent_and_delta_change_conflicts() {
         let database = TestDatabase::new().await;
-        let fixture = database.fixture(100).await;
+        let fixture = database.fixture(100_000).await;
         let operation_id = Uuid::new_v4();
         let created_at = OffsetDateTime::now_utc();
-        let adjustment = |delta: i64, request_id: &str| QuotaAdjustment {
-            actor_user_id: fixture.user_id,
-            target_user_id: fixture.user_id,
-            operation_id,
-            delta,
-            request_id: request_id.to_owned(),
-            created_at,
-        };
+        let adjustment =
+            |currency: Currency, delta_micros: i64, request_id: &str| QuotaAdjustment {
+                actor_user_id: fixture.user_id,
+                target_user_id: fixture.user_id,
+                operation_id,
+                currency,
+                delta_micros,
+                request_id: request_id.to_owned(),
+                created_at,
+            };
         let adjusted = database
             .store
-            .adjust_quota(adjustment(25, "req-quota-adjust"))
+            .adjust_quota(adjustment(Currency::Cny, 25_000, "req-quota-adjust"))
             .await
             .expect("apply quota adjustment");
-        assert_eq!((adjusted.balance, adjusted.reserved), (125, 0));
+        assert_eq!(adjusted.len(), 2);
+        assert_eq!(adjusted[0].currency, Currency::Cny);
+        assert_eq!((adjusted[0].balance, adjusted[0].reserved), (125_000, 0));
+        assert_eq!(
+            (adjusted[1].balance, adjusted[1].reserved),
+            (USD_BALANCE, 0)
+        );
         let replayed = database
             .store
-            .adjust_quota(adjustment(25, "req-quota-replay"))
+            .adjust_quota(adjustment(Currency::Cny, 25_000, "req-quota-replay"))
             .await
             .expect("replay identical adjustment");
-        assert_eq!((replayed.balance, replayed.reserved), (125, 0));
+        assert_eq!((replayed[0].balance, replayed[0].reserved), (125_000, 0));
         let conflict = database
             .store
-            .adjust_quota(adjustment(30, "req-quota-conflict"))
+            .adjust_quota(adjustment(Currency::Cny, 30_000, "req-quota-conflict"))
             .await;
         assert!(matches!(conflict, Err(LlmError::Conflict)));
-        assert_eq!(account(&database, fixture.user_id).await, (125, 0));
+        let currency_conflict = database
+            .store
+            .adjust_quota(adjustment(Currency::Usd, 25_000, "req-quota-currency"))
+            .await;
+        assert!(matches!(currency_conflict, Err(LlmError::Conflict)));
+        assert_eq!(
+            account(&database, fixture.user_id, "CNY").await,
+            (125_000, 0)
+        );
+        assert_eq!(
+            account(&database, fixture.user_id, "USD").await,
+            (USD_BALANCE, 0)
+        );
 
         let adjustments = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM quota_adjustments
+            "SELECT count(*) FROM balance_adjustments
              WHERE user_id = $1 AND operation_id = $2",
         )
         .bind(fixture.user_id)
         .bind(operation_id)
         .fetch_one(&database.store.pool)
         .await
-        .expect("count quota adjustments");
+        .expect("count balance adjustments");
         let ledger_entries = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM token_ledger ledger
-             JOIN quota_adjustments adjustment
-               ON adjustment.id = ledger.quota_adjustment_id
+            "SELECT count(*) FROM money_ledger ledger
+             JOIN balance_adjustments adjustment
+               ON adjustment.id = ledger.balance_adjustment_id
              WHERE adjustment.user_id = $1 AND adjustment.operation_id = $2
-               AND ledger.kind = 'adjustment'",
+               AND ledger.kind = 'adjustment' AND ledger.currency = 'CNY'",
         )
         .bind(fixture.user_id)
         .bind(operation_id)
@@ -817,7 +1022,7 @@ mod tests {
         .expect("count adjustment ledger entries");
         let audits = sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM audit_events
-             WHERE event_type = 'quota.adjust' AND subject_user_id = $1",
+             WHERE event_type = 'balance.adjust' AND subject_user_id = $1",
         )
         .bind(fixture.user_id)
         .fetch_one(&database.store.pool)
