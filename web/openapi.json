@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Tianqu AI Gateway API",
-    "description": "HTTP APIs exposed by the Tianqu AI Gateway control plane and Anthropic-compatible data plane.",
+    "title": "Tianqi AI Gateway API",
+    "description": "HTTP APIs exposed by the Tianqi AI Gateway control plane and Anthropic-compatible data plane.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"

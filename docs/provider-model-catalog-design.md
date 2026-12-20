@@ -20,7 +20,7 @@
 
 ### 2.1 当前代码事实
 
-- Provider 当前定义包含显示名称、唯一 `protocol`、固定 `base_url` 和上游模型目录，不包含 API Key 或凭证状态。[asset.rs](../crates/tianqu-gateway/src/domain/asset.rs) 与 [DTO](../crates/tianqu-gateway/src/adapter/inbound/http/control/assets/dto.rs)。
+- Provider 当前定义包含显示名称、唯一 `protocol`、固定 `base_url` 和上游模型目录，不包含 API Key 或凭证状态。[asset.rs](../crates/tianqi-gateway/src/domain/asset.rs) 与 [DTO](../crates/tianqi-gateway/src/adapter/inbound/http/control/assets/dto.rs)。
 - 渠道资产只包含 `provider_id`、账号/套餐标签和有序渠道模型；渠道模型保存稳定的 `channel_model_id`、`provider_model_id`、实际 `upstream_model`、禁用状态和位置。一个渠道可以有多个加密凭证，标签在渠道内唯一。
 - 已保存渠道可以切换 Provider；切换时允许保留 `channel_model_id` 并显式重绑目标 Provider 当前目录中的 `provider_model_id`，未切换 Provider 时该绑定不可修改。
 - 路由候选引用渠道和该渠道当前目录中的 `channel_model_id`，保存时要求相关资产启用、同租户且引用一致。
@@ -90,7 +90,7 @@
 
 ### 3.4 安全前置：发现使用 Channel 当前 Provider 的已保存连接
 
-参考图允许在新建表单里直接填 API Key 并发现。天衢不允许把任意表单 URL 和未保存的 Key 直接发到上游，因此第一阶段采用以下边界：
+参考图允许在新建表单里直接填 API Key 并发现。天启不允许把任意表单 URL 和未保存的 Key 直接发到上游，因此第一阶段采用以下边界：
 
 - **发现只对已保存且启用的 Channel 可用，并要求其当前 Provider 也已启用且已保存唯一连接**；
 - 渠道凭证通过渠道凭证 API 创建并加密入库，保存后才发现按钮/API 可用；
@@ -115,7 +115,7 @@
 
 ```text
 ┌──────────────────────────┐
-│ [天] 天衢 AI 网关         │
+│ [天] 天启 AI 网关         │
 │      管理控制面           │
 │                          │
 │ 运行观测                  │  ← 分组标题，不可点击

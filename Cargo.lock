@@ -3021,14 +3021,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "tianqu-cli"
+name = "tianqi-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
 ]
 
 [[package]]
-name = "tianqu-gateway"
+name = "tianqi-gateway"
 version = "0.1.0"
 dependencies = [
  "async-stream",

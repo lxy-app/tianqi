@@ -4,7 +4,7 @@
 listen_addr = "127.0.0.1:9090"
 
 [logging]
-filter = "tianqu_gateway=info,tower_http=info"
+filter = "tianqi_gateway=info,tower_http=info"
 # Human-readable locally; use "json" for machine parsing in deployment.
 format = "pretty"
 
@@ -19,22 +19,22 @@ refresh_interval_seconds = 30
 max_staleness_seconds = 120
 
 # Optional global master key used to encrypt Channel API Keys at rest in PostgreSQL.
-# Generate once with: openssl rand -base64 32 > /run/secrets/tianqu-provider-master-key
+# Generate once with: openssl rand -base64 32 > /run/secrets/tianqi-provider-master-key
 # Channel API Keys are entered in the admin UI and never returned by the API.
 # Replacing this key makes previously stored ciphertext unreadable; re-enter Keys after rotation.
 # [credentials]
-# master_key_file = "/run/secrets/tianqu-provider-master-key"
+# master_key_file = "/run/secrets/tianqi-provider-master-key"
 
 [database]
 # Local PostgreSQL only; use deployment-specific secret injection for real credentials.
-url = "postgres://tianqu:tianqu@127.0.0.1:5432/tianqu"
-# Non-loopback deployments must instead use: url_file = "/run/secrets/tianqu-database-url"
+url = "postgres://tianqi:tianqi@127.0.0.1:5432/tianqi"
+# Non-loopback deployments must instead use: url_file = "/run/secrets/tianqi-database-url"
 max_connections = 10
 
 [auth]
 # Dex issuer and the local confidential client registered in Dex.
 issuer = "http://127.0.0.1:5556/dex"
-client_id = "tianqu-local"
+client_id = "tianqi-local"
 client_secret = "local-dex-client-secret"
 # Non-loopback deployments must instead use: client_secret_file = "/run/secrets/dex-client-secret"
 # Vite proxies /api and /auth to the gateway in local development.

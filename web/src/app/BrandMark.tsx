@@ -12,7 +12,7 @@ export function BrandMark({ className, size = 36 }: BrandMarkProps) {
   return (
     <img
       className={logoClass}
-      src={theme === 'dark' ? '/TianQi-Dark.png' : '/TianQi-Light.png'}
+      src={theme === 'dark' ? '/Tianqi-Dark.png' : '/Tianqi-Light.png'}
       alt=""
       width={size}
       height={size}

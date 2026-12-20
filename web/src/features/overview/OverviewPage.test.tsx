@@ -5,7 +5,7 @@ import { OverviewPage } from './OverviewPage';
 import type { Overview } from './types';
 
 const overview: Overview = {
-  service: 'tianqu-ai-gateway',
+  service: 'tianqi-ai-gateway',
   version: '0.1.0',
   status: 'engineering-baseline',
   ready: true,
@@ -28,7 +28,7 @@ describe('OverviewPage', () => {
 
     renderWithProviders(<OverviewPage />);
 
-    expect(await screen.findByText('tianqu-ai-gateway')).toBeInTheDocument();
+    expect(await screen.findByText('tianqi-ai-gateway')).toBeInTheDocument();
     expect(screen.getByText('0.1.0')).toBeInTheDocument();
     expect(screen.getByText('服务已就绪')).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith(

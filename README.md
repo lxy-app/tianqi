@@ -1,12 +1,12 @@
-# 天衢 AI 网关
+# 天启 AI 网关
 
-天衢 AI 网关是统一模型 Provider 与企业 REST 能力接入的中间件项目。本仓库依据[总体设计](rust-ai-gateway-design.md)建设，当前已具备 Dex OIDC 管理面认证、用户管理、Anthropic Messages 协议兼容的数据面最小闭环，以及受控的 MCP 只读 MVP（Streamable HTTP、固定 GET REST 映射、默认拒绝的组级服务和工具版本授权、运行时快照与执行记录）。这不代表写工具审批、上游凭证注入、Casbin 业务授权或完整生产安全能力已经完成。
+天启 AI 网关是统一模型 Provider 与企业 REST 能力接入的中间件项目。本仓库依据[总体设计](rust-ai-gateway-design.md)建设，当前已具备 Dex OIDC 管理面认证、用户管理、Anthropic Messages 协议兼容的数据面最小闭环，以及受控的 MCP 只读 MVP（Streamable HTTP、固定 GET REST 映射、默认拒绝的组级服务和工具版本授权、运行时快照与执行记录）。这不代表写工具审批、上游凭证注入、Casbin 业务授权或完整生产安全能力已经完成。
 
 架构分层、依赖方向、代码落位和变更检查清单见[架构与 AI 编码规范](docs/architecture.md)；AI Agent 从仓库根目录的 [AGENTS.md](AGENTS.md) 进入并遵循对应约束。Dex 配置、PostgreSQL、首管理员初始化、生产构建、Nginx/systemd 部署和上线验收见[部署与 Dex 配置指南](docs/deployment.md)。
 
 ## 当前范围
 
-- Cargo workspace 包含 `tianqu-gateway` 服务与 `tianqu-cli` 命令行工具。
+- Cargo workspace 包含 `tianqi-gateway` 服务与 `tianqi-cli` 命令行工具。
 - 网关使用 Rust 2024 + Tokio + Axum，基于 `config-rs` 加载 TOML 配置并记录结构化 `tracing` 日志，支持 `pretty` 与 `json` 输出。
 - CLI 编译产物名为 `tq`，当前仅提供命令解析与未实现占位分发。
 - 服务信息、存活探针和就绪探针。
@@ -33,16 +33,16 @@
 cp config.example.toml config.toml
 # 如需保存或使用渠道（Channel）上游凭证，生成一次全局主密钥并在 config.toml 中配置
 # [credentials]
-# master_key_file = "target/dev-secrets/tianqu-provider-master-key"
+# master_key_file = "target/dev-secrets/tianqi-provider-master-key"
 mkdir -p target/dev-secrets
-openssl rand -base64 32 > target/dev-secrets/tianqu-provider-master-key
-chmod 600 target/dev-secrets/tianqu-provider-master-key
+openssl rand -base64 32 > target/dev-secrets/tianqi-provider-master-key
+chmod 600 target/dev-secrets/tianqi-provider-master-key
 cargo run
 ```
 
-workspace 默认成员为 `tianqu-gateway`，因此根目录的 `cargo run` 仍启动网关，也可显式执行 `cargo run -p tianqu-gateway`。
+workspace 默认成员为 `tianqi-gateway`，因此根目录的 `cargo run` 仍启动网关，也可显式执行 `cargo run -p tianqi-gateway`。
 
-示例配置监听 `127.0.0.1:9090`，并假设本地 PostgreSQL 与 Dex 分别监听 `127.0.0.1:5432`、`127.0.0.1:5556`。启动前必须创建示例数据库、注册 Dex 机密客户端，并把 `auth.bootstrap_subject` 替换为首个管理员的真实 Dex `sub`；示例 secret 仅用于本机开发。服务启动时自动执行 `crates/tianqu-gateway/migrations/`，数据库连接、迁移或 Dex Discovery 失败会阻止启动，不会退回匿名模式。
+示例配置监听 `127.0.0.1:9090`，并假设本地 PostgreSQL 与 Dex 分别监听 `127.0.0.1:5432`、`127.0.0.1:5556`。启动前必须创建示例数据库、注册 Dex 机密客户端，并把 `auth.bootstrap_subject` 替换为首个管理员的真实 Dex `sub`；示例 secret 仅用于本机开发。服务启动时自动执行 `crates/tianqi-gateway/migrations/`，数据库连接、迁移或 Dex Discovery 失败会阻止启动，不会退回匿名模式。
 
 Dex 客户端的精确回调地址为 `<auth.public_origin>/auth/callback`，本地示例即 `http://127.0.0.1:5173/auth/callback`，需要 scopes `openid profile email groups`。建议 Dex 2.46+ 强制 PKCE 且只允许 S256；网关固定只接受 RS256 ID Token。
 
@@ -101,11 +101,11 @@ curl http://127.0.0.1:9090/readyz
 
 ## CLI
 
-`tianqu-cli` 是为 Harness 操作准备的独立 CLI crate，编译后的二进制名为 `tq`：
+`tianqi-cli` 是为 Harness 操作准备的独立 CLI crate，编译后的二进制名为 `tq`：
 
 ```bash
-cargo run -p tianqu-cli -- --help
-cargo build -p tianqu-cli
+cargo run -p tianqi-cli -- --help
+cargo build -p tianqi-cli
 ./target/debug/tq --version
 ```
 
@@ -131,7 +131,7 @@ pnpm --dir web install
 pnpm --dir web dev
 ```
 
-访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。管理后台与用户控制台默认跟随系统浅色/暗黑偏好，可在页头切换；主题偏好只把 `light`/`dark` 写入 LocalStorage 的 `tianqu.theme`，侧栏/页头 Logo 与 favicon 随主题切换。
+访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。管理后台与用户控制台默认跟随系统浅色/暗黑偏好，可在页头切换；主题偏好只把 `light`/`dark` 写入 LocalStorage 的 `tianqi.theme`，侧栏/页头 Logo 与 favicon 随主题切换。更名前的 `tianqu.*` 浏览器偏好会迁移到新键。
 
 无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的逻辑模型、创建/撤销访问密钥并查看 CNY/USD 余额与用量；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级策略、CNY/USD 余额和幂等调额。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
 
@@ -145,21 +145,21 @@ pnpm --dir web build
 
 ## 配置
 
-服务仅从启动时当前工作目录的 `config.toml` 加载配置，不读取 `.env` 或 `TIANQU_*` 环境变量。仓库提供的 `config.example.toml` 是可直接复制的本地开发示例，不应写入真实凭证。
+服务仅从启动时当前工作目录的 `config.toml` 加载配置，不读取 `.env` 或 `TIANQI_*` 环境变量。仓库提供的 `config.example.toml` 是可直接复制的本地开发示例，不应写入真实凭证。
 
 | TOML 配置项 | 示例值 | 说明 |
 |---|---|---|
 | `server.listen_addr` | `"127.0.0.1:9090"` | HTTP 监听地址；生产暴露需另行配置安全边界 |
-| `logging.filter` | `"tianqu_gateway=info,tower_http=info"` | `tracing` EnvFilter 表达式 |
+| `logging.filter` | `"tianqi_gateway=info,tower_http=info"` | `tracing` EnvFilter 表达式 |
 | `logging.format` | `"pretty"` | 日志输出格式：`pretty` 或 `json`；缺省为 `pretty` |
 | `docs.enabled` | `true` | 是否挂载受管理会话保护的 Swagger UI 与 OpenAPI JSON；缺省为 `false` |
 | `database.url` / `database.url_file` | 本地内联 URL / 生产 secret 文件 | PostgreSQL 权威身份存储；两者恰选其一，非回环部署必须用文件，Debug 输出会脱敏 |
 | `database.max_connections` | `10` | 单实例共享连接池上限，缺省为 10 |
 | `assets.refresh_interval_seconds` | `30` | 完整资产快照周期校准间隔，缺省 30 秒且不能超过陈旧阈值 |
 | `assets.max_staleness_seconds` | `120` | 最近成功全量对账后允许使用上一良好快照的最长时间，缺省 120 秒、最长 24 小时 |
-| `credentials.master_key_file` | `/run/secrets/tianqu-provider-master-key` | 可选全局主密钥（32 字节 Base64 文本），用于加解密数据库中的渠道（Channel）凭证；新凭证使用 v2 AEAD 绑定渠道名、凭证标签与 Origin，迁移的旧凭证保留 v1 绑定；未配置时禁止创建、轮换或解密凭证 |
+| `credentials.master_key_file` | `/run/secrets/tianqi-provider-master-key` | 可选全局主密钥（32 字节 Base64 文本），用于加解密数据库中的渠道（Channel）凭证；新凭证使用 `tianqi` v2 AEAD 绑定渠道名、凭证标签与 Origin，更名前的 `tianqu` v1/v2 密文继续兼容；未配置时禁止创建、轮换或解密凭证 |
 | `auth.issuer` | `"http://127.0.0.1:5556/dex"` | 审核后的固定 Dex issuer，与 Discovery 返回值必须完全一致 |
-| `auth.client_id` | `"tianqu-local"` | Dex 机密客户端 ID |
+| `auth.client_id` | `"tianqi-local"` | Dex 机密客户端 ID |
 | `auth.client_secret` / `auth.client_secret_file` | 本地内联 secret / 生产 secret 文件 | Dex client secret；两者恰选其一，非回环部署必须用文件，Debug 输出会脱敏 |
 | `auth.public_origin` | `"http://127.0.0.1:5173"` | SPA/API 同源外部入口；回调地址由此派生，写请求 Origin 必须与其一致；MCP 端点也据此校验允许的 Host 与浏览器 Origin |
 | `auth.trusted_proxies` | `[]` | 仅这些代理 IP 可提供 `X-Forwarded-For`；代理必须覆盖客户端伪造的同名头 |
@@ -174,7 +174,7 @@ pnpm --dir web build
 
 服务启动会执行全部迁移并加载第一个完整资产快照，失败时阻止监听。运行期 PostgreSQL 故障不会立即清除上一良好快照，但管理认证、写入和需要读取凭证的模型发现会按现有存储边界失败；快照超过 `assets.max_staleness_seconds` 后，快照解析和 `readyz` 失败关闭。无快照时不会退回逐请求加载全部资产。
 
-会话 Cookie 使用 `HttpOnly`、`SameSite=Lax`，HTTPS/生产配置必须启用 `Secure`。登录另有 10 分钟有效的预登录 Cookie，回调必须同时匹配其哈希与 `state`，避免 Login CSRF/会话交换；浏览器只持有高熵随机 ID，PostgreSQL 仅保存 SHA-256 哈希。每次管理请求同时检查会话和用户状态，禁用或角色变化立即撤销全部旧会话。Cookie 认证的写操作要求精确同源 `Origin`，存在 `Sec-Fetch-Site` 时也只接受 `same-origin`，认证与管理响应均为 `Cache-Control: no-store`。应用按客户端地址限制登录/回调频率并限制跟踪表大小，生产还应在边缘代理配置按 IP 的全局限流；多实例不能只依赖进程内限流。
+会话 Cookie 使用 `HttpOnly`、`SameSite=Lax`，HTTPS/生产配置必须启用 `Secure`。当前会话和预登录 Cookie 分别为 `tianqi_session`、`tianqi_login`，更名前的 `tianqu_session`、`tianqu_login` 仍可读取；登出会同时清除新旧会话 Cookie。登录另有 10 分钟有效的预登录 Cookie，回调必须同时匹配其哈希与 `state`，避免 Login CSRF/会话交换；浏览器只持有高熵随机 ID，PostgreSQL 仅保存 SHA-256 哈希。每次管理请求同时检查会话和用户状态，禁用或角色变化立即撤销全部旧会话。Cookie 认证的写操作要求精确同源 `Origin`，存在 `Sec-Fetch-Site` 时也只接受 `same-origin`，认证与管理响应均为 `Cache-Control: no-store`。应用按客户端地址限制登录/回调频率并限制跟踪表大小，生产还应在边缘代理配置按 IP 的全局限流；多实例不能只依赖进程内限流。
 
 当前明确采用仅本地登出：撤销网关会话并清 Cookie，不把原始 ID Token 以 `id_token_hint` 放入登出 URL；Dex/上游企业 IdP 会话由其自身管理，不能用 IdP 登出替代本地撤销。存储故障导致撤销失败时返回 503 并保留 Cookie，允许安全重试。
 
@@ -237,7 +237,7 @@ pnpm --dir web build
 真实 PostgreSQL 迁移、事务和并发更新测试使用独立环境变量并显式运行，默认 `make verify` 中显示为 ignored，不会在缺少数据库时假报通过：
 
 ```bash
-TIANQU_TEST_DATABASE_URL=postgres://<test-user>:<test-password>@127.0.0.1:55432/<test-db> make test-postgres
+TIANQI_TEST_DATABASE_URL=postgres://<test-user>:<test-password>@127.0.0.1:55432/<test-db> make test-postgres
 ```
 
 该数据库必须是可创建独立 schema 的 PostgreSQL 18 测试实例，不能指向开发或生产数据库。
@@ -248,7 +248,7 @@ TIANQU_TEST_DATABASE_URL=postgres://<test-user>:<test-password>@127.0.0.1:55432/
 
 ```text
 crates/
-├── tianqu-gateway/
+├── tianqi-gateway/
 │   ├── src/
 │   │   ├── main.rs                 # 网关进程入口
 │   │   ├── app.rs                  # 监听、HTTP 装配与优雅停机
@@ -291,7 +291,7 @@ crates/
 │   ├── examples/
 │   │   └── export-openapi.rs       # 离线导出 OpenAPI JSON
 │   └── tests/                      # 网关路由、文档与生成契约集成测试
-└── tianqu-cli/
+└── tianqi-cli/
     ├── src/
     │   ├── main.rs       # tq 二进制入口与退出码
     │   ├── cli.rs        # Clap 顶层参数与命令树

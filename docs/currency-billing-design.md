@@ -149,7 +149,7 @@ POST /v1/messages
 
 - Domain：定价校验；预留上界与进位；部分 usage 只计已确认；全缺失返回 `None`；结算 `basis` 三态；溢出与负数报错；币种解析。
 - Application（fake port）：预留金额与币种来自模型定价；begin 失败不选路、不取凭证、不调上游；`charge_reserved_when_usage_missing` 的真值表。
-- PostgreSQL（`TIANQU_TEST_DATABASE_URL`，ignored）：同币种并发预留一胜一败；CNY 调用不影响 USD 账户；结算幂等；`unknown` 保留预留；缺 usage 按预留扣；调额重放/冲突（含改币种）。
+- PostgreSQL（`TIANQI_TEST_DATABASE_URL`，ignored）：同币种并发预留一胜一败；CNY 调用不影响 USD 账户；结算幂等；`unknown` 保留预留；缺 usage 按预留扣；调额重放/冲突（含改币种）。
 - HTTP 契约：额度/调额/用量新形状与失败路径；模型定价校验。
 - 前端：`UsagePage.test.tsx`、`UserDetailPage.test.tsx` 及模型表单测试。
 - 命令：`make api-generate` → 审查差异 → `make api-check` → `make verify-all`。

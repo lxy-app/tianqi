@@ -1,6 +1,6 @@
-# 天衢部署与 Dex 配置指南
+# 天启部署与 Dex 配置指南
 
-> 适用版本：当前工作区 `tianqu-gateway` / `tq` 0.1.0，Dex 2.46.x。
+> 适用版本：当前工作区 `tianqi-gateway` / `tq` 0.1.0，Dex 2.46.x。
 >
 > 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Anthropic Messages 数据面已开放，部署前另读[Messages 数据面契约](messages.md)；MCP 已开放只读 MVP，部署前另读[MCP 只读 MVP 契约](mcp.md)，但其写工具、上游凭证注入和管理前端、Casbin、SCIM、KMS/Vault 尚未实现，不应视为已开放能力。
 
@@ -14,14 +14,14 @@
    ▼
 gateway.example.com（Nginx）
    ├── /、/admin/*              → web/dist 中的 React SPA
-   ├── /auth/*、/api/*、/docs/*  → tianqu-gateway 127.0.0.1:8080
-   ├── /api-docs/*              → tianqu-gateway
-   └── /v1/*                    → tianqu-gateway（仅 /v1/messages 已注册，其余返回 404）
+   ├── /auth/*、/api/*、/docs/*  → tianqi-gateway 127.0.0.1:8080
+   ├── /api-docs/*              → tianqi-gateway
+   └── /v1/*                    → tianqi-gateway（仅 /v1/messages 已注册，其余返回 404）
                                       │
                                       ▼
-                              tianqu PostgreSQL 数据库
+                              tianqi PostgreSQL 数据库
 
-tianqu-gateway ──HTTPS Discovery/Token──▶ dex.example.com/dex
+tianqi-gateway ──HTTPS Discovery/Token──▶ dex.example.com/dex
                                               │
                                               ▼
                                     企业 OIDC IdP 与 Dex 数据库
@@ -30,7 +30,7 @@ tianqu-gateway ──HTTPS Discovery/Token──▶ dex.example.com/dex
 关键约束：
 
 - SPA 和网关生产上必须同源。Rust 二进制**不内嵌前端静态文件**，由 Nginx 或其他同源入口同时托管 `web/dist` 和反向代理 API。
-- `tianqu-gateway` 只读取启动时工作目录下的 `config.toml`，不读取 `.env` 或 `TIANQU_*` 环境变量。
+- `tianqi-gateway` 只读取启动时工作目录下的 `config.toml`，不读取 `.env` 或 `TIANQI_*` 环境变量。
 - PostgreSQL 是用户、角色、会话和审计的权威存储，最低版本为 **18**；网关启动时自动执行迁移。
 - 网关与 Dex 的 `issuer`、`redirect_uri` 必须精确一致，路径和末尾 `/` 都不能随意改变。
 - 当前登出只撤销网关会话，不注销 Dex 或上游企业 IdP，也不会把 ID Token 放进登出 URL。
@@ -59,10 +59,10 @@ tianqu-gateway ──HTTPS Discovery/Token──▶ dex.example.com/dex
 
 ```bash
 docker run -d \
-  --name tianqu-dev-pg \
-  -e POSTGRES_USER=tianqu \
-  -e POSTGRES_PASSWORD=tianqu \
-  -e POSTGRES_DB=tianqu \
+  --name tianqi-dev-pg \
+  -e POSTGRES_USER=tianqi \
+  -e POSTGRES_PASSWORD=tianqi \
+  -e POSTGRES_DB=tianqi \
   -p 127.0.0.1:5432:5432 \
   postgres:18
 ```
@@ -98,9 +98,9 @@ oauth2:
     codeChallengeMethodsSupported: ["S256"]
 
 staticClients:
-  - id: tianqu-local
+  - id: tianqi-local
     secret: local-dex-client-secret
-    name: Tianqu Local Development
+    name: Tianqi Local Development
     redirectURIs:
       - http://127.0.0.1:5173/auth/callback
 
@@ -117,7 +117,7 @@ logger:
 
 ```bash
 docker run -d \
-  --name tianqu-dev-dex \
+  --name tianqi-dev-dex \
   -p 127.0.0.1:5556:5556 \
   -v "$PWD/dev/dex.yaml:/etc/dex/config.yaml:ro" \
   ghcr.io/dexidp/dex:v2.46.1 \
@@ -180,7 +180,7 @@ pnpm --dir web dev
 本地停止环境：
 
 ```bash
-docker rm -f tianqu-dev-dex tianqu-dev-pg
+docker rm -f tianqi-dev-dex tianqi-dev-pg
 ```
 
 这会删除容器中的本地开发数据。
@@ -200,41 +200,41 @@ pnpm --dir web build
 
 | 产物 | 用途 |
 |---|---|
-| `target/release/tianqu-gateway` | 网关服务 |
+| `target/release/tianqi-gateway` | 网关服务 |
 | `target/release/tq` | 独立 CLI；当前 quota/recharge 仍是失败退出的占位命令，不是网关必需组件 |
 | `web/dist/` | Nginx 托管的管理 SPA |
-| `crates/tianqu-gateway/migrations/` | 构建时嵌入网关，启动时自动迁移；运行机不需要另行执行 SQL 文件 |
+| `crates/tianqi-gateway/migrations/` | 构建时嵌入网关，启动时自动迁移；运行机不需要另行执行 SQL 文件 |
 
 建议目录：
 
 ```text
-/etc/tianqu/
+/etc/tianqi/
 ├── config.toml
 └── secrets/
     ├── database-url
     ├── dex-client-secret
     └── postgres-ca.crt
 
-/opt/tianqu/
-├── bin/tianqu-gateway
+/opt/tianqi/
+├── bin/tianqi-gateway
 └── web/                 # web/dist 的全部内容
 ```
 
 创建服务账户和目录：
 
 ```bash
-sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin tianqu
-sudo install -d -m 0755 /opt/tianqu/bin /opt/tianqu/web
-sudo install -d -m 0750 -o root -g tianqu /etc/tianqu /etc/tianqu/secrets
-sudo install -m 0755 target/release/tianqu-gateway /opt/tianqu/bin/tianqu-gateway
-sudo cp -a web/dist/. /opt/tianqu/web/
+sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin tianqi
+sudo install -d -m 0755 /opt/tianqi/bin /opt/tianqi/web
+sudo install -d -m 0750 -o root -g tianqi /etc/tianqi /etc/tianqi/secrets
+sudo install -m 0755 target/release/tianqi-gateway /opt/tianqi/bin/tianqi-gateway
+sudo cp -a web/dist/. /opt/tianqi/web/
 ```
 
 ## 4. 配置生产 Dex
 
 ### 4.1 准备数据库
 
-建议 Dex 与天衢使用不同数据库和不同数据库账户。Dex 会自动迁移，且其数据库中还包含签名密钥等敏感数据，必须限制网络与 ACL，并启用备份。
+建议 Dex 与天启使用不同数据库和不同数据库账户。Dex 会自动迁移，且其数据库中还包含签名密钥等敏感数据，必须限制网络与 ACL，并启用备份。
 
 示例（密码仅为占位）：
 
@@ -242,15 +242,15 @@ sudo cp -a web/dist/. /opt/tianqu/web/
 CREATE USER dex WITH PASSWORD '替换为独立强密码';
 CREATE DATABASE dex_db OWNER dex;
 
-CREATE USER tianqu WITH PASSWORD '替换为另一独立强密码';
-CREATE DATABASE tianqu OWNER tianqu;
+CREATE USER tianqi WITH PASSWORD '替换为另一独立强密码';
+CREATE DATABASE tianqi OWNER tianqi;
 ```
 
 当前网关启动时使用同一数据库账户执行迁移和业务读写，因此该账户需要迁移所需的建表/改表权限。不要给网关账户授予其他数据库的权限。
 
 ### 4.2 Dex 配置示例
 
-以下配置展示 PostgreSQL 存储、企业 OIDC 连接器和天衢机密客户端。将所有 `REPLACE_*` 替换为真实值，并将渲染后的文件限制为 Dex 服务账户可读。
+以下配置展示 PostgreSQL 存储、企业 OIDC 连接器和天启机密客户端。将所有 `REPLACE_*` 替换为真实值，并将渲染后的文件限制为 Dex 服务账户可读。
 
 ```yaml
 issuer: https://dex.example.com/dex
@@ -278,9 +278,9 @@ oauth2:
     codeChallengeMethodsSupported: ["S256"]
 
 staticClients:
-  - id: tianqu-prod
-    secret: REPLACE_WITH_TIANQU_CLIENT_SECRET
-    name: Tianqu AI Gateway
+  - id: tianqi-prod
+    secret: REPLACE_WITH_TIANQI_CLIENT_SECRET
+    name: Tianqi AI Gateway
     redirectURIs:
       - https://gateway.example.com/auth/callback
 
@@ -312,24 +312,24 @@ logger:
 
 注意事项：
 
-- `clientID` / `clientSecret` 以 `$` 开头时由 Dex 从环境变量读取；这是 Dex 连接器的配置能力，不要据此假设天衢的 TOML 也支持环境变量。
-- 在企业 IdP 中为 Dex 注册 `https://dex.example.com/dex/callback`，在 Dex `staticClients` 中为天衢注册 `https://gateway.example.com/auth/callback`，两者不能混用。
+- `clientID` / `clientSecret` 以 `$` 开头时由 Dex 从环境变量读取；这是 Dex 连接器的配置能力，不要据此假设天启的 TOML 也支持环境变量。
+- 在企业 IdP 中为 Dex 注册 `https://dex.example.com/dex/callback`，在 Dex `staticClients` 中为天启注册 `https://gateway.example.com/auth/callback`，两者不能混用。
 - 不建议开启 `insecureSkipEmailVerified`。用户主键使用 Dex 返回的 `(iss, sub)`，不使用邮箱。
-- 天衢只将 groups 作为用户资料展示，不会把 IdP 的 group/role claim 自动映射为管理角色。管理角色由本地平台管理员显式分配。
+- 天启只将 groups 作为用户资料展示，不会把 IdP 的 group/role claim 自动映射为管理角色。管理角色由本地平台管理员显式分配。
 - Dex 的 PostgreSQL `ssl.mode` 默认严格程度以所用版本为准，生产应显式配置 CA 和证书校验。
-- Dex 配置文件本身包含数据库密码和天衢 client secret，应通过部署系统的 secret 渲染/挂载能力生成并限制权限，不能提交到仓库。
+- Dex 配置文件本身包含数据库密码和天启 client secret，应通过部署系统的 secret 渲染/挂载能力生成并限制权限，不能提交到仓库。
 - Dex 由独立 Nginx/Ingress 以 `https://dex.example.com/dex` 对外提供 HTTPS。不要把明文 HTTP 的 5556 直接暴露到非回环网络。
 
 更多字段以 [Dex OIDC 连接器](https://dexidp.io/docs/connectors/oidc/) 和 [Dex 存储配置](https://dexidp.io/docs/configuration/storage/) 为准。
 
-## 5. 配置天衢网关
+## 5. 配置天启网关
 
 ### 5.1 写入 secret 文件
 
-将以下内容分别写入 `/etc/tianqu/secrets/database-url` 和 `/etc/tianqu/secrets/dex-client-secret`，不要通过 shell 历史或进程参数传递真实值：
+将以下内容分别写入 `/etc/tianqi/secrets/database-url` 和 `/etc/tianqi/secrets/dex-client-secret`，不要通过 shell 历史或进程参数传递真实值：
 
 ```text
-postgres://tianqu:URL编码后的数据库密码@db.example.com:5432/tianqu?sslmode=verify-full&sslrootcert=%2Fetc%2Ftianqu%2Fsecrets%2Fpostgres-ca.crt
+postgres://tianqi:URL编码后的数据库密码@db.example.com:5432/tianqi?sslmode=verify-full&sslrootcert=%2Fetc%2Ftianqi%2Fsecrets%2Fpostgres-ca.crt
 ```
 
 ```text
@@ -339,27 +339,27 @@ postgres://tianqu:URL编码后的数据库密码@db.example.com:5432/tianqu?sslm
 同时放入 PostgreSQL CA 文件，并设置权限：
 
 ```bash
-sudo chown root:tianqu /etc/tianqu/secrets/*
-sudo chmod 0640 /etc/tianqu/secrets/*
+sudo chown root:tianqi /etc/tianqi/secrets/*
+sudo chmod 0640 /etc/tianqi/secrets/*
 ```
 
 数据库密码和 `sslrootcert` 路径需要进行 URL 编码。secret 文件只去除末尾 CR/LF，不会去除空格。
 
-### 5.2 创建 `/etc/tianqu/config.toml`
+### 5.2 创建 `/etc/tianqi/config.toml`
 
 ```toml
 [server]
 listen_addr = "127.0.0.1:8080"
 
 [logging]
-filter = "tianqu_gateway=info,tower_http=info"
+filter = "tianqi_gateway=info,tower_http=info"
 format = "json"
 
 [docs]
 enabled = false
 
 [database]
-url_file = "/etc/tianqu/secrets/database-url"
+url_file = "/etc/tianqi/secrets/database-url"
 max_connections = 10
 
 [assets]
@@ -369,8 +369,8 @@ max_staleness_seconds = 120
 
 [auth]
 issuer = "https://dex.example.com/dex"
-client_id = "tianqu-prod"
-client_secret_file = "/etc/tianqu/secrets/dex-client-secret"
+client_id = "tianqi-prod"
+client_secret_file = "/etc/tianqi/secrets/dex-client-secret"
 public_origin = "https://gateway.example.com"
 # Nginx 与网关同机时通常为 127.0.0.1；不同主机/容器时填写网关实际看到的代理 IP。
 trusted_proxies = ["127.0.0.1"]
@@ -382,7 +382,7 @@ cookie_secure = true
 
 # 可选：数据库中 Channel API Key 的全局加密主密钥（32 字节 Base64 文本）。
 # [credentials]
-# master_key_file = "/etc/tianqu/secrets/tianqu-provider-master-key"
+# master_key_file = "/etc/tianqi/secrets/tianqi-provider-master-key"
 ```
 
 配置要点：
@@ -403,7 +403,7 @@ cookie_secure = true
 以下示例同时托管 SPA 和代理网关，并用 `$uri` 而非 `$request_uri` 或 `$request` 记录访问日志，避免把 OIDC `code`、`state` 和其他查询参数写入日志。
 
 ```nginx
-log_format tianqu_access '$remote_addr - [$time_local] '
+log_format tianqi_access '$remote_addr - [$time_local] '
                          '"$request_method $uri $server_protocol" '
                          '$status $body_bytes_sent $request_time';
 
@@ -414,9 +414,9 @@ server {
     ssl_certificate     /etc/nginx/tls/gateway.example.com.crt;
     ssl_certificate_key /etc/nginx/tls/gateway.example.com.key;
 
-    root /opt/tianqu/web;
+    root /opt/tianqi/web;
     index index.html;
-    access_log /var/log/nginx/tianqu-access.log tianqu_access;
+    access_log /var/log/nginx/tianqi-access.log tianqi_access;
 
     # 代理必须覆盖 X-Forwarded-For；Origin 保持浏览器原值。
     proxy_set_header Host $host;
@@ -459,20 +459,20 @@ sudo systemctl reload nginx
 
 ## 7. 配置 systemd
 
-创建 `/etc/systemd/system/tianqu-gateway.service`：
+创建 `/etc/systemd/system/tianqi-gateway.service`：
 
 ```ini
 [Unit]
-Description=Tianqu AI Gateway
+Description=Tianqi AI Gateway
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-User=tianqu
-Group=tianqu
-WorkingDirectory=/etc/tianqu
-ExecStart=/opt/tianqu/bin/tianqu-gateway
+User=tianqi
+Group=tianqi
+WorkingDirectory=/etc/tianqi
+ExecStart=/opt/tianqi/bin/tianqi-gateway
 Restart=on-failure
 RestartSec=5
 
@@ -480,7 +480,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadOnlyPaths=/etc/tianqu /opt/tianqu
+ReadOnlyPaths=/etc/tianqi /opt/tianqi
 LimitNOFILE=65536
 
 [Install]
@@ -491,9 +491,9 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now tianqu-gateway
-sudo systemctl status tianqu-gateway
-sudo journalctl -u tianqu-gateway --since "10 minutes ago"
+sudo systemctl enable --now tianqi-gateway
+sudo systemctl status tianqi-gateway
+sudo journalctl -u tianqi-gateway --since "10 minutes ago"
 ```
 
 如果 Dex 或 PostgreSQL 也在本机，可按实际单元名增加 `After=`，但不能仅依赖启动顺序代替连接失败处理。
@@ -535,7 +535,7 @@ curl https://dex.example.com/dex/.well-known/openid-configuration
 
 ### 升级
 
-1. 备份 `tianqu` 和 `dex_db` 数据库，并验证恢复流程。
+1. 备份 `tianqi` 和 `dex_db` 数据库，并验证恢复流程。
 2. 在构建环境执行 `make verify-all` 和 release 构建。
 3. 审查新迁移与旧/新二进制兼容性，再替换二进制和 `web/dist`。
 4. 重启网关，由启动流程自动执行迁移。
@@ -561,7 +561,7 @@ curl https://dex.example.com/dex/.well-known/openid-configuration
 ## 10. 上线前安全清单
 
 - [ ] Dex 和网关均使用有效 HTTPS 证书，非回环不开放明文监听端口。
-- [ ] Dex 使用 PostgreSQL 而非 SQLite，Dex/天衢数据库账户隔离且已备份。
+- [ ] Dex 使用 PostgreSQL 而非 SQLite，Dex/天启数据库账户隔离且已备份。
 - [ ] Dex `staticClients.redirectURIs` 与网关回调精确匹配。
 - [ ] `auth.issuer` 与 Discovery 完全相等，客户端只接受 RS256 和 S256。
 - [ ] `database.url_file`、`auth.client_secret_file` 权限正确，未写入仓库或 shell 历史。
@@ -580,5 +580,5 @@ curl https://dex.example.com/dex/.well-known/openid-configuration
 - [Dex OIDC 连接器](https://dexidp.io/docs/connectors/oidc/)
 - [Dex 存储配置](https://dexidp.io/docs/configuration/storage/)
 - [Dex 2.46.1 Release](https://github.com/dexidp/dex/releases/tag/v2.46.1)
-- [天衢当前配置示例](../config.example.toml)
-- [天衢架构与约束](architecture.md)
+- [天启当前配置示例](../config.example.toml)
+- [天启架构与约束](architecture.md)

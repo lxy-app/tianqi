@@ -16,7 +16,7 @@ vi.mock('../../shared/api/navigation', async (importOriginal) => {
   return { ...actual, redirectToLogin: vi.fn() };
 });
 
-const sidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
+const sidebarStorageKey = 'tianqi.admin.sidebar.collapsed';
 
 const session: Session = {
   user: {
@@ -149,6 +149,23 @@ describe('AdminLayout', () => {
     expect(document.getElementById('admin-desktop-navigation')).toHaveStyle(
       'width: 64px',
     );
+  });
+
+  it('migrates legacy Tianqu browser preferences to Tianqi keys', () => {
+    window.localStorage.setItem('tianqu.theme', 'dark');
+    window.localStorage.setItem('tianqu.admin.sidebar.collapsed', 'true');
+    renderLayout();
+
+    expect(window.localStorage.getItem('tianqi.theme')).toBe('dark');
+    expect(window.localStorage.getItem(sidebarStorageKey)).toBe('true');
+    expect(window.localStorage.getItem('tianqu.theme')).toBeNull();
+    expect(
+      window.localStorage.getItem('tianqu.admin.sidebar.collapsed'),
+    ).toBeNull();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(
+      screen.getByRole('button', { name: '展开侧边栏' }),
+    ).toHaveAttribute('aria-expanded', 'false');
   });
 
   it.each(['invalid', '1', 'TRUE'])(
@@ -383,10 +400,10 @@ describe('AdminLayout', () => {
     const user = userEvent.setup();
     renderLayout();
 
-    const brand = screen.getByLabelText('天衢 AI 网关');
+    const brand = screen.getByLabelText('天启 AI 网关');
     expect(brand.querySelector('img')).toHaveAttribute(
       'src',
-      '/TianQi-Light.png',
+      '/Tianqi-Light.png',
     );
 
     await user.click(
@@ -395,10 +412,10 @@ describe('AdminLayout', () => {
 
     expect(brand.querySelector('img')).toHaveAttribute(
       'src',
-      '/TianQi-Dark.png',
+      '/Tianqi-Dark.png',
     );
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(window.localStorage.getItem('tianqu.theme')).toBe('dark');
+    expect(window.localStorage.getItem('tianqi.theme')).toBe('dark');
     expect(
       screen.getByRole('button', { name: '切换到浅色主题' }),
     ).toBeInTheDocument();

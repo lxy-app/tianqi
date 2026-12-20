@@ -1,4 +1,4 @@
-# 天衢 AI 网关架构与 AI 编码规范
+# 天启 AI 网关架构与 AI 编码规范
 
 > 文档状态：实施规范
 > 版本：v1.0
@@ -30,19 +30,19 @@
 
 截至本文日期，以下事实优先于任何目标结构示意：
 
-- workspace 只有 `tianqu-gateway` 与 `tianqu-cli` 两个显式成员，默认成员是 `tianqu-gateway`；两个 crate 当前彼此独立，CLI 不调用 gateway。
+- workspace 只有 `tianqi-gateway` 与 `tianqi-cli` 两个显式成员，默认成员是 `tianqi-gateway`；两个 crate 当前彼此独立，CLI 不调用 gateway。
 - 技术基线为 Rust 2024、Rust 1.95.0、Tokio、Axum；PostgreSQL 18 及以上作为权威业务存储；workspace 禁止 `unsafe_code`。
-- package 名为 `tianqu-gateway`，Rust crate 路径为 `tianqu_gateway`，网关二进制使用 package 默认名；CLI package 为 `tianqu-cli`，二进制名为 `tq`。
+- package 名为 `tianqi-gateway`，Rust crate 路径为 `tianqi_gateway`，网关二进制使用 package 默认名；CLI package 为 `tianqi-cli`，二进制名为 `tq`。
 - 网关已有服务信息、`healthz`、`readyz`、请求 ID、基础 Trace、panic 隔离和优雅停机。
 - 网关使用 `tracing` 输出结构化日志；`logging.format` 支持 `pretty` 与 `json`，缺省为 `pretty`。每个 HTTP 请求产生一条完成事件，包含请求 ID、方法、匹配路由模板、状态码和耗时，默认不采集原始 URL 查询参数或请求/响应内容。
 - 网关使用 `utoipa` 生成服务自身的 OpenAPI 文档；`docs.enabled=true` 时挂载 `/docs` 与 `/api-docs/openapi.json`，关闭时这些路径返回 404。`web/openapi.json` 和 `web/src/shared/api/generated.ts` 是受校验的生成契约。
 - `healthz` 始终只表示进程存活；生产组合根在启动时加载完整资产快照，`readyz` 同时检查停机状态和快照是否存在且未超过配置的陈旧阈值，不检查 Provider 上游。无快照或快照陈旧时失败关闭。
 - 管理 API 包含 overview、用户列表/详情、用户状态/角色更新、审计查询，以及模型/Provider/渠道（Channel）/路由资产的分页、详情、创建/编辑直接保存、禁用和本实例快照状态；渠道另有按当前已启用渠道及其 Provider 连接和渠道启用凭证执行的受控模型发现，并可管理多条凭证。`/api/admin/v1/**` 统一要求 PostgreSQL 服务端会话，任一固定管理角色才可进入管理面，用户管理、资产写操作、凭证写操作和模型发现要求 `platform_admin`，审计查询允许 `platform_admin` 或 `auditor`，资产读操作和凭证列表允许任一管理角色。匿名返回 JSON 401，已认证未授权返回 403，未注册管理路由使用 JSON 错误信封，普通未注册路由和 panic 不能据此推断为相同错误格式。
-- Dex OIDC Authorization Code + S256 PKCE 已接入；ID Token 固定 RS256，并校验签名、`iss`、`aud`、`exp` 与 nonce。登录事务短时且一次性，并以独立预登录 Cookie 绑定浏览器；回调同时匹配 state 与该 Cookie 的哈希。会话 Cookie 为 HttpOnly/SameSite=Lax，生产必须 Secure；数据库只保存会话 Token 的 SHA-256 哈希。用户禁用、角色变化、最后管理员保护、会话撤销和审计在 PostgreSQL 事务中完成。非回环部署必须通过受控 secret 文件提供数据库 URL 与 Dex client secret。
+- Dex OIDC Authorization Code + S256 PKCE 已接入；ID Token 固定 RS256，并校验签名、`iss`、`aud`、`exp` 与 nonce。登录事务短时且一次性，并以独立预登录 Cookie 绑定浏览器；回调同时匹配 state 与该 Cookie 的哈希。当前会话和预登录 Cookie 为 `tianqi_session`、`tianqi_login`，更名前的 `tianqu_session`、`tianqu_login` 继续兼容。会话 Cookie 为 HttpOnly/SameSite=Lax，生产必须 Secure；数据库只保存会话 Token 的 SHA-256 哈希。用户禁用、角色变化、最后管理员保护、会话撤销和审计在 PostgreSQL 事务中完成。非回环部署必须通过受控 secret 文件提供数据库 URL 与 Dex client secret。
 - 启用后的 `/docs` 与 `/api-docs/openapi.json` 也要求管理会话；探针保持匿名。当前明确采用仅本地登出，不把原始 ID Token 以 `id_token_hint` 放入 URL；Dex/上游 IdP 会话由其自身管理。
-- `tianqu-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；CLI 尚未接入网关，后端余额单位为 micro（10⁻⁶ 主单位），调额契约是 `currency + delta_micros`。
-- 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQU_*` 环境变量。实际启动需要 `database` 与 `auth` 配置，缺失会在监听前失败，不存在匿名管理面回退。
-- 模型、Provider、渠道和路由资产已使用 PostgreSQL 关系表保存每个资产的一份当前定义，支持创建、编辑直接保存生效、禁用和审计；资产定义或生命周期变更与审计同事务提交，不再存在资产版本、版本差异、发布/人工审核状态、遗留草稿或全局 release。只有模型 ID 可以在编辑时修改并带可选模型名称和必填定价（币种与四档 micro / 每百万 Token 单价，输出单价必须大于 0），模型定义不保存能力标记；Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，不保存 API Key 或凭证状态；渠道保存 Provider 引用、账号/套餐标签和渠道模型目录，不单独保存连接。路由候选绑定渠道及渠道模型，渠道模型引用 Provider 的 `provider_model_id` 并保存实际上游模型名；路由保存要求 Model、渠道、Provider 和渠道模型启用、同租户且引用一致，删除被渠道模型引用的 ProviderModel 返回 `provider_model_in_use`，删除或禁用被启用路由引用的 ChannelModel 返回 `channel_model_in_use`。渠道可保存多条由全局主密钥加密的凭证，新凭证使用 v2 AEAD 绑定渠道名、标签和 Origin，迁移的旧凭证保留 `aad_version=1` 的旧 Provider 名/Origin 绑定；KMS/Vault 托管主密钥仍由后续 Issue 实现。
+- `tianqi-cli` 的 `quota show` 和 `admin recharge` 仍是失败退出的占位命令；CLI 尚未接入网关，后端余额单位为 micro（10⁻⁶ 主单位），调额契约是 `currency + delta_micros`。
+- 服务只从启动时当前目录的 `config.toml` 读取配置，不自动读取示例文件，也不读取 `.env` 或 `TIANQI_*` 环境变量。实际启动需要 `database` 与 `auth` 配置，缺失会在监听前失败，不存在匿名管理面回退。
+- 模型、Provider、渠道和路由资产已使用 PostgreSQL 关系表保存每个资产的一份当前定义，支持创建、编辑直接保存生效、禁用和审计；资产定义或生命周期变更与审计同事务提交，不再存在资产版本、版本差异、发布/人工审核状态、遗留草稿或全局 release。只有模型 ID 可以在编辑时修改并带可选模型名称和必填定价（币种与四档 micro / 每百万 Token 单价，输出单价必须大于 0），模型定义不保存能力标记；Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，不保存 API Key 或凭证状态；渠道保存 Provider 引用、账号/套餐标签和渠道模型目录，不单独保存连接。路由候选绑定渠道及渠道模型，渠道模型引用 Provider 的 `provider_model_id` 并保存实际上游模型名；路由保存要求 Model、渠道、Provider 和渠道模型启用、同租户且引用一致，删除被渠道模型引用的 ProviderModel 返回 `provider_model_in_use`，删除或禁用被启用路由引用的 ChannelModel 返回 `channel_model_in_use`。渠道可保存多条由全局主密钥加密的凭证，新凭证使用 `tianqi` v2 AEAD 绑定渠道名、标签和 Origin，更名前的 `tianqu` v1/v2 密文保留兼容解密；KMS/Vault 托管主密钥仍由后续 Issue 实现。
 - 迁移 `20261217000007_channels.sql` 为每个存量 Provider 创建同名默认渠道，复制供应商模型为渠道模型、迁移路由候选，并将 `provider_credentials` 密文原样复制为默认渠道下 `label='default'`、`aad_version=1` 的凭证；迁移不执行离线解密重绑，旧绑定由 v1 解密路径继续支持。
 - 迁移 `20261217000009_provider_connections.sql` 将既有渠道协议和 Base URL 归并到 Provider；同一 Provider 连接冲突或没有渠道可确定连接时失败，不发明默认值或改写凭证。渠道模型的渠道外键改为单列引用，以支持事务内 Provider 切换和稳定 ChannelModel 身份重绑。
 - 渠道可以修改 `provider_id`，同一次事务必须把保留的 `channel_model_id` 重绑到新 Provider 的 `provider_model_id`，使既有路由候选继续引用稳定身份；未切换 Provider 时该模型绑定不可修改。`route_candidates.channel_model_id` 使用 `ON DELETE SET NULL`。应用层拒绝删除仍被已启用路由引用的 ChannelModel；仅被禁用路由引用时允许删除并将对应绑定置为 NULL，路由在重新编辑或启用前必须重新绑定。Provider Origin 变化会检查其全部渠道的启用凭证，渠道切换至不同 Origin 的 Provider 也执行同等检查。
@@ -65,7 +65,7 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 | Domain | `domain::*` | 业务实体、值对象、业务不变量（invariant）、领域规则和领域错误 |
 | Domain/Application Gateway | 调用方模块内的 `port.rs` | 用 Rust trait 表达出站依赖 |
 | Driven Adapter / Infrastructure | `adapter::outbound::*` | PostgreSQL、Redis、Provider、REST、KMS 等技术实现 |
-| Client API/DTO | 按需新增的 `tianqu-client` crate | 给其他 Rust 调用方使用的稳定契约；不是当前必需模块 |
+| Client API/DTO | 按需新增的 `tianqi-client` crate | 给其他 Rust 调用方使用的稳定契约；不是当前必需模块 |
 | COLA 扩展点 | trait、泛型、`Arc<dyn Trait>`、闭集 enum、显式 registry | 编译期或运行期多态，不使用 Java 注解和反射 |
 
 本文采用以下语义：
@@ -80,7 +80,7 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 
 | 当前路径 | 架构归因 | 注意事项 |
 |---|---|---|
-| `crates/tianqu-gateway/src/main.rs` | start / composition root | 只做配置、遥测和应用启动 |
+| `crates/tianqi-gateway/src/main.rs` | start / composition root | 只做配置、遥测和应用启动 |
 | `app.rs` | start | 负责监听、HTTP 装配和优雅停机 |
 | `adapter/inbound/http/router.rs` | inbound HTTP adapter 聚合 | 只负责根路由、文档开关和通用中间件 |
 | `adapter/inbound/http/system.rs` | 系统入口 Handler/DTO | 服务信息、存活和就绪探针，不含业务用例 |
@@ -101,7 +101,7 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 | `adapter/outbound/provider_target.rs` | outbound target validator | Provider 保存、渠道引用和全量校准执行有界 DNS/IP 检查；发现 Client 复用同一地址策略 |
 | `adapter/outbound/credential.rs` + `provider/model_discovery.rs` | outbound credential/provider adapter | 主密钥 AEAD 加解密（v2 渠道绑定、兼容 v1 旧绑定）、按渠道解析数据库凭证、共享 Client、连接时地址校验、固定发现协议与有界响应 |
 | `state.rs` | 进程运行态与部署侧元数据 | 显式保存认证/用户/资产应用服务与不可变快照句柄，不是无边界全局容器 |
-| `tianqu-cli/src/commands/` | CLI adapter 占位分发 | 不得在占位命令中伪造额度或充值结果 |
+| `tianqi-cli/src/commands/` | CLI adapter 占位分发 | 不得在占位命令中伪造额度或充值结果 |
 
 当前真实调用链只有以下几条；不得从中脑补 Repository、认证或 Provider：
 
@@ -132,7 +132,7 @@ CLI：Cli::parse → commands::execute → 对应占位分支 → stderr + ExitC
 新增完整业务能力时采用以下结构。**这是一张按需生长的地图，不是要求一次性创建的空目录。**
 
 ```text
-crates/tianqu-gateway/
+crates/tianqi-gateway/
 ├── src/
 │   ├── main.rs                     # 唯一进程入口；只允许薄启动
 │   ├── lib.rs                      # 库入口；仅公开必要的 facade
@@ -203,7 +203,7 @@ crates/tianqu-gateway/
 
 ### 2.4 crate 拆分门槛
 
-当前保持单 `tianqu-gateway` 库加二进制。只有满足至少一个真实条件时才新增 crate：
+当前保持单 `tianqi-gateway` 库加二进制。只有满足至少一个真实条件时才新增 crate：
 
 - 需要被另一个独立部署单元复用；
 - 需要由 Cargo 强制阻止反向依赖；
@@ -213,12 +213,12 @@ crates/tianqu-gateway/
 拆分时依赖方向必须保持：
 
 ```text
-tianqu-client（可选，独立契约）
-tianqu-domain
+tianqi-client（可选，独立契约）
+tianqi-domain
        ↑
-tianqu-application
+tianqi-application
        ↑                 ↑
-inbound adapters    tianqu-infrastructure
+inbound adapters    tianqi-infrastructure
        ↑                 ↑
        └──── start / 部署 crate ────┘
 ```
@@ -386,7 +386,7 @@ Domain 应尽量同步、确定、可单元测试。适合放入：
 
 ### 4.6 Client：可选的稳定契约
 
-当前不创建 `tianqu-client`。只有需要向其他 Rust 调用方发布 SDK/契约 crate 时才增加，并遵守：
+当前不创建 `tianqi-client`。只有需要向其他 Rust 调用方发布 SDK/契约 crate 时才增加，并遵守：
 
 - 只包含 API trait、DTO、错误契约和必要文档，不包含 Axum Handler、Domain 或基础设施实现。
 - 不让客户端 DTO 反向成为服务端 Domain。
@@ -455,7 +455,7 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 - 依赖添加到实际使用它的 crate；workspace 内复用版本时可使用 workspace 依赖，但不得保留无用直接依赖。
 - 日常验证使用 `--locked`。有意升级依赖时更新 `Cargo.lock` 并运行完整检查，不能只改 manifest 声称兼容。
 
-## 6. 天衢业务安全不变量
+## 6. 天启业务安全不变量
 
 以下规则优先于“少写几层”“快速打通”或“让测试先通过”。详细理由和故障策略见总体设计。
 
@@ -537,8 +537,8 @@ Rust 原生 `async fn in trait` 与 trait object 的 `dyn` 兼容能力并不等
 | Domain 单元测试 | 对应 `domain` 文件内 `#[cfg(test)]` | invariant、边界值、状态转换、默认拒绝规则 | Tokio、Axum、数据库、网络 |
 | Application 用例测试 | 对应 `application` 文件内或同模块测试 | 调用顺序、fake port、事务/失败语义、错误映射前语义 | 真实 Provider、真实 SQL、HTTP JSON |
 | Outbound 契约测试 | adapter 测试模块或 `tests/` | 请求映射、响应防腐、超时、连接和错误转换 | Handler |
-| HTTP 路由集成测试 | `crates/tianqu-gateway/tests/` | 状态码、JSON、请求 ID、404、认证/授权契约 | 私有领域实现细节 |
-| CLI 进程测试 | `crates/tianqu-cli/tests/` | 参数、stdout/stderr、退出码、占位失败 | 内部私有函数 |
+| HTTP 路由集成测试 | `crates/tianqi-gateway/tests/` | 状态码、JSON、请求 ID、404、认证/授权契约 | 私有领域实现细节 |
+| CLI 进程测试 | `crates/tianqi-cli/tests/` | 参数、stdout/stderr、退出码、占位失败 | 内部私有函数 |
 | 前端契约/组件测试 | `web/src` 对应测试 | 类型消费、成功/错误展示、交互 | 假定未实现后端能力 |
 
 测试名描述行为和预期，例如 `placeholder_commands_never_report_success`，不只写 `test_success`。每个 bug 修复至少增加一个能复现原问题的回归测试。
@@ -640,8 +640,8 @@ Mock/fake 只替代外部边界，不得通过预设“授权永远允许”来�
 | DTO ↔ Command 映射 | inbound adapter | 让 Domain 直接复用带 Serde 注解的 HTTP DTO |
 | Row ↔ Domain 映射 | outbound adapter | Domain 依赖 SQLx |
 | 就绪状态和快照句柄 | `state.rs` | 用 `AppState` 当全局 Service Locator |
-| CLI 参数和 ExitCode | `tianqu-cli` adapter | Application 直接打印并退出 |
-| 可复用 Rust API 契约 | 按需的 `tianqu-client` | 让外部调用方依赖整个 gateway |
+| CLI 参数和 ExitCode | `tianqi-cli` adapter | Application 直接打印并退出 |
+| 可复用 Rust API 契约 | 按需的 `tianqi-client` | 让外部调用方依赖整个 gateway |
 | 通用但只使用一次的“工具函数” | 留在所属模块 | 新建 `common/utils.rs` |
 
 额外反例：
@@ -727,6 +727,6 @@ make verify-all
 ## 14. 参考资料
 
 1. [Alibaba COLA 官方仓库与 v5 说明](https://github.com/alibaba/COLA)
-2. [天衢 AI 网关与 AI 资产平台总体设计](../rust-ai-gateway-design.md)
-3. [天衢 AI 网关可行性与工程基线评估](feasibility-assessment.md)
+2. [天启 AI 网关与 AI 资产平台总体设计](../rust-ai-gateway-design.md)
+3. [天启 AI 网关可行性与工程基线评估](feasibility-assessment.md)
 4. [当前工程说明](../README.md)

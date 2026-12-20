@@ -3,7 +3,7 @@
 	web-check web-build
 
 run:
-	cargo run -p tianqu-gateway
+	cargo run -p tianqi-gateway
 
 fmt:
 	cargo fmt --all
@@ -19,8 +19,8 @@ test:
 
 # Requires an isolated PostgreSQL 18 database; never use a development database.
 test-postgres:
-	@test -n "$$TIANQU_TEST_DATABASE_URL" || (echo "TIANQU_TEST_DATABASE_URL is required" >&2; exit 1)
-	cargo test -p tianqu-gateway adapter::outbound::postgres --locked -- --ignored
+	@test -n "$$TIANQI_TEST_DATABASE_URL" || (echo "TIANQI_TEST_DATABASE_URL is required" >&2; exit 1)
+	cargo test -p tianqi-gateway adapter::outbound::postgres --locked -- --ignored
 
 clippy:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -31,11 +31,11 @@ build:
 verify: fmt-check check test clippy build
 
 api-generate:
-	cargo run --quiet -p tianqu-gateway --example export-openapi > web/openapi.json
+	cargo run --quiet -p tianqi-gateway --example export-openapi > web/openapi.json
 	pnpm --dir web run api:generate
 
 api-check:
-	cargo run --quiet -p tianqu-gateway --example export-openapi | cmp - web/openapi.json
+	cargo run --quiet -p tianqi-gateway --example export-openapi | cmp - web/openapi.json
 	pnpm --dir web run api:check
 
 web-install:

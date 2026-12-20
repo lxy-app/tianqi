@@ -165,7 +165,7 @@ RouteCandidate 权重表达业务流量分配，Credential 轮询表达渠道内
 ### 5.2 已实现的控制面
 
 - 每个渠道可以保存多条凭证，标签在渠道内唯一；创建、轮换、禁用与对应 `channel.credential.*` 审计、凭证状态变更和快照修订号递增在同一事务提交，提交后才发送不含秘密的有界通知。
-- 新凭证使用 `tianqu:channel-credential:v2` AEAD 绑定渠道名称、凭证标签和 Origin，并保存 `aad_version=2`；凭证列表只返回 ID、渠道 ID、标签、禁用状态、Origin 和创建/更新时间，不回显明文或密文。
+- 新凭证使用 `tianqi:channel-credential:v2` AEAD 绑定渠道名称、凭证标签和 Origin，并保存 `aad_version=2`；凭证列表只返回 ID、渠道 ID、标签、禁用状态、Origin 和创建/更新时间，不回显明文或密文。
 - Provider 的 Base URL Origin 变化时，只要其任意 Channel 仍存在启用凭证，就拒绝保存并返回 `channel_credential_required`；必须先禁用该 Provider 下所有 Channel 的全部启用凭证。渠道切换 Provider 时也比较切换前后 Provider 的 Origin；若 Origin 不同，必须先禁用该渠道的全部启用凭证。旧凭证仍绑定旧 Origin，不能用于新 Origin，当前也没有重新启用凭证的接口。
 - 模型发现和 Messages 都按创建顺序选择所选渠道的首个启用凭证，校验当前 Provider 连接的 Origin 后解密；Channel 或 Provider 禁用、没有启用凭证、主密钥不可用或归属不一致时失败关闭。
 - 资产快照不包含凭证或凭证密文，只保存资产定义；模型发现每次从 PostgreSQL 读取当前 Channel、其当前 Provider 连接和启用凭证，并在发现结束后复核二者，不把秘密放入快照或通知。
@@ -176,7 +176,7 @@ RouteCandidate 权重表达业务流量分配，Credential 轮询表达渠道内
 `20261217000007_channels.sql` 为每个存量 Provider 创建一个同名默认渠道，并把 `provider_credentials` 的密文、nonce、Origin 直接复制为 `channel_credentials` 中 `label='default'`、`aad_version=1` 的记录。迁移不读取明文、不重新加密、不要求管理员逐条重填。
 
 - `aad_version=1`：继续使用旧的 `tianqu:provider-credential:v1` 绑定，以默认渠道名称（与旧 Provider 同名）和保存的 Origin 作为关联数据，不含凭证标签。
-- `aad_version=2`：新建凭证和轮换凭证使用 `tianqu:channel-credential:v2` 绑定，以渠道名称、稳定 `label` 和 Origin 作为关联数据。
+- `aad_version=2`：新建凭证和轮换凭证使用 `tianqi:channel-credential:v2` 绑定，以渠道名称、稳定 `label` 和 Origin 作为关联数据；更名前保存的 `tianqu:channel-credential:v2` 密文仍可按同一版本解密。
 - 读取凭证时根据数据库中的 `aad_version` 选择对应绑定；无法解开、Origin 不一致或主密钥不可用时返回凭证不可用，不退回明文。主密钥更换后旧密文不再可读，需要在管理 API 重新创建或轮换凭证。
 
 ### 5.4 后续数据面调度与运行状态（尚未实现）

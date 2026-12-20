@@ -3,19 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="天衢 AI 网关管理控制面" />
+    <meta name="description" content="天启 AI 网关管理控制面" />
     <meta name="color-scheme" content="light dark" />
     <link
       rel="icon"
       id="app-favicon"
       type="image/png"
-      href="/TianQi-Light.png"
+      href="/Tianqi-Light.png"
     />
-    <link rel="apple-touch-icon" href="/TianQi-Light.png" />
+    <link rel="apple-touch-icon" href="/Tianqi-Light.png" />
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('tianqu.theme');
+          var stored = localStorage.getItem('tianqi.theme');
+          if (stored !== 'light' && stored !== 'dark') {
+            stored = localStorage.getItem('tianqu.theme');
+          }
           var theme =
             stored === 'light' || stored === 'dark'
               ? stored
@@ -27,14 +30,14 @@
           var favicon = document.getElementById('app-favicon');
           if (favicon) {
             favicon.href =
-              theme === 'dark' ? '/TianQi-Dark.png' : '/TianQi-Light.png';
+              theme === 'dark' ? '/Tianqi-Dark.png' : '/Tianqi-Light.png';
           }
         } catch (error) {
           // Theme preference is optional; the app falls back to light.
         }
       })();
     </script>
-    <title>天衢 AI 网关 · 管理控制面</title>
+    <title>天启 AI 网关 · 管理控制面</title>
   </head>
   <body>
     <div id="root"></div>

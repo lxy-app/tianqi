@@ -3,7 +3,8 @@ import type { PropsWithChildren } from 'react';
 import { ThemeContext } from './theme-context';
 import type { ResolvedTheme } from './theme-context';
 
-const themeStorageKey = 'tianqu.theme';
+const themeStorageKey = 'tianqi.theme';
+const legacyThemeStorageKey = 'tianqu.theme';
 const darkSchemeQuery = '(prefers-color-scheme: dark)';
 
 type ThemePreference = ResolvedTheme | 'system';
@@ -11,7 +12,18 @@ type ThemePreference = ResolvedTheme | 'system';
 function readThemePreference(): ThemePreference {
   try {
     const stored = window.localStorage.getItem(themeStorageKey);
-    return stored === 'light' || stored === 'dark' ? stored : 'system';
+    if (stored === 'light' || stored === 'dark') return stored;
+    const legacy = window.localStorage.getItem(legacyThemeStorageKey);
+    if (legacy === 'light' || legacy === 'dark') {
+      try {
+        window.localStorage.setItem(themeStorageKey, legacy);
+        window.localStorage.removeItem(legacyThemeStorageKey);
+      } catch {
+        // The legacy value remains readable when storage migration is unavailable.
+      }
+      return legacy;
+    }
+    return 'system';
   } catch {
     return 'system';
   }
@@ -45,7 +57,7 @@ export function ThemeProvider({ children }: PropsWithChildren) {
     if (favicon) {
       favicon.setAttribute(
         'href',
-        theme === 'dark' ? '/TianQi-Dark.png' : '/TianQi-Light.png',
+        theme === 'dark' ? '/Tianqi-Dark.png' : '/Tianqi-Light.png',
       );
     }
   }, [theme]);
@@ -55,6 +67,7 @@ export function ThemeProvider({ children }: PropsWithChildren) {
     setPreference(next);
     try {
       window.localStorage.setItem(themeStorageKey, next);
+      window.localStorage.removeItem(legacyThemeStorageKey);
     } catch {
       // Storage is optional; the in-memory preference still works.
     }

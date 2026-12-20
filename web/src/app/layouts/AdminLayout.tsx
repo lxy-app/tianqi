@@ -25,7 +25,8 @@ import { redirectToLogin } from '../../shared/api/navigation';
 import { BrandMark } from '../BrandMark';
 import { useTheme } from '../theme-context';
 
-const sidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
+const sidebarStorageKey = 'tianqi.admin.sidebar.collapsed';
+const legacySidebarStorageKey = 'tianqu.admin.sidebar.collapsed';
 
 const siderHandleIcon = (
   <svg
@@ -143,7 +144,18 @@ const navigationGroups = [
 
 function readDesktopCollapsed() {
   try {
-    return window.localStorage.getItem(sidebarStorageKey) === 'true';
+    const stored = window.localStorage.getItem(sidebarStorageKey);
+    if (stored !== null) return stored === 'true';
+    const legacy = window.localStorage.getItem(legacySidebarStorageKey);
+    if (legacy !== null) {
+      try {
+        window.localStorage.setItem(sidebarStorageKey, legacy);
+        window.localStorage.removeItem(legacySidebarStorageKey);
+      } catch {
+        // The legacy value remains readable when storage migration is unavailable.
+      }
+    }
+    return legacy === 'true';
   } catch {
     return false;
   }
@@ -152,6 +164,7 @@ function readDesktopCollapsed() {
 function saveDesktopCollapsed(collapsed: boolean) {
   try {
     window.localStorage.setItem(sidebarStorageKey, String(collapsed));
+    window.localStorage.removeItem(legacySidebarStorageKey);
   } catch {
     // Storage is optional; the in-memory preference still works.
   }
@@ -159,10 +172,10 @@ function saveDesktopCollapsed(collapsed: boolean) {
 
 function AdminBrand() {
   return (
-    <div className="admin-brand" aria-label="天衢 AI 网关">
+    <div className="admin-brand" aria-label="天启 AI 网关">
       <BrandMark className="admin-brand__mark" />
       <span className="admin-brand__text">
-        <strong>天衢 AI 网关</strong>
+        <strong>天启 AI 网关</strong>
         <small>管理控制面</small>
       </span>
     </div>
@@ -334,7 +347,7 @@ export function AdminLayout() {
             )}
             <div className="admin-header__title">
               <Typography.Text className="admin-header__eyebrow">
-                TIANQU AI GATEWAY
+                TIANQI AI GATEWAY
               </Typography.Text>
               <Typography.Title level={4}>{pageTitle}</Typography.Title>
             </div>

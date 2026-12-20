@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/tianqu-gateway", "crates/tianqu-cli"]
-default-members = ["crates/tianqu-gateway"]
+members = ["crates/tianqi-gateway", "crates/tianqi-cli"]
+default-members = ["crates/tianqi-gateway"]
 resolver = "3"
 
 [workspace.package]

@@ -138,4 +138,4 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 ## 6. 验证边界
 
-纯单元、Application fake port、本地 Axum mock 和公开路由测试可以验证协议与故障语义，但不等于已经连接任何真实公网 Provider。真实 PostgreSQL 迁移、并发预留、结算幂等测试必须使用独立 PostgreSQL 18 `TIANQU_TEST_DATABASE_URL` 显式运行； ignored 不能计作通过。
+纯单元、Application fake port、本地 Axum mock 和公开路由测试可以验证协议与故障语义，但不等于已经连接任何真实公网 Provider。真实 PostgreSQL 迁移、并发预留、结算幂等测试必须使用独立 PostgreSQL 18 `TIANQI_TEST_DATABASE_URL` 显式运行； ignored 不能计作通过。

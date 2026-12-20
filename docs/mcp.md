@@ -182,7 +182,7 @@ PUT  /api/admin/v1/mcp/policies/current
 ```bash
 make verify
 make verify-all
-TIANQU_TEST_DATABASE_URL=postgres://<user>:<password>@127.0.0.1:55432/<test-db> make test-postgres
+TIANQI_TEST_DATABASE_URL=postgres://<user>:<password>@127.0.0.1:55432/<test-db> make test-postgres
 ```
 
 未运行真实 MCP Client SDK 一致性测试和多节点会话/撤权收敛测试；这些需要在接入真实客户端后补充。
