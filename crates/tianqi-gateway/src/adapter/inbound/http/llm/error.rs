@@ -97,6 +97,11 @@ impl From<LlmError> for MessagesError {
                 "not_found_error",
                 "The logical model was not found.",
             ),
+            LlmError::RequestBodyTooLarge => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "invalid_request_error",
+                "The request body exceeds the selected logical model size limit.",
+            ),
             LlmError::UnsupportedInputModality => Self::unsupported_input_modality(),
             LlmError::InvalidRequest | LlmError::ApiKeyCreationDisabled | LlmError::Conflict => {
                 Self::new(
@@ -171,4 +176,16 @@ mod tests {
             "The logical model has no route that supports the request input modalities."
         );
     }
+
+    #[test]
+    fn selected_model_request_size_limit_is_a_payload_too_large() {
+        let error = MessagesError::from(LlmError::RequestBodyTooLarge);
+        assert_eq!(error.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(error.kind(), "invalid_request_error");
+        assert_eq!(
+            error.message(),
+            "The request body exceeds the selected logical model size limit."
+        );
+    }
+
 }

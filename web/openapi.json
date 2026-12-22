@@ -5500,6 +5500,16 @@
               }
             }
           },
+          "413": {
+            "description": "Request body exceeds the selected logical model size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Quota or concurrency limit exceeded",
             "content": {

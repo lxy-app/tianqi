@@ -387,7 +387,9 @@ impl From<LlmError> for ApiError {
                 "resource_not_found",
                 "The requested resource does not exist.",
             ),
-            LlmError::InvalidRequest | LlmError::UnsupportedInputModality => Self::invalid_body(),
+            LlmError::InvalidRequest
+            | LlmError::RequestBodyTooLarge
+            | LlmError::UnsupportedInputModality => Self::invalid_body(),
             LlmError::QuotaExceeded => Self::new(
                 StatusCode::CONFLICT,
                 "quota_exceeded",

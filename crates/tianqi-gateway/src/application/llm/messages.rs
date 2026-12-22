@@ -405,11 +405,13 @@ impl MessagesService {
 }
 
 fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), LlmError> {
+    if command.request_bytes > model.max_request_bytes as usize {
+        return Err(LlmError::RequestBodyTooLarge);
+    }
     if command.logical_model.is_empty()
         || command.messages.is_empty()
         || command.max_tokens == 0
         || command.max_tokens >= model.max_context_tokens
-        || command.request_bytes > model.max_request_bytes as usize
         || command.messages.iter().any(|message| {
             message.content.is_empty()
                 || (message.role == MessageRole::Assistant
@@ -1061,6 +1063,25 @@ mod tests {
             required_input_modalities(&command),
             BTreeSet::from([InputModality::Image])
         );
+    }
+
+    #[tokio::test]
+    async fn model_request_byte_limit_fails_before_reservation_or_upstream_call() {
+        let fixture = routed_fixture(complete_reply()).await;
+        let mut oversized = command(false);
+        oversized.request_bytes = 4097;
+
+        assert_eq!(
+            fixture
+                .service
+                .invoke(principal(), "request-too-large".to_owned(), oversized)
+                .await
+                .err(),
+            Some(LlmError::RequestBodyTooLarge)
+        );
+        assert!(fixture.store.begins.lock().expect("begins").is_empty());
+        assert_eq!(fixture.credentials.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

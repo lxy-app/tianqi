@@ -87,6 +87,7 @@ pub(crate) async fn list_data_plane_models(
         (status = 400, description = "Unsupported or invalid request", body = super::dto::AnthropicErrorResponse),
         (status = 401, description = "Invalid data-plane credential", body = super::dto::AnthropicErrorResponse),
         (status = 403, description = "Logical model not granted", body = super::dto::AnthropicErrorResponse),
+        (status = 413, description = "Request body exceeds the selected logical model size limit", body = super::dto::AnthropicErrorResponse),
         (status = 429, description = "Quota or concurrency limit exceeded", body = super::dto::AnthropicErrorResponse),
         (status = 502, description = "Upstream protocol or request failure", body = super::dto::AnthropicErrorResponse),
         (status = 503, description = "Route or store unavailable", body = super::dto::AnthropicErrorResponse)

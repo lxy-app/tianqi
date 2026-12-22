@@ -6123,6 +6123,15 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
+            /** @description Request body exceeds the selected logical model size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
             /** @description Quota or concurrency limit exceeded */
             429: {
                 headers: {
