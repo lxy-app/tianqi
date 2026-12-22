@@ -1,7 +1,7 @@
 # Anthropic Messages 数据面与额度契约
 
 > 文档状态：当前实现说明
-> 日期：2026-12-18
+> 日期：2026-12-22
 
 本文描述 `GET /v1/models`、`POST /v1/messages`、Anthropic 兼容上游转发、数据面双认证、用户组模型授权、按模型定价币种（CNY/USD）扣减的货币余额和用量流水。这里的“真实转发”指真实执行 Anthropic Messages 协议的 HTTP 请求与响应处理，**不是硬编码连接 Anthropic 官方服务**。上游地址、协议、渠道凭证和实际上游模型名只来自当前路由选中的已启用资产。
 
@@ -41,7 +41,7 @@ x-api-key: <gateway-api-key>
 | 字段 | 约束 |
 |---|---|
 | `model` | 网关逻辑模型名；不能指定上游模型名 |
-| `messages` | 1–100 条 `user` / `assistant` 消息；文本字符串或非空内容块数组；支持 text、assistant 的 tool_use 和 user 的 tool_result（内容为字符串或 text block 数组） |
+| `messages` | 1–100 条 `user` / `assistant` 消息；文本字符串或非空内容块数组；支持 text、user 的 base64 image、assistant 的 tool_use 和 user 的 tool_result（内容为字符串或 text block 数组） |
 | `system` | 可选文本字符串或非空 text block 数组 |
 | `max_tokens` | 正整数，不能超过逻辑模型上下文及选中 ProviderModel 的有效输出上限 |
 | `stream` | 可选，默认 `false`；`true` 时返回 SSE |
@@ -49,7 +49,11 @@ x-api-key: <gateway-api-key>
 
 DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例如 `http://127.0.0.1:5173`），由 SDK 自行追加 `/v1/messages`；把 `/v1` 写进 baseURL 会请求不存在的 `/v1/v1/messages`。网关的 Provider `base_url` 是上游地址，规则相反：可以带 `/v1`。
 
-为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。图片、Extended Thinking、Batch、Files、温度、`tool_choice`、`metadata` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。上游请求固定显式携带 `thinking: {"type":"disabled"}`，避免默认开启思考的 Anthropic 兼容 Provider 返回网关尚不支持的 thinking 内容块；这不表示调用方可以启用 Extended Thinking。`/v1/chat/completions` 仍未注册。
+图片块只接受 user 消息顶层的 `{"type":"image","source":{"type":"base64","media_type":"...","data":"..."}}`。`media_type` 仅允许 `image/jpeg`、`image/png`、`image/gif`、`image/webp`，`data` 必须是非空标准 base64；URL 图片、assistant 图片和 tool_result 内图片仍明确拒绝。base64 后的完整 JSON 请求体继续受逻辑模型 `max_request_bytes` 和全局入口上限约束。
+
+路由按请求实际需要的输入模态过滤候选：文本、系统提示和工具要求 `text`，图片要求 `image`，图文混合请求要求同一 ChannelModel 对应的 ProviderModel 同时声明两者。过滤后在剩余候选内按权重选择；没有支持所需模态组合的路由时返回 400 `invalid_request_error`，不调用上游。请在 Provider 的供应商模型目录中准确配置 `input_modalities`，只修改逻辑模型名称或 ChannelModel 映射不会授予图片能力。
+
+为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。URL 图片、Extended Thinking、Batch、Files、温度、`tool_choice`、`metadata` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。上游请求固定显式携带 `thinking: {"type":"disabled"}`，避免默认开启思考的 Anthropic 兼容 Provider 返回网关尚不支持的 thinking 内容块；这不表示调用方可以启用 Extended Thinking。`/v1/chat/completions` 仍未注册。
 
 非流式响应和 SSE `message_start.message.model` 均恢复为请求的逻辑模型名，不暴露实际上游模型名。响应内容块支持 `text` 与 `tool_use`；`stop_reason` 可为 `tool_use`。错误使用 Anthropic 风格 `{"type":"error","error":{"type":"...","message":"..."}}`，不复用管理 API 错误信封，也不透传上游错误正文。
 
@@ -112,7 +116,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 ```text
 双认证 → 快照查找逻辑模型（含定价） → 用户组授权 + 按定价币种原子预留
-→ 参数和有效上限复核 → 权重选择 ChannelModel → 解密所选 ChannelCredential
+→ 参数和有效上限复核 → 按所需输入模态过滤并权重选择 ChannelModel → 解密所选 ChannelCredential
 → 固定 Anthropic Messages operation → 非流式/SSE → 同事务结束流水与结算
 ```
 
@@ -131,7 +135,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 - Base URL 以 `/v1` 结尾时固定追加 `/messages`，否则追加 `/v1/messages`。不执行调用方提供的 URL、方法、路径或 Header。
 - 上游请求强制写入 ChannelModel 的 `upstream_model`，并只注入所选凭证的 `x-api-key` 与固定 `anthropic-version`。下游凭证绝不透传。
 - 复用组合根 Client，禁代理、禁未审核重定向，并在连接时复用 DNS/IP 校验。连接超时 3 秒、响应头超时 30 秒、chunk 空闲超时 60 秒；Application 另有 60 秒流空闲与 15 分钟全流上限。
-- 上游请求转发 `tools`、text、tool_use 和 tool_result 内容块；不转发调用方提供的 `cache_control`、`eager_input_streaming` 或 `strict`。
+- 上游请求转发 `tools`、text、base64 image、tool_use 和 tool_result 内容块；不转发调用方提供的 `cache_control`、`eager_input_streaming` 或 `strict`。
 - 非流式响应上限 2 MiB；SSE 单行 64 KiB、单事件 1 MiB，逐 chunk 解析 CRLF/LF、多行 data、注释和 ping，支持的事件为 `message_start`、text 与 tool_use 内容块的 start/delta/stop（含 `input_json_delta`）、`message_delta`、`message_stop` 和 `ping`。tool_use 块 start 的初始 `input` 必须为空对象或缺省；文本块只接受 `text_delta`，tool_use 块只接受 `input_json_delta`。
 - 下游队列上限 16 个事件；每实例最多 64 个并发 Messages 调用。客户端断连会取消读取上游；开始输出后不切渠道、不换 Key、不拼接降级。
 - 当前只选择渠道内首个启用凭证，尚无多 Key 轮询、凭证冷却、认证失败隔离或自动跨渠道降级。

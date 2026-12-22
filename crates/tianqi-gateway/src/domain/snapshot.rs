@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use super::asset::{
-    AssetDefinition, AssetError, AssetKind, ChannelDefinition, ModelDefinition, ProviderBaseUrl,
-    ProviderProtocol, validate_asset_name,
+    AssetDefinition, AssetError, AssetKind, ChannelDefinition, InputModality, ModelDefinition,
+    ProviderBaseUrl, ProviderProtocol, validate_asset_name,
 };
 use super::pricing::ModelPricing;
 use super::{
@@ -122,6 +122,7 @@ pub(crate) struct WeightedChannel {
     pub(crate) upstream_model: String,
     pub(crate) max_output_tokens: u32,
     pub(crate) max_context_tokens: u32,
+    pub(crate) input_modalities: BTreeSet<InputModality>,
     pub(crate) weight: u32,
 }
 
@@ -288,6 +289,7 @@ impl AssetSnapshot {
                     upstream_model: channel_model.upstream_model.clone(),
                     max_output_tokens: provider_model.max_output_tokens,
                     max_context_tokens: provider_model.max_context_tokens,
+                    input_modalities: provider_model.input_modalities.clone(),
                     weight: candidate.weight,
                 });
             }
@@ -386,6 +388,15 @@ impl AssetSnapshot {
         logical_model: &str,
         ticket: u64,
     ) -> Result<RouteSelection, SnapshotResolveError> {
+        self.select_route_with_modalities(logical_model, ticket, &BTreeSet::new())
+    }
+
+    pub(crate) fn select_route_with_modalities(
+        &self,
+        logical_model: &str,
+        ticket: u64,
+        required_modalities: &BTreeSet<InputModality>,
+    ) -> Result<RouteSelection, SnapshotResolveError> {
         let model = self
             .models
             .get(logical_model)
@@ -394,16 +405,28 @@ impl AssetSnapshot {
             .routes
             .get(&model.id)
             .ok_or(SnapshotResolveError::RouteUnavailable)?;
-        let total_weight = route.candidates.iter().try_fold(0_u64, |total, candidate| {
-            total.checked_add(u64::from(candidate.weight))
-        });
+        let total_weight = route
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.input_modalities.is_superset(required_modalities))
+            .try_fold(0_u64, |total, candidate| {
+                total.checked_add(u64::from(candidate.weight))
+            });
         let total_weight = total_weight.ok_or(SnapshotResolveError::RouteUnavailable)?;
         if total_weight == 0 {
-            return Err(SnapshotResolveError::RouteUnavailable);
+            return Err(if route.candidates.is_empty() {
+                SnapshotResolveError::RouteUnavailable
+            } else {
+                SnapshotResolveError::InputModalityUnavailable
+            });
         }
         let selected = ticket % total_weight;
         let mut upper_bound = 0_u64;
-        for candidate in &route.candidates {
+        for candidate in route
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.input_modalities.is_superset(required_modalities))
+        {
             upper_bound = upper_bound
                 .checked_add(u64::from(candidate.weight))
                 .ok_or(SnapshotResolveError::RouteUnavailable)?;
@@ -640,6 +663,8 @@ pub(crate) enum SnapshotResolveError {
     ModelNotFound,
     #[error("the logical model has no active route candidates")]
     RouteUnavailable,
+    #[error("no active route candidate supports the required input modalities")]
+    InputModalityUnavailable,
 }
 
 #[cfg(test)]
@@ -685,6 +710,14 @@ mod tests {
     }
 
     fn provider(id: Uuid, model_id: Uuid) -> SnapshotAsset {
+        provider_with_modalities(id, model_id, BTreeSet::from([InputModality::Text]))
+    }
+
+    fn provider_with_modalities(
+        id: Uuid,
+        model_id: Uuid,
+        input_modalities: BTreeSet<InputModality>,
+    ) -> SnapshotAsset {
         asset(
             id,
             AssetKind::Provider,
@@ -700,7 +733,7 @@ mod tests {
                     display_name: None,
                     max_context_tokens: 32_000,
                     max_output_tokens: 8_000,
-                    input_modalities: BTreeSet::from([InputModality::Text]),
+                    input_modalities,
                     reasoning: None,
                     position: 0,
                 }],
@@ -734,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn weighted_selection_is_deterministic_and_returns_the_bound_upstream() {
+    fn weighted_selection_is_deterministic_and_image_requests_use_capable_candidates() {
         let model_id = Uuid::new_v4();
         let first_provider = Uuid::new_v4();
         let second_provider = Uuid::new_v4();
@@ -769,7 +802,11 @@ mod tests {
             assets: vec![
                 model(model_id),
                 provider(first_provider, first_provider_model),
-                provider(second_provider, second_provider_model),
+                provider_with_modalities(
+                    second_provider,
+                    second_provider_model,
+                    BTreeSet::from([InputModality::Text, InputModality::Image]),
+                ),
                 channel(
                     first_channel,
                     first_provider,
@@ -801,6 +838,69 @@ mod tests {
                 .expect("route")
                 .channel_id,
             second_channel
+        );
+        for ticket in 0..3 {
+            let selected = snapshot
+                .select_route_with_modalities(
+                    "chat-default",
+                    ticket,
+                    &BTreeSet::from([InputModality::Image]),
+                )
+                .expect("image-capable route");
+            assert_eq!(selected.channel_id, second_channel);
+            assert_eq!(selected.channel_model_id, second_channel_model);
+        }
+    }
+
+    #[test]
+    fn modality_mismatch_is_distinct_from_a_missing_route() {
+        let model_id = Uuid::new_v4();
+        let provider_id = Uuid::new_v4();
+        let provider_model_id = Uuid::new_v4();
+        let channel_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
+        let route = asset(
+            Uuid::new_v4(),
+            AssetKind::Route,
+            "chat-route",
+            AssetDefinition::Route(RouteDefinition {
+                model_id,
+                candidates: vec![RouteCandidate {
+                    channel_id,
+                    channel_model_id: Some(channel_model_id),
+                    weight: 1,
+                }],
+            }),
+        );
+        let snapshot = AssetSnapshot::build(SnapshotData {
+            revision: 8,
+            assets: vec![
+                model(model_id),
+                provider(provider_id, provider_model_id),
+                channel(channel_id, provider_id, provider_model_id, channel_model_id),
+                route,
+            ],
+            mcp: McpSnapshotData::default(),
+        })
+        .expect("valid text-only snapshot");
+        assert_eq!(
+            snapshot
+                .select_route_with_modalities(
+                    "chat-default",
+                    0,
+                    &BTreeSet::from([InputModality::Image]),
+                )
+                .err(),
+            Some(SnapshotResolveError::InputModalityUnavailable)
+        );
+        assert!(
+            snapshot
+                .select_route_with_modalities(
+                    "chat-default",
+                    0,
+                    &BTreeSet::from([InputModality::Text]),
+                )
+                .is_ok()
         );
     }
 

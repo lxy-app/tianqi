@@ -5,8 +5,8 @@ use super::super::control::dto::format_timestamp;
 use crate::{
     application::llm::{
         AccountModelPage, AccountModelQuery, AccountModelView, ContentBlock,
-        DEFAULT_MODEL_LIST_LIMIT, InputMessage, MessageCommand, MessageResult, MessageRole,
-        ResponseBlock, ToolDefinition,
+        DEFAULT_MODEL_LIST_LIMIT, ImageMediaType, InputMessage, MessageCommand, MessageResult,
+        MessageRole, ResponseBlock, ToolDefinition, is_valid_base64_image,
     },
     domain::quota::TokenUsage,
 };
@@ -150,6 +150,13 @@ pub(crate) enum MessageBlockInput {
         #[serde(default)]
         cache_control: Option<serde_json::Value>,
     },
+    #[serde(rename = "image")]
+    Image {
+        source: ImageSourceInput,
+        #[allow(dead_code)]
+        #[serde(default)]
+        cache_control: Option<serde_json::Value>,
+    },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -169,6 +176,44 @@ pub(crate) enum MessageBlockInput {
         #[serde(default)]
         cache_control: Option<serde_json::Value>,
     },
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageSourceInput {
+    #[serde(rename = "type")]
+    pub(crate) kind: ImageSourceType,
+    pub(crate) media_type: ImageMediaTypeInput,
+    pub(crate) data: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImageSourceType {
+    Base64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
+pub(crate) enum ImageMediaTypeInput {
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/gif")]
+    Gif,
+    #[serde(rename = "image/webp")]
+    Webp,
+}
+
+impl From<ImageMediaTypeInput> for ImageMediaType {
+    fn from(media_type: ImageMediaTypeInput) -> Self {
+        match media_type {
+            ImageMediaTypeInput::Jpeg => Self::Jpeg,
+            ImageMediaTypeInput::Png => Self::Png,
+            ImageMediaTypeInput::Gif => Self::Gif,
+            ImageMediaTypeInput::Webp => Self::Webp,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -224,9 +269,12 @@ impl MessagesRequest {
             };
             if content.is_empty()
                 || (role == MessageRole::Assistant
-                    && content
-                        .iter()
-                        .any(|block| matches!(block, ContentBlock::ToolResult { .. })))
+                    && content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ContentBlock::Image { .. } | ContentBlock::ToolResult { .. }
+                        )
+                    }))
                 || (role == MessageRole::User
                     && content
                         .iter()
@@ -269,6 +317,19 @@ fn convert_message_block(block: MessageBlockInput) -> Result<ContentBlock, ()> {
             } else {
                 Ok(ContentBlock::Text { text })
             }
+        }
+        MessageBlockInput::Image {
+            source,
+            cache_control: _,
+        } => {
+            let ImageSourceType::Base64 = source.kind;
+            if !is_valid_base64_image(&source.data) {
+                return Err(());
+            }
+            Ok(ContentBlock::Image {
+                media_type: source.media_type.into(),
+                data: source.data,
+            })
         }
         MessageBlockInput::ToolUse {
             id,
@@ -464,12 +525,77 @@ mod request_tests {
     }
 
     #[test]
-    fn tool_requests_reject_images_tool_choice_and_unknown_tool_fields() {
+    fn image_request_accepts_supported_base64_media_types() {
+        for (media_type, expected) in [
+            ("image/jpeg", ImageMediaType::Jpeg),
+            ("image/png", ImageMediaType::Png),
+            ("image/gif", ImageMediaType::Gif),
+            ("image/webp", ImageMediaType::Webp),
+        ] {
+            let request: MessagesRequest = serde_json::from_value(serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"image","source":{
+                        "type":"base64","media_type":media_type,"data":"AA=="
+                    },"cache_control":{"type":"ephemeral"}},
+                    {"type":"text","text":"describe this image"}
+                ]}],
+                "max_tokens":64
+            }))
+            .expect("supported image request");
+            let command = request.try_into_command(2048).expect("command");
+            assert_eq!(
+                command.messages[0].content,
+                vec![
+                    ContentBlock::Image {
+                        media_type: expected,
+                        data: "AA==".to_owned(),
+                    },
+                    ContentBlock::Text {
+                        text: "describe this image".to_owned(),
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn requests_reject_unsupported_blocks_and_unknown_fields() {
         for value in [
             serde_json::json!({
                 "model":"chat-default",
                 "messages":[{"role":"user","content":[
+                    {"type":"image","source":{"type":"url","url":"https://example.com/image.png"}}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"image","source":{"type":"base64","media_type":"image/svg+xml","data":"AA=="}}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"not base64"}}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"assistant","content":[
                     {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"call-1","content":[
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}
+                    ]}
                 ]}],
                 "max_tokens":64
             }),

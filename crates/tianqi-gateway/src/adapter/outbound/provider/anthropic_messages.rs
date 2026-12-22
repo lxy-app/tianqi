@@ -152,6 +152,8 @@ struct UpstreamTool<'a> {
 enum UpstreamBlock<'a> {
     #[serde(rename = "text")]
     Text { text: &'a str },
+    #[serde(rename = "image")]
+    Image { source: UpstreamImageSource<'a> },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: &'a str,
@@ -164,6 +166,14 @@ enum UpstreamBlock<'a> {
         content: &'a str,
         is_error: bool,
     },
+}
+
+#[derive(Serialize)]
+struct UpstreamImageSource<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: &'static str,
+    data: &'a str,
 }
 
 impl<'a> From<&AnthropicRequest<'a>> for UpstreamRequest<'a> {
@@ -209,6 +219,13 @@ impl<'a> From<&'a ContentBlock> for UpstreamBlock<'a> {
     fn from(block: &'a ContentBlock) -> Self {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
+            ContentBlock::Image { media_type, data } => Self::Image {
+                source: UpstreamImageSource {
+                    kind: "base64",
+                    media_type: media_type.as_str(),
+                    data,
+                },
+            },
             ContentBlock::ToolUse { id, name, input } => Self::ToolUse { id, name, input },
             ContentBlock::ToolResult {
                 tool_use_id,
@@ -865,7 +882,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        application::asset::ChannelApiKey,
+        application::{asset::ChannelApiKey, llm::ImageMediaType},
         domain::asset::{ProviderBaseUrl, ProviderProtocol},
     };
 
@@ -1384,6 +1401,51 @@ mod tests {
                     }
                 }]
             })
+        );
+    }
+
+    #[test]
+    fn upstream_request_serializes_base64_image_blocks() {
+        let messages = vec![InputMessage {
+            role: MessageRole::User,
+            content: vec![
+                ContentBlock::Image {
+                    media_type: ImageMediaType::Webp,
+                    data: "AA==".to_owned(),
+                },
+                ContentBlock::Text {
+                    text: "describe this image".to_owned(),
+                },
+            ],
+        }];
+        let tools = Vec::new();
+        let target = target("https://provider.example.com");
+        let credential = ChannelApiKey::new("sk-upstream-test".to_owned());
+        let request = AnthropicRequest {
+            target: &target,
+            logical_model: "logical-chat",
+            credential: &credential,
+            messages: &messages,
+            system: None,
+            tools: &tools,
+            max_tokens: 64,
+            stream: false,
+        };
+        let body = serde_json::to_value(UpstreamRequest::from(&request))
+            .expect("serialize upstream request");
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/webp",
+                        "data": "AA=="
+                    }
+                },
+                {"type": "text", "text": "describe this image"}
+            ])
         );
     }
 

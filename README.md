@@ -16,7 +16,7 @@
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
 - 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
-- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本与工具调用非流式/SSE 转发（支持 text、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
+- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 转发（支持 text、image、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
 - MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发。管理后台 `/admin/mcp` 提供 REST API、工具、服务与授权策略页签，管理角色可只读访问，写操作仅 `platform_admin`；契约见[MCP 只读 MVP](docs/mcp.md)。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
@@ -60,7 +60,7 @@ curl http://127.0.0.1:9090/readyz
 | `GET /healthz` | 进程存活检查 |
 | `GET /readyz` | 服务就绪检查；停机、无可用资产快照或快照超过陈旧阈值时返回 503 |
 | `GET /v1/models` | Anthropic 兼容数据面模型目录；要求 OIDC Access Token 或受控网关 API Key，只返回当前身份已授权的逻辑模型，支持 `limit`、`before_id`、`after_id` |
-| `POST /v1/messages` | Anthropic Messages 文本与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和模型计价币种（CNY/USD）的可用余额 |
+| `POST /v1/messages` | Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和模型计价币种（CNY/USD）的可用余额 |
 | `POST /mcp/{service}` | MCP Streamable HTTP 只读数据面；要求 OIDC Access Token 或受控网关 API Key、当前用户组的服务与工具版本级策略，提供 `initialize`、`tools/list`、`tools/call` |
 | `GET /auth/login` | 创建一次性 OIDC 登录事务并跳转 Dex；`return_to` 只允许 `/`、站内管理路径和用户控制台路径 |
 | `GET /auth/callback` | 校验 state/nonce/PKCE 与 ID Token，创建轮换后的服务端会话 |

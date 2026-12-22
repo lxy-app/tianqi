@@ -315,3 +315,95 @@ async fn tool_calling_messages_pass_the_http_contract_before_route_lookup() {
         "overloaded_error"
     );
 }
+
+#[tokio::test]
+async fn base64_image_messages_pass_the_http_contract_before_route_lookup() {
+    let (state, api_key) = authenticated_data_plane_state();
+    let response = build_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("anthropic-version", "2023-06-01")
+                .header("x-api-key", &api_key)
+                .body(Body::from(
+                    serde_json::json!({
+                        "model": "chat-default",
+                        "max_tokens": 64,
+                        "stream": true,
+                        "messages": [{"role": "user", "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/webp",
+                                    "data": "AA=="
+                                },
+                                "cache_control": {"type": "ephemeral"}
+                            },
+                            {"type": "text", "text": "describe this image"}
+                        ]}]
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json_body(response).await["error"]["type"],
+        "overloaded_error"
+    );
+}
+
+#[tokio::test]
+async fn invalid_image_blocks_are_rejected_before_route_lookup() {
+    let (state, api_key) = authenticated_data_plane_state();
+    for content in [
+        serde_json::json!([
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/image.png"}}
+        ]),
+        serde_json::json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "not base64"}}
+        ]),
+        serde_json::json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/svg+xml", "data": "AA=="}}
+        ]),
+        serde_json::json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA==", "url": "https://example.com"}}
+        ]),
+        serde_json::json!([
+            {"type": "tool_result", "tool_use_id": "call-1", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+            ]}
+        ]),
+    ] {
+        let response = build_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("anthropic-version", "2023-06-01")
+                    .header("x-api-key", &api_key)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "model": "chat-default",
+                            "max_tokens": 64,
+                            "messages": [{"role": "user", "content": content}]
+                        })
+                        .to_string(),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("router");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(response).await["error"]["type"],
+            "invalid_request_error"
+        );
+    }
+}

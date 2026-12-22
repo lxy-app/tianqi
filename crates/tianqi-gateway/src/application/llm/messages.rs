@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -14,15 +15,15 @@ use uuid::Uuid;
 use super::{
     AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, BlockDelta, ContentBlock,
     DataPlanePrincipal, FinishMessage, LlmError, MessageCommand, MessageCredentialResolver,
-    MessageEvent, MessageResult, MessageStore, MessageTarget, MessageTerminalStatus,
-    MessagesTimeouts, ProviderError, ProviderErrorKind,
+    MessageEvent, MessageResult, MessageRole, MessageStore, MessageTarget, MessageTerminalStatus,
+    MessagesTimeouts, ProviderError, ProviderErrorKind, is_valid_base64_image,
 };
 use crate::{
     application::asset::{AssetSnapshotService, SnapshotUseError},
     domain::{
-        asset::ProviderProtocol,
+        asset::{InputModality, ProviderProtocol},
         quota::TokenUsage,
-        snapshot::{ModelTarget, RouteSelection},
+        snapshot::{ModelTarget, RouteSelection, SnapshotResolveError},
     },
 };
 
@@ -228,9 +229,17 @@ impl MessagesService {
         call_id: Uuid,
     ) -> Result<(RouteSelection, super::ResolvedMessageCredential), LlmError> {
         let ticket = self.route_counter.fetch_add(1, Ordering::Relaxed);
+        let required_modalities = required_input_modalities(command);
         let target = snapshot
-            .select_route(&command.logical_model, ticket)
-            .map_err(|_| LlmError::RouteUnavailable)?;
+            .select_route_with_modalities(&command.logical_model, ticket, &required_modalities)
+            .map_err(|error| match error {
+                SnapshotResolveError::InputModalityUnavailable => {
+                    LlmError::UnsupportedInputModality
+                }
+                SnapshotResolveError::ModelNotFound | SnapshotResolveError::RouteUnavailable => {
+                    LlmError::RouteUnavailable
+                }
+            })?;
         if target.protocol != ProviderProtocol::AnthropicMessages {
             return Err(LlmError::UnsupportedProtocol);
         }
@@ -403,8 +412,14 @@ fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), 
         || command.request_bytes > model.max_request_bytes as usize
         || command.messages.iter().any(|message| {
             message.content.is_empty()
+                || (message.role == MessageRole::Assistant
+                    && message
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::Image { .. })))
                 || message.content.iter().any(|block| match block {
                     ContentBlock::Text { text } => text.is_empty(),
+                    ContentBlock::Image { data, .. } => !is_valid_base64_image(data),
                     ContentBlock::ToolUse { id, name, input } => {
                         id.is_empty()
                             || name.is_empty()
@@ -433,6 +448,24 @@ fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), 
 }
 
 const MAX_TOOLS: usize = 128;
+
+fn required_input_modalities(command: &MessageCommand) -> BTreeSet<InputModality> {
+    let mut modalities = BTreeSet::new();
+    if command.system.is_some() || !command.tools.is_empty() {
+        modalities.insert(InputModality::Text);
+    }
+    for message in &command.messages {
+        for block in &message.content {
+            modalities.insert(match block {
+                ContentBlock::Image { .. } => InputModality::Image,
+                ContentBlock::Text { .. }
+                | ContentBlock::ToolUse { .. }
+                | ContentBlock::ToolResult { .. } => InputModality::Text,
+            });
+        }
+    }
+    modalities
+}
 
 fn block_delta_has_output(event: &MessageEvent) -> bool {
     matches!(
@@ -495,7 +528,8 @@ mod tests {
             },
             llm::{
                 AnthropicStream, AnthropicStreamItem, BlockStart, DataPlaneAuthMethod,
-                InputMessage, MessageRole, ResolvedMessageCredential, ResponseBlock,
+                ImageMediaType, InputMessage, MessageRole, ResolvedMessageCredential,
+                ResponseBlock,
             },
         },
         domain::{
@@ -607,6 +641,7 @@ mod tests {
         reply: Mutex<Option<ProviderReply>>,
         calls: AtomicUsize,
         models: Mutex<Vec<(String, String)>>,
+        messages: Mutex<Vec<Vec<InputMessage>>>,
     }
 
     impl FakeProvider {
@@ -615,6 +650,7 @@ mod tests {
                 reply: Mutex::new(Some(reply)),
                 calls: AtomicUsize::new(0),
                 models: Mutex::new(Vec::new()),
+                messages: Mutex::new(Vec::new()),
             }
         }
     }
@@ -631,6 +667,10 @@ mod tests {
                 request.target.upstream_model.clone(),
                 request.logical_model.to_owned(),
             ));
+            self.messages
+                .lock()
+                .expect("messages")
+                .push(request.messages.to_vec());
             match self
                 .reply
                 .lock()
@@ -702,6 +742,13 @@ mod tests {
     }
 
     fn snapshot_data(with_route: bool) -> SnapshotData {
+        snapshot_data_with_modalities(with_route, BTreeSet::from([InputModality::Text]))
+    }
+
+    fn snapshot_data_with_modalities(
+        with_route: bool,
+        input_modalities: BTreeSet<InputModality>,
+    ) -> SnapshotData {
         let model_id = Uuid::new_v4();
         let provider_id = Uuid::new_v4();
         let provider_model_id = Uuid::new_v4();
@@ -740,7 +787,7 @@ mod tests {
                         display_name: None,
                         max_context_tokens: 32_000,
                         max_output_tokens: 8_000,
-                        input_modalities: BTreeSet::from([InputModality::Text]),
+                        input_modalities,
                         reasoning: None,
                         position: 0,
                     }],
@@ -836,6 +883,20 @@ mod tests {
         }
     }
 
+    fn image_command() -> MessageCommand {
+        let mut command = command(false);
+        command.messages[0].content = vec![
+            ContentBlock::Image {
+                media_type: ImageMediaType::Png,
+                data: "AA==".to_owned(),
+            },
+            ContentBlock::Text {
+                text: "describe this image".to_owned(),
+            },
+        ];
+        command
+    }
+
     fn complete_reply() -> ProviderReply {
         ProviderReply::Complete(MessageResult {
             id: "message-1".to_owned(),
@@ -917,6 +978,89 @@ mod tests {
         assert_eq!(finishes[0].status, MessageTerminalStatus::Succeeded);
         assert_eq!(finishes[0].error_code, None);
         assert_eq!(finishes[0].usage, result.usage);
+    }
+
+    #[tokio::test]
+    async fn image_requests_use_capable_routes_and_reject_text_only_routes() {
+        let fixture = fixture(
+            snapshot_data_with_modalities(
+                true,
+                BTreeSet::from([InputModality::Text, InputModality::Image]),
+            ),
+            None,
+            None,
+            complete_reply(),
+        )
+        .await;
+        let invocation = fixture
+            .service
+            .invoke(principal(), "request-image".to_owned(), image_command())
+            .await
+            .expect("image-capable invocation");
+        assert!(matches!(invocation, MessageInvocation::Complete(_)));
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            fixture.provider.messages.lock().expect("messages")[0][0].content,
+            image_command().messages[0].content
+        );
+
+        let fixture = routed_fixture(complete_reply()).await;
+        assert_eq!(
+            fixture
+                .service
+                .invoke(principal(), "request-image".to_owned(), image_command())
+                .await
+                .err(),
+            Some(LlmError::UnsupportedInputModality)
+        );
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+        let finishes = fixture.store.finishes.lock().expect("finishes");
+        assert_eq!(finishes.len(), 1);
+        assert_eq!(finishes[0].status, MessageTerminalStatus::Failed);
+        assert_eq!(finishes[0].error_code, Some("unsupported_input_modality"));
+    }
+
+    #[tokio::test]
+    async fn invalid_base64_image_data_is_rejected_before_reservation() {
+        let fixture = fixture(
+            snapshot_data_with_modalities(
+                true,
+                BTreeSet::from([InputModality::Text, InputModality::Image]),
+            ),
+            None,
+            None,
+            complete_reply(),
+        )
+        .await;
+        let mut invalid_data = image_command();
+        invalid_data.messages[0].content[0] = ContentBlock::Image {
+            media_type: ImageMediaType::Png,
+            data: "not base64".to_owned(),
+        };
+        let mut assistant_image = image_command();
+        assistant_image.messages[0].role = MessageRole::Assistant;
+        for command in [invalid_data, assistant_image] {
+            assert_eq!(
+                fixture
+                    .service
+                    .invoke(principal(), "request-image".to_owned(), command)
+                    .await
+                    .err(),
+                Some(LlmError::InvalidRequest)
+            );
+        }
+        assert!(fixture.store.begins.lock().expect("begins").is_empty());
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn image_only_commands_require_only_the_image_modality() {
+        let mut command = image_command();
+        command.messages[0].content.truncate(1);
+        assert_eq!(
+            required_input_modalities(&command),
+            BTreeSet::from([InputModality::Image])
+        );
     }
 
     #[tokio::test]

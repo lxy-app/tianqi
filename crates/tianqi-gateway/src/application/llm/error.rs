@@ -8,6 +8,8 @@ pub(crate) enum LlmError {
     NotFound,
     #[error("the request is invalid")]
     InvalidRequest,
+    #[error("no route supports the request input modalities")]
+    UnsupportedInputModality,
     #[error("self-service API keys are disabled for this user")]
     ApiKeyCreationDisabled,
     #[error("the balance for the model pricing currency is insufficient")]
@@ -47,6 +49,7 @@ impl LlmError {
             Self::Forbidden => "permission_error",
             Self::NotFound => "not_found_error",
             Self::InvalidRequest => "invalid_request_error",
+            Self::UnsupportedInputModality => "unsupported_input_modality",
             Self::ApiKeyCreationDisabled => "api_key_creation_disabled",
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limit_error",

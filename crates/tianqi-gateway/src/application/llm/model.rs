@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, read::DecoderReader};
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -148,6 +149,10 @@ pub(crate) enum ContentBlock {
     Text {
         text: String,
     },
+    Image {
+        media_type: ImageMediaType,
+        data: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -158,6 +163,48 @@ pub(crate) enum ContentBlock {
         content: String,
         is_error: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImageMediaType {
+    Jpeg,
+    Png,
+    Gif,
+    Webp,
+}
+
+impl ImageMediaType {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+pub(crate) fn is_valid_base64_image(data: &str) -> bool {
+    if data.is_empty() {
+        return false;
+    }
+    let mut decoder = DecoderReader::new(data.as_bytes(), &STANDARD);
+    std::io::copy(&mut decoder, &mut std::io::sink()).is_ok()
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn base64_image_validation_is_canonical_and_bounded() {
+        for valid in ["AA==", "AAA=", "AAAA"] {
+            assert!(is_valid_base64_image(valid), "valid: {valid}");
+        }
+        for invalid in ["", "AA", "AA==\n", "AA-_", "AB==", "not base64", "===="] {
+            assert!(!is_valid_base64_image(invalid), "invalid: {invalid:?}");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

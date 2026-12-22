@@ -30,6 +30,14 @@ impl MessagesError {
         )
     }
 
+    pub(crate) const fn unsupported_input_modality() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "The logical model has no route that supports the request input modalities.",
+        )
+    }
+
     pub(crate) const fn body_too_large() -> Self {
         Self::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -89,6 +97,7 @@ impl From<LlmError> for MessagesError {
                 "not_found_error",
                 "The logical model was not found.",
             ),
+            LlmError::UnsupportedInputModality => Self::unsupported_input_modality(),
             LlmError::InvalidRequest | LlmError::ApiKeyCreationDisabled | LlmError::Conflict => {
                 Self::new(
                     StatusCode::BAD_REQUEST,
@@ -145,5 +154,21 @@ impl IntoResponse for MessagesError {
             }),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_input_modality_is_a_bad_request() {
+        let error = MessagesError::from(LlmError::UnsupportedInputModality);
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.kind(), "invalid_request_error");
+        assert_eq!(
+            error.message(),
+            "The logical model has no route that supports the request input modalities."
+        );
     }
 }

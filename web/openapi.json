@@ -7033,6 +7033,41 @@
           "GET"
         ]
       },
+      "ImageMediaTypeInput": {
+        "type": "string",
+        "enum": [
+          "image/jpeg",
+          "image/png",
+          "image/gif",
+          "image/webp"
+        ]
+      },
+      "ImageSourceInput": {
+        "type": "object",
+        "required": [
+          "type",
+          "media_type",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "media_type": {
+            "$ref": "#/components/schemas/ImageMediaTypeInput"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ImageSourceType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImageSourceType": {
+        "type": "string",
+        "enum": [
+          "base64"
+        ]
+      },
       "InputModalityDto": {
         "type": "string",
         "enum": [
@@ -7065,6 +7100,25 @@
                 "type": "string",
                 "enum": [
                   "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source",
+              "type"
+            ],
+            "properties": {
+              "cache_control": {},
+              "source": {
+                "$ref": "#/components/schemas/ImageSourceInput"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image"
                 ]
               }
             }

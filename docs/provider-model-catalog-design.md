@@ -75,7 +75,7 @@
 输入类型 = ProviderModel.input_modalities
 ```
 
-逻辑模型不再保存能力标记，所有逻辑模型都是文本对话模型；图片输入的上游配置可以先保存，但不得宣称数据面已支持图片路由。当前 Messages 数据面只接受文本。
+逻辑模型不保存能力标记。Messages 数据面当前接受文本和用户 base64 图片块，并按 `ProviderModel.input_modalities` 过滤路由候选；图文混合请求要求同一候选同时支持 `text` 与 `image`。URL 图片、assistant/tool_result 图片及其他模态仍未支持，公开边界以 `docs/messages.md` 为准。
 
 ### 3.3 发现只返回结果，不直接写入
 

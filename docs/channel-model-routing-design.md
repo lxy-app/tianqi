@@ -226,7 +226,7 @@ POST /v1/messages
 
 `x-api-key` 可作为 Anthropic SDK 兼容的网关凭证承载 Header，`anthropic-version` 按公开契约校验；这不等于数据面 Token 格式已经确定。数据面密钥的生成、存储哈希、过期、撤销和主体绑定仍需单独确认。客户端凭证绝不透传给上游。
 
-工具调用、图片输入、Extended Thinking、Batch、Files 和其他 Anthropic 能力不因路径兼容而自动支持。首期未承诺字段必须明确拒绝或列入后续白名单，不能静默丢弃后继续调用。
+工具调用和用户 base64 图片输入已按 `docs/messages.md` 的白名单实现；URL 图片、assistant/tool_result 图片、Extended Thinking、Batch、Files 和其他 Anthropic 能力不因路径兼容而自动支持。未承诺字段必须明确拒绝或列入后续白名单，不能静默丢弃后继续调用。
 
 `/v1/chat/completions` 不是首期入口；是否后续增加 OpenAI 风格入站协议由独立需求决定。
 

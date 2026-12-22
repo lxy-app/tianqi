@@ -1277,6 +1277,15 @@ export interface components {
         /** @enum {string} */
         HttpMethodDto: "GET";
         /** @enum {string} */
+        ImageMediaTypeInput: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+        ImageSourceInput: {
+            data: string;
+            media_type: components["schemas"]["ImageMediaTypeInput"];
+            type: components["schemas"]["ImageSourceType"];
+        };
+        /** @enum {string} */
+        ImageSourceType: "base64";
+        /** @enum {string} */
         InputModalityDto: "text" | "image";
         /** @enum {string} */
         ManagementRoleDto: "platform_admin" | "auditor" | "viewer";
@@ -1285,6 +1294,11 @@ export interface components {
             text: string;
             /** @enum {string} */
             type: "text";
+        } | {
+            cache_control?: unknown;
+            source: components["schemas"]["ImageSourceInput"];
+            /** @enum {string} */
+            type: "image";
         } | {
             cache_control?: unknown;
             id: string;
