@@ -14,7 +14,7 @@
 2. 上游模型目录属于 Provider 当前定义，不是逻辑模型资产；渠道模型引用 Provider 模型并保存实际上游模型名。发现结果不自动创建 `ModelAsset`、渠道模型或路由，仍需管理员显式保存并生效。
 3. 路由候选绑定渠道与渠道模型，不再直接绑定 Provider 的上游模型；没有绑定 `channel_model_id` 的旧候选可读取但不能用于转发。
 4. 发现请求不接受浏览器传入的 Base URL、API Key、任意 Header 或路径。它只读取服务端已保存且启用的 Channel、该 Channel 当前 Provider 的协议/Base URL 和渠道凭证，由协议适配器使用固定 operation 发起，并执行目标校验、超时、响应大小和分页上限。
-5. 左侧导航按“运行观测 / 模型接入 / 系统管理”分组，桌面折叠宽度为 64px；移动端 Drawer 保持 224px。侧边导航布局沿用现有页面结构，渠道管理位于 `/admin/assets` 的渠道标签页。
+5. 左侧导航按“运行观测 / 模型接入 / MCP 接入 / 系统管理”分组，桌面折叠宽度为 64px；移动端 Drawer 保持 224px。侧边导航布局沿用现有页面结构，渠道管理位于 `/admin/assets` 的渠道标签页。
 
 ## 2. 现状与设计约束
 
@@ -28,7 +28,7 @@
 - 新凭证以只写 `api_key` 提交，由全局主密钥加密后按渠道保存；新凭证使用 v2 AEAD 绑定渠道名、标签和 Origin，旧 `provider_credentials` 迁移为 `label='default'`、`aad_version=1`。发现和 Messages 调用时解密并复核渠道与 Origin，SSRF 防护已实现；KMS/Vault 托管密钥尚未实现。[README.md](../README.md)
 - Provider Origin 更新会检查其全部 Channel 的启用凭证；Channel 切换 Provider 时比较原/目标 Provider Origin，若不同则要求先禁用该 Channel 的全部启用凭证。旧 Origin 凭证不得静默复用。
 - 当前协议闭集只有 `openai_compatible` 与 `anthropic_messages`；Gemini 协议尚未落地，不能因为参考图提到就默认为已支持。
-- 管理面写操作、凭证写操作和模型发现仅 `platform_admin`；左侧菜单按运行观测、模型接入、系统管理分组，桌面折叠 64px。[AdminLayout.tsx](../web/src/app/layouts/AdminLayout.tsx)
+- 管理面写操作、凭证写操作和模型发现仅 `platform_admin`；左侧菜单按运行观测、模型接入、MCP 接入、系统管理分组，桌面折叠 64px。[AdminLayout.tsx](../web/src/app/layouts/AdminLayout.tsx)
 
 ### 2.2 不可破坏的边界
 
@@ -585,7 +585,7 @@ PUT /channels/{id}
 
 ### 第一阶段控制面（已完成）
 
-- 左侧导航“运行观测 / 模型接入 / 系统管理”分组，模型、模型供应商、渠道、路由策略 URL 深链，桌面折叠 64px。
+- 左侧导航“运行观测 / 模型接入 / MCP 接入 / 系统管理”分组，模型、模型供应商、渠道、路由策略、MCP 网关 URL 深链，桌面折叠 64px。
 - 管理后台 `/admin/assets` 已提供渠道标签页、渠道表单/详情、渠道模型编辑、渠道凭证卡片和路由 Provider → 渠道 → 渠道模型级联；凭证页面对非 `platform_admin` 只读，API Key 只写。
 - Provider 显示名称、唯一协议、固定 Base URL、上游模型目录、上下文窗口、最大输出、输入类型、推理档位与 API 参数值。
 - 渠道、渠道模型和路由候选新模型已落地：渠道只保存 Provider 引用、账号/套餐标签和渠道模型；路由候选绑定 `channel_id + channel_model_id`，并校验启用状态、同租户和引用一致性。Channel 可切换 Provider 并保留 `channel_model_id` 重绑，未切换时不可换绑。

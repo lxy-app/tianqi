@@ -2,7 +2,7 @@
 
 > 适用版本：当前工作区 `tianqi-gateway` / `tq` 0.1.0，Dex 2.46.x。
 >
-> 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Anthropic Messages 数据面已开放，部署前另读[Messages 数据面契约](messages.md)；MCP 已开放只读 MVP，部署前另读[MCP 只读 MVP 契约](mcp.md)，但其写工具、上游凭证注入和管理前端、Casbin、SCIM、KMS/Vault 尚未实现，不应视为已开放能力。
+> 本文覆盖当前已经实现的 React 管理后台、Dex OIDC、PostgreSQL 身份存储、用户/角色/状态管理和审计查询。Anthropic Messages 数据面已开放，部署前另读[Messages 数据面契约](messages.md)；MCP 已开放只读 MVP，部署前另读[MCP 只读 MVP 契约](mcp.md)，但其写工具、上游凭证注入、Casbin、SCIM、KMS/Vault 尚未实现，不应视为已开放能力。
 
 ## 1. 部署形态
 

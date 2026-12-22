@@ -5,7 +5,7 @@
 > 编制日期：2026-12-18  
 > 架构基线：[总体设计](../rust-ai-gateway-design.md)、[架构与 AI 编码规范](architecture.md)  
 > 适用范围：REST API 注册为 MCP 工具、MCP 服务组合与发布、工具权限控制和受控执行  
-> 实现说明：本文描述目标能力，不代表全部已经实现。当前已实现 REST Operation/工具版本/服务 Release/策略 Release 控制面、Streamable HTTP 的 `initialize`/`tools/list`/`tools/call`、默认拒绝的组级服务与工具版本授权、固定只读 GET REST 映射、运行时快照和执行记录；当前契约见 [MCP 只读 MVP 契约](mcp.md)。上游凭证注入、写工具与审批/幂等/对账、OpenAPI 自动导入、用户类型/AgentRef、ABAC、管理前端、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍未实现。
+> 实现说明：本文描述目标能力，不代表全部已经实现。当前已实现 REST Operation/工具版本/服务 Release/策略 Release 控制面与 `/admin/mcp` 管理后台、Streamable HTTP 的 `initialize`/`tools/list`/`tools/call`、默认拒绝的组级服务与工具版本授权、固定只读 GET REST 映射、运行时快照和执行记录；当前契约见 [MCP 只读 MVP 契约](mcp.md)。上游凭证注入、写工具与审批/幂等/对账、OpenAPI 自动导入、用户类型/AgentRef、ABAC、Casbin、Redis、KMS/Vault 和 OpenTelemetry 导出仍未实现。
 
 ## 1. 背景与目标
 

@@ -289,10 +289,36 @@ body,
 
 .overview-page,
 .assets-page,
-.asset-detail-page {
+.asset-detail-page,
+.mcp-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.mcp-schema-input {
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+}
+
+.mcp-schema {
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  max-height: 320px;
+  border: 1px solid var(--tq-border);
+  border-radius: 8px;
+  background: var(--tq-bg-subtle);
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mcp-exposure-row {
+  width: 100%;
 }
 
 .overview-metric {

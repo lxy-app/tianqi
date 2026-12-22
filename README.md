@@ -17,11 +17,11 @@
 - 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
 - `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本与工具调用非流式/SSE 转发（支持 text、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
-- MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发；契约见[MCP 只读 MVP](docs/mcp.md)。
+- MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发。管理后台 `/admin/mcp` 提供 REST API、工具、服务与授权策略页签，管理角色可只读访问，写操作仅 `platform_admin`；契约见[MCP 只读 MVP](docs/mcp.md)。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
-当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、MCP 管理前端、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含 OpenAI Compatible 上游到 Anthropic Messages 的转换、多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
+当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含 OpenAI Compatible 上游到 Anthropic Messages 的转换、多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
 
 ## 环境要求
 
@@ -141,7 +141,7 @@ pnpm --dir web dev
 pnpm --dir web build
 ```
 
-产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 以模型、Provider、渠道、路由标签页提供列表、详情、创建/编辑直接保存、禁用和当前实例快照状态，渠道详情提供凭证管理。禁用有影响确认，失败保留输入。Provider 页面维护协议、固定 Base URL、显示名称和供应商模型目录；渠道页面维护所属 Provider、账号/套餐标签和渠道模型，并可在已保存且启用的渠道上执行模型发现；凭证卡片支持新增、轮换和禁用，API Key 只写且不回显，列表只显示标签、状态、绑定 Origin 和更新时间，写操作仅 `platform_admin` 可用。渠道编辑允许切换 Provider，并在保留 `channel_model_id` 的同时重绑新 Provider 的模型；同一 Provider 内的既有模型绑定仍不可修改。路由候选按 Provider → 渠道 → 渠道模型级联选择并保存稳定 ID。写按钮按角色展示但服务端授权仍是最终边界；页面不包含 Casbin 策略编辑或任意模型试调，也尚未提供 MCP 配置页面。
+产物位于 `web/dist/`。当前只提供独立前端构建，不把静态文件嵌入 Rust 二进制；生产部署需由同源静态托管/反向代理同时提供 SPA 与网关 API，不能把 SPA 放到未配置跨域安全边界的独立站点。管理后台已包含登录恢复、用户和审计页面；`/admin/assets` 以模型、Provider、渠道、路由标签页提供列表、详情、创建/编辑直接保存、禁用和当前实例快照状态，渠道详情提供凭证管理。禁用有影响确认，失败保留输入。Provider 页面维护协议、固定 Base URL、显示名称和供应商模型目录；渠道页面维护所属 Provider、账号/套餐标签和渠道模型，并可在已保存且启用的渠道上执行模型发现；凭证卡片支持新增、轮换和禁用，API Key 只写且不回显，列表只显示标签、状态、绑定 Origin 和更新时间，写操作仅 `platform_admin` 可用。渠道编辑允许切换 Provider，并在保留 `channel_model_id` 的同时重绑新 Provider 的模型；同一 Provider 内的既有模型绑定仍不可修改。路由候选按 Provider → 渠道 → 渠道模型级联选择并保存稳定 ID。写按钮按角色展示但服务端授权仍是最终边界；页面不包含 Casbin 策略编辑或任意模型试调。管理后台 `/admin/mcp` 提供 REST API、工具、服务与授权策略页签，管理角色可只读访问，写操作仅 `platform_admin`。
 
 ## 配置
 
@@ -306,7 +306,7 @@ web/
 └── src/test/             # Vitest 初始化与测试渲染工具
 ```
 
-左侧导航按“运行观测 / 模型接入 / 系统管理”分组，提供模型、模型供应商、渠道、路由策略入口；桌面折叠宽度为 64px，移动端 Drawer 保持 224px。
+左侧导航按“运行观测 / 模型接入 / MCP 接入 / 系统管理”分组，提供模型、模型供应商、渠道、路由策略和 MCP 网关入口；桌面折叠宽度为 64px，移动端 Drawer 保持 224px。
 
 后续领域、应用与适配器模块的划分以[架构与 AI 编码规范](docs/architecture.md)为准，并按真实能力按需创建。认证与授权必须分开，REST 转 MCP 必须采用审核后的固定映射，模型与凭证配置不得由调用方任意覆盖。
 

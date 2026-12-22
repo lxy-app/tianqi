@@ -5,6 +5,7 @@ import {
   BranchesOutlined,
   ClusterOutlined,
   DashboardOutlined,
+  DeploymentUnitOutlined,
   LogoutOutlined,
   MenuOutlined,
   MoonOutlined,
@@ -108,6 +109,11 @@ const navigationItems: NavigationItem[] = [
     label: assetTabLabels.route,
   },
   {
+    key: '/admin/mcp',
+    icon: <DeploymentUnitOutlined />,
+    label: 'MCP 网关',
+  },
+  {
     key: '/admin/access',
     icon: <SafetyCertificateOutlined />,
     label: '访问治理',
@@ -136,9 +142,14 @@ const navigationGroups = [
     items: navigationItems.slice(1, 5),
   },
   {
+    key: 'group-mcp',
+    label: 'MCP 接入',
+    items: navigationItems.slice(5, 6),
+  },
+  {
     key: 'group-system',
     label: '系统管理',
-    items: navigationItems.slice(5),
+    items: navigationItems.slice(6),
   },
 ];
 
@@ -270,6 +281,7 @@ export function AdminLayout() {
     ? assetTabKey(activeAssetTab)
     : ([
         '/admin/overview',
+        '/admin/mcp',
         '/admin/access',
         '/admin/users',
         '/admin/audit-events',
@@ -286,6 +298,8 @@ export function AdminLayout() {
         : '用户详情'
       : selectedKey === '/admin/audit-events'
         ? '审计查询'
+        : selectedKey === '/admin/mcp'
+          ? 'MCP 网关'
         : selectedKey === '/admin/overview'
           ? '运行概览'
           : '页面未找到';

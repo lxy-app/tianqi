@@ -6,6 +6,7 @@ import { assetsRoutes } from '../features/assets/routes';
 import { auditRoutes } from '../features/audit/routes';
 import { RequireAuth } from '../features/auth/RequireAuth';
 import { governanceRoutes } from '../features/governance/routes';
+import { mcpRoutes } from '../features/mcp/routes';
 import { overviewRoutes } from '../features/overview/routes';
 import { usersRoutes } from '../features/users/routes';
 import { NotFoundPage } from '../shared/components/NotFoundPage';
@@ -52,6 +53,7 @@ const appRoutes: RouteObject[] = [
           },
           overviewRoutes,
           assetsRoutes,
+          mcpRoutes,
           governanceRoutes,
           usersRoutes,
           auditRoutes,

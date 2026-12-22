@@ -1,7 +1,7 @@
 # MCP 只读 MVP 契约
 
 > 文档状态：当前实现契约  
-> 更新日期：2026-12-18  
+> 更新日期：2026-12-20
 > 目标设计：[MCP 网关概念模型与目标设计](mcp-gateway-design.md)  
 > 协议依赖：`rmcp = 3.16.0`（Streamable HTTP server）
 
@@ -18,7 +18,8 @@
 - 每次 HTTP 请求重新验证数据面凭证和服务使用权限，每次 `tools/call` 重新检查工具版本级调用权限。
 - 固定只读 REST 映射、JSON Schema 子集校验、SSRF 目标校验、禁用重定向和代理、连接超时、有界响应。
 - 执行记录（不含工具原始参数）、控制面审计、运行时快照中的 MCP 资产与策略。
-- 管理 API 与 OpenAPI 契约；当前不包含 MCP 管理前端页面。
+- 管理 API 与 OpenAPI 契约。
+- 管理后台 `/admin/mcp` 的 REST API、工具、服务、授权策略页签：创建 REST API/Operation、创建/发布工具版本、创建/发布或回滚服务 Release、查看并发布完整策略 Release；管理角色可只读访问，写操作仅 `platform_admin`，用户组列表仅 `platform_admin` 可读取。
 
 明确未实现：
 
@@ -29,7 +30,18 @@
 - MCP 配额、限流、并发隔离和超时/取消指标。
 - 用户 `human/digital` 类型管理、数字员工委托、`AgentRef` 来源记录、API Key scope 交集。
 - 资源/提示词对象、远程 MCP Server 聚合、跨节点会话恢复、断点续传和长时间任务。
-- 执行记录查询 API/页面、MCP 管理前端、Casbin、Redis 和 OpenTelemetry 导出。
+- 执行记录查询 API/页面、Casbin、Redis 和 OpenTelemetry 导出。
+
+### 1.1 管理后台
+
+`/admin/mcp` 提供四个页签：
+
+- REST API：登记固定 Base URL 与 GET Operation，查看参数并启禁用 REST API。
+- 工具：创建工具、创建并发布不可变版本；版本表单从所选 Operation 的路径参数和允许的 Query 参数生成 Schema 模板，可继续编辑 JSON；一期固定 `effect=read`。工具可独立启用或禁用。
+- 服务：创建服务，从已发布且工具未禁用的版本中选择暴露工具并填写公开工具名；同一工具身份在一个服务版本中只能出现一次。发布服务版本即切换当前 Release，可选择历史上已发布的版本重新设为当前发布。
+- 授权策略：查看当前 Release 的全部规则；`platform_admin` 可新增、修改、移除规则并全量发布新 Release。`service.use` 不携带工具版本，`tool.discover` 与 `tool.invoke` 必须绑定确切工具版本；无当前策略或没有匹配允许规则时默认拒绝。
+
+管理角色可只读访问页面；创建、发布、回滚、禁用和策略发布仅 `platform_admin` 可用。用户组列表接口仅 `platform_admin` 可读取，其他角色在策略页只看到用户组 ID。发布、回滚和启禁用有影响确认；后端失败时保留表单或策略草稿并展示错误。页面不提供执行记录查询，也不提供尚未实现的写工具、上游凭证、审批、对账等能力。
 
 ## 2. 数据面入口
 

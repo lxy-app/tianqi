@@ -47,6 +47,7 @@ function renderLayout(initialPath = '/admin/overview') {
               element={<div>资产详情内容</div>}
             />
             <Route path="/admin/users" element={<div>用户列表内容</div>} />
+            <Route path="/admin/mcp" element={<div>MCP 内容</div>} />
             <Route
               path="/admin/users/:id"
               element={<div>用户详情内容</div>}
@@ -244,6 +245,7 @@ describe('AdminLayout', () => {
     renderLayout();
     expect(screen.getByTitle('运行观测')).toBeInTheDocument();
     expect(screen.getByTitle('模型接入')).toBeInTheDocument();
+    expect(screen.getByTitle('MCP 接入')).toBeInTheDocument();
     expect(screen.getByTitle('系统管理')).toBeInTheDocument();
 
     await user.click(screen.getByRole('menuitem', { name: '模型供应商' }));
@@ -254,6 +256,16 @@ describe('AdminLayout', () => {
       screen.getByRole('menuitem', { name: '模型供应商' }),
     ).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('资产列表内容')).toBeInTheDocument();
+  });
+
+  it('selects the MCP gateway under MCP access', () => {
+    renderLayout('/admin/mcp');
+
+    expect(screen.getByRole('heading', { name: 'MCP 网关' })).toBeVisible();
+    expect(screen.getByText('MCP 内容')).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: 'MCP 网关' }),
+    ).toHaveAttribute('aria-current', 'page');
   });
 
   it('keeps user detail routes selected under user management', () => {
