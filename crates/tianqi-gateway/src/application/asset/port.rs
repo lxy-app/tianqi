@@ -24,6 +24,11 @@ pub(crate) trait AssetStore: Send + Sync {
         id: Uuid,
     ) -> Result<Option<Asset>, AssetApplicationError>;
 
+    async fn route_group_name(
+        &self,
+        group_id: Uuid,
+    ) -> Result<Option<String>, AssetApplicationError>;
+
     async fn begin_asset_create(
         &self,
         kind: AssetKind,
@@ -76,8 +81,18 @@ pub(crate) trait AssetWriteTransaction: Send {
     async fn another_enabled_route_exists(
         &mut self,
         model_id: Uuid,
+        group_id: Option<Uuid>,
         excluded_route_id: Uuid,
     ) -> Result<bool, AssetApplicationError>;
+
+    async fn another_enabled_route_priority_exists(
+        &mut self,
+        model_id: Uuid,
+        priority: u32,
+        excluded_route_id: Uuid,
+    ) -> Result<bool, AssetApplicationError>;
+
+    async fn user_group_exists(&mut self, group_id: Uuid) -> Result<bool, AssetApplicationError>;
 
     async fn provider_models_in_use(
         &mut self,

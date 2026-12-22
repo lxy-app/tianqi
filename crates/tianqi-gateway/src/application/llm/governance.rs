@@ -26,7 +26,7 @@ impl GovernanceService {
         &self,
         user_id: Uuid,
     ) -> Result<Vec<AccountModelView>, LlmError> {
-        let mut models = self.store.account_models(user_id).await?;
+        let mut models = self.store.account_models(user_id, None).await?;
         models.sort_by(|left, right| {
             left.name
                 .cmp(&right.name)
@@ -39,9 +39,15 @@ impl GovernanceService {
         &self,
         user_id: Uuid,
         query: AccountModelQuery,
+        route_group_id: Option<Uuid>,
     ) -> Result<AccountModelPage, LlmError> {
         validate_model_query(&query)?;
-        let models = self.own_models(user_id).await?;
+        let mut models = self.store.account_models(user_id, route_group_id).await?;
+        models.sort_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| left.id.cmp(&right.id))
+        });
         paginate_models(models, query)
     }
 
@@ -303,7 +309,11 @@ mod tests {
 
     #[async_trait]
     impl GovernanceStore for FakeStore {
-        async fn account_models(&self, _: Uuid) -> Result<Vec<AccountModelView>, LlmError> {
+        async fn account_models(
+            &self,
+            _: Uuid,
+            _: Option<Uuid>,
+        ) -> Result<Vec<AccountModelView>, LlmError> {
             *self.calls.lock().expect("calls") += 1;
             Ok(self.account_models.lock().expect("account models").clone())
         }
@@ -587,6 +597,7 @@ mod tests {
                     before_id: None,
                     after_id: None,
                 },
+                None,
             )
             .await
             .expect("first model page");
@@ -608,6 +619,7 @@ mod tests {
                     before_id: None,
                     after_id: Some("bravo".to_owned()),
                 },
+                None,
             )
             .await
             .expect("next model page");
@@ -622,6 +634,7 @@ mod tests {
                     before_id: Some("charlie".to_owned()),
                     after_id: None,
                 },
+                None,
             )
             .await
             .expect("previous model page");
@@ -651,7 +664,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                service.own_model_page(user_id, query).await.err(),
+                service.own_model_page(user_id, query, None).await.err(),
                 Some(LlmError::InvalidRequest)
             );
         }

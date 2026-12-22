@@ -18,7 +18,7 @@ x-api-key: <gateway-api-key>
 模型目录与 Messages 使用相同的双认证规则，也可用 `Authorization: Bearer <oidc-access-token>` 替代 `x-api-key`。`anthropic-version` 必须精确为 `2023-06-01`；不需要 `Content-Type`。
 
 - `limit` 缺省为 20，范围为 1–1000；`before_id` 与 `after_id` 互斥，游标是网关中 `data[].id` 返回的逻辑模型名，不是内部 UUID 或上游模型名。
-- 结果按逻辑模型名排序，只包含当前身份已获用户组授权且启用的逻辑模型；未授权或未知游标统一按无效分页请求处理。
+- 结果按逻辑模型名排序，只包含当前身份已获用户组授权且启用的逻辑模型；绑定路由组的 API Key 只包含该组授权的模型，不展示用户其他组模型。未授权或未知游标统一按无效分页请求处理。
 - 响应采用 Anthropic Models List 的 `data`、`has_more`、`first_id`、`last_id` 信封。模型项包含 `type=model`、逻辑模型 `id`、`display_name`（模型名称，未配置时回退为逻辑模型 `id`）、资产 `created_at` 和逻辑模型 `context_window`。
 - 当前不返回 `max_tokens`：有效输出上限取决于实际选中的 ProviderModel，Messages 调用仍按该上限校验，不能用逻辑模型上下文大小冒充输出上限。
 - 目录查询不调用上游、不检查余额或路由连通性，也不授予调用权限；Messages 每次调用仍执行完整认证、逐模型授权、配额和路由检查。响应不暴露内部资产 UUID、Provider、Channel、上游模型、Base URL、请求字节限制或凭证，并使用 `Cache-Control: no-store`。
@@ -88,6 +88,7 @@ base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计�
 - 默认禁止创建。`tenants.api_keys_enabled` 或 `users.api_keys_enabled` 任一为 `true` 时，已登录 active 用户才能创建自己的 Key；关闭两侧策略后，已有 Key 也会在每次认证及调用预留复核时失败。
 - Key 形如 `tq_sk_<43 个 URL-safe 字符>`，由 32 字节安全随机数生成。数据库只保存 SHA-256 哈希和不完整 prefix，列表不回显秘密；完整 Key 仅在创建响应的 `secret` 字段出现一次。
 - 支持自定义 label、可选 RFC3339 `expires_at`、列表和撤销。每个用户最多 10 条未撤销 Key，撤销操作幂等。API Key 仅绑定当前本地用户，不接受客户端指定目标用户。
+- 创建 Key 时可选绑定本人当前所属的一个 `route_group_id`，创建后不可修改。未绑定时按用户当前组与路由优先级选路；绑定后候选组被限定为该组，不再比较其他组优先级。绑定不产生额外权限：每次调用仍在 PostgreSQL 事务中复核当前成员关系和目标模型组授权，关系失效或绑定组无授权返回 403，不自动解绑或退回其他组。绑定组没有专属 Route 时可以使用共享默认 Route，但不能使用其他组 Route。
 - `/api/me/v1/**` 使用现有 OIDC 服务端会话，不要求管理角色；Cookie 写操作继续要求精确同源 Origin。
 
 自助接口：
@@ -98,6 +99,7 @@ base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计�
 | `GET /api/me/v1/api-key-policy` | 当前用户是否可自助创建 Key，按租户与用户开关的 OR 结果返回 |
 | `GET /api/me/v1/api-keys` | 当前用户 Key 元数据列表 |
 | `POST /api/me/v1/api-keys` | 创建当前用户 Key，秘密仅返回一次 |
+| `GET /api/me/v1/api-key-route-groups` | 当前用户可选择的本人路由组目录，不包含其他组或成员信息 |
 | `POST /api/me/v1/api-keys/{id}/revoke` | 撤销当前用户自己的 Key，成功 204 |
 | `GET /api/me/v1/quota` | 当前用户 CNY/USD 两个账户的余额、预留和可用金额（micro 整数，10⁻⁶ 主单位）；调用按模型计价币种扣减对应账户 |
 | `GET /api/me/v1/usage?page=1&page_size=20` | 当前用户调用/用量分页，单页最大 100 |
@@ -106,7 +108,9 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 ## 3. 用户组模型授权
 
-每次调用在预留额度前验证当前用户任一 PostgreSQL 组是否具有目标 ModelAsset 授权。无授权默认拒绝，模型列表或资产可见性不能代替调用授权。禁用的 Model/Route/Channel/Provider/ChannelModel 不会形成可执行路由。
+每次调用在预留额度前验证当前用户任一 PostgreSQL 组是否具有目标 ModelAsset 授权；绑定路由组的 API Key 只检查该组。无授权默认拒绝，模型列表或资产可见性不能代替调用授权。禁用的 Model/Route/Channel/Provider/ChannelModel 不会形成可执行路由。授权事务同时返回本次可用于选路的组集合，避免认证后的撤组与选路使用不同身份视图。
+
+同一逻辑模型可以有一条默认 Route 和多条用户组 Route。未绑定 Key 时在授权组命中的 Route 中选择 `priority` 最小者；绑定 Key 时只考虑绑定组 Route；没有组 Route 时才使用默认 Route。选中 Route 后按输入模态过滤并权重选择 ChannelModel，候选为空、模态不匹配、输出上限不符、凭证不可用或上游失败均不跨组或回退默认 Route。禁用整条组 Route 会使它退出后续匹配。Route 创建、更新、优先级和组引用规则见[资产与快照契约](assets.md)。
 
 管理接口：
 
@@ -131,8 +135,8 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 每个用户有 CNY 和 USD 两个货币账户，初始余额均为 0；模型资产的必填定价决定调用使用哪一个币种。金额与单价都是 micro（10⁻⁶）整数，单价单位为"micro / 每百万 Token"。一次调用的顺序为：
 
 ```text
-双认证 → 快照查找逻辑模型（含定价） → 用户组授权 + 按定价币种原子预留
-→ 参数和有效上限复核 → 按所需输入模态过滤并权重选择 ChannelModel → 解密所选 ChannelCredential
+双认证 → 快照查找逻辑模型（含定价） → 用户组授权并返回授权组集合 + 按定价币种原子预留
+→ 按授权组/API Key 绑组选择默认或组 Route → 参数和有效上限复核 → 按所需输入模态过滤并权重选择 ChannelModel → 解密所选 ChannelCredential
 → 按协议分发固定 Anthropic Messages 或 OpenAI Chat Completions operation（OpenAI 经协议转换）→ 非流式/SSE → 同事务结束流水与结算
 ```
 
@@ -141,7 +145,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 - 采用已确认的**末次透支**口径：实际金额可超过预留及剩余余额，余额可因此变负并阻断后续调用；不会为保持非负而少记真实扣费。
 - 四档 usage 全部缺失时：`succeeded` 以及已交付过输出（首字节非空）的 `incomplete` 按预留金额扣费并记录 `charge_basis=reservation`；未交付输出的 `incomplete` 与 `failed` 释放预留、不扣费（`charge_basis=none`）。
 - `failed` 表示未发送或收到明确拒绝；请求发出后的超时/网络或协议不确定结果记录 `unknown`，不自动重放。`unknown` 持有预留且允许幂等重写诊断，只有后续明确对账为终态才一次性结算/释放；当前没有自动对账任务。已产生部分流后异常或客户端断连记录 `incomplete`，保存已确认 usage。
-- `message_calls` 记录调用开始时的币种与四档冻结单价（`currency`、`price_*_micros`）、请求输出上限 `max_tokens`、预留金额 `reserved_micros`、结算金额 `charged_micros` 与依据 `charge_basis`（`usage` / `reservation` / `none`，未结算为 `NULL`）；模型改价只影响后续调用。行内还保存主体、认证方式、逻辑模型、路由/快照/Channel/ChannelModel/Credential ID、状态、错误分类、usage、首字节、TTFT 和耗时，不保存 Prompt、响应正文、Authorization 或 Key。
+- `message_calls` 记录调用开始时的币种与四档冻结单价（`currency`、`price_*_micros`）、请求输出上限 `max_tokens`、预留金额 `reserved_micros`、结算金额 `charged_micros` 与依据 `charge_basis`（`usage` / `reservation` / `none`，未结算为 `NULL`）；模型改价只影响后续调用。行内还保存主体、认证方式、API Key ID、逻辑模型、路由/快照/Channel/ChannelModel/Credential ID、命中组、`route_selection`（`api_key_group` / `group_priority` / `default`）、组路由优先级、状态、错误分类、usage、首字节、TTFT 和耗时，不保存 Prompt、响应正文、Authorization 或 Key。历史行的组路由归因字段为 NULL；管理端用量查询返回这些非秘密归因字段。
 - `money_ledger` 保存每次预留、释放、结算和人工调整的 `currency`、balance/reserved delta 及事后值。结束操作按调用 ID 幂等，避免重复结算。崩溃时尚未结束的记录保持 `unknown`，需后续对账；当前没有自动对账任务。
 - 迁移 `20261219000011_currency_billing.sql` 用货币账户、余额调整和货币账本替换旧 Token 表；该功能未上线，不保留或折算存量 Token 余额。
 
@@ -155,7 +159,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 - 非流式响应体上限 2 MiB；SSE 单行 64 KiB、单事件 1 MiB，逐字节增量处理 CRLF/LF、多行 `data` 和注释行，跨 chunk 截断的多字节 UTF-8 字符不会被拆坏。
 - 非 2xx 上游响应不读取、不记录也不透传响应体，统一按状态码映射：401/403 → 上游凭证拒绝（`UpstreamUnauthorized` → 502 `api_error`，流水记 `failed`）；429 → 上游限流（`UpstreamRateLimited` → 429 `rate_limit_error`，记 `failed`）；其余 4xx → 上游拒绝（`UpstreamRejected` → 502 `api_error`，记 `failed`）；5xx → 上游不可用（`UpstreamUnavailable` → 502 `api_error`，请求已发出故记 `unknown` 并保留预留，不自动重放）。
 - 上游请求不转发调用方提供的 `cache_control`、`eager_input_streaming` 或 `strict`。上游响应支持 `text` 与 `tool_use` 内容块；图片输出、thinking 块或其他未知内容块在 Anthropic 上游适配器中判为非法响应，在 OpenAI 上游适配器中忽略非 `content`/`tool_calls` 的增量字段（如 `reasoning_content`），均不写入下游内容块。
-- 下游队列上限 16 个事件；每实例最多 64 个并发 Messages 调用。客户端断连会取消读取上游；开始输出后不切渠道、不换 Key、不拼接降级。当前只选择渠道内首个启用凭证，尚无多 Key 轮询、凭证冷却、认证失败隔离或自动跨渠道降级。
+- 下游队列上限 16 个事件；每实例最多 64 个并发 Messages 调用。客户端断连会取消读取上游；开始输出后不切渠道、不换 Key、不拼接降级。当前只选择渠道内首个启用凭证，尚无多 Key 轮询、凭证冷却、认证失败隔离或自动跨渠道/跨用户组降级。
 
 ### 5.2 `anthropic_messages` 上游（原生转发）
 

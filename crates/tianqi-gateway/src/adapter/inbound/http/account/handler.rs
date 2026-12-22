@@ -9,8 +9,8 @@ use axum::{
 use uuid::Uuid;
 
 use super::dto::{
-    AccountModelListResponse, ApiKeyListResponse, CreateApiKeyRequest, CreateApiKeyResponse,
-    QuotaResponse, UsagePageResponse, UsageQueryParams,
+    AccountModelListResponse, ApiKeyListResponse, ApiKeyRouteGroupListResponse,
+    CreateApiKeyRequest, CreateApiKeyResponse, QuotaResponse, UsagePageResponse, UsageQueryParams,
 };
 use crate::{
     adapter::inbound::http::{
@@ -71,6 +71,28 @@ pub(crate) async fn get_api_key_policy(
 
 #[utoipa::path(
     get,
+    path = "/api/me/v1/api-key-route-groups",
+    tag = "Account",
+    responses(
+        (status = 200, description = "Current user's groups available for API key route binding", body = ApiKeyRouteGroupListResponse),
+        (status = 401, description = "No valid active session", body = ErrorResponse),
+        (status = 503, description = "Account storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_api_key_route_groups(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<Json<ApiKeyRouteGroupListResponse>, ApiError> {
+    let groups = state
+        .llm()?
+        .api_keys
+        .route_groups(principal.user_id)
+        .await?;
+    Ok(Json(groups.into()))
+}
+
+#[utoipa::path(
+    get,
     path = "/api/me/v1/api-keys",
     tag = "Account",
     responses(
@@ -96,7 +118,7 @@ pub(crate) async fn list_api_keys(
         (status = 200, description = "Created API key; the secret is returned only once", body = CreateApiKeyResponse),
         (status = 400, description = "Invalid request body or expiry", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
-        (status = 403, description = "Self-service API keys disabled or origin rejected", body = ErrorResponse),
+        (status = 403, description = "Self-service API keys disabled, origin rejected, or route group is not a current group of the user", body = ErrorResponse),
         (status = 409, description = "API key label or count conflict", body = ErrorResponse),
         (status = 503, description = "Account storage unavailable", body = ErrorResponse)
     )
@@ -108,11 +130,17 @@ pub(crate) async fn create_api_key(
     request: Result<Json<CreateApiKeyRequest>, JsonRejection>,
 ) -> Result<Json<CreateApiKeyResponse>, ApiError> {
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (label, expires_at) = request.into_parts()?;
+    let (label, expires_at, route_group_id) = request.into_parts()?;
     let created = state
         .llm()?
         .api_keys
-        .create(principal.user_id, label, expires_at, request_id(&headers))
+        .create(
+            principal.user_id,
+            label,
+            expires_at,
+            route_group_id,
+            request_id(&headers),
+        )
         .await?;
     Ok(Json(created.into()))
 }

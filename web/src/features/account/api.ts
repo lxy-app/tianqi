@@ -3,6 +3,7 @@ import type {
   AccountModelListResponse,
   ApiKeyListResponse,
   ApiKeyPolicyResponse,
+  ApiKeyRouteGroupListResponse,
   CreateApiKeyRequest,
   CreateApiKeyResponse,
   QuotaResponse,
@@ -28,6 +29,13 @@ export function listApiKeys(signal?: AbortSignal) {
 export function getApiKeyPolicy(signal?: AbortSignal) {
   return sameOriginFetch<ApiKeyPolicyResponse>(
     `${ACCOUNT_API_BASE}/api-key-policy`,
+    { signal },
+  );
+}
+
+export function listApiKeyRouteGroups(signal?: AbortSignal) {
+  return sameOriginFetch<ApiKeyRouteGroupListResponse>(
+    `${ACCOUNT_API_BASE}/api-key-route-groups`,
     { signal },
   );
 }

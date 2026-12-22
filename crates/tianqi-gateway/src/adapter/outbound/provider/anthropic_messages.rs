@@ -944,6 +944,9 @@ mod tests {
             upstream_model: "claude-upstream".to_owned(),
             max_output_tokens: 4096,
             max_context_tokens: 32_000,
+            matched_group_id: None,
+            route_priority: None,
+            selection: crate::domain::snapshot::RouteSelectionKind::Default,
         }
     }
 

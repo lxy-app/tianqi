@@ -7,6 +7,7 @@ import {
   Form,
   Input,
   Modal,
+  Radio,
   Space,
   Table,
   Tag,
@@ -25,6 +26,7 @@ import {
   apiKeysQueryKey,
   useApiKeyPolicyQuery,
   useApiKeysQuery,
+  useApiKeyRouteGroupsQuery,
 } from './queries';
 import type {
   ApiKey,
@@ -74,10 +76,12 @@ interface CreateApiKeyModalProps {
 function CreateApiKeyModal({ onCreated, onCancel }: CreateApiKeyModalProps) {
   const [label, setLabel] = useState('');
   const [expiry, setExpiry] = useState<ExpiryValue | null>(null);
+  const [routeGroupId, setRouteGroupId] = useState<string | null>(null);
   const [labelError, setLabelError] = useState<string>();
   const [expiryError, setExpiryError] = useState<string>();
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
+  const routeGroupsQuery = useApiKeyRouteGroupsQuery();
 
   const submit = async () => {
     if (pending) return;
@@ -96,6 +100,7 @@ function CreateApiKeyModal({ onCreated, onCancel }: CreateApiKeyModalProps) {
     const input: CreateApiKeyRequest = {
       label: normalizedLabel,
       expires_at: expiryResult.value,
+      route_group_id: routeGroupId,
     };
     setPending(true);
     setError(null);
@@ -174,6 +179,56 @@ function CreateApiKeyModal({ onCreated, onCancel }: CreateApiKeyModalProps) {
               style={{ width: '100%' }}
               onChange={(value) => setExpiry(value)}
             />
+          </Form.Item>
+          <Form.Item
+            label="高级路由设置"
+            help="绑定用户组只收窄授权与路由范围，不增加权限；绑定创建后不可修改，换组需新建 Key（并撤销旧 Key）。"
+          >
+            <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+              <Radio.Group
+                aria-label="路由组选择"
+                value={routeGroupId ?? ''}
+                disabled={pending}
+                style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                onChange={(event) => {
+                  const value = String(event.target.value);
+                  setRouteGroupId(value === '' ? null : value);
+                }}
+              >
+                <Radio value="">跟随我的用户组规则</Radio>
+                {(routeGroupsQuery.data?.items ?? []).map((group) => (
+                  <Radio key={group.id} value={group.id}>
+                    {group.name}
+                  </Radio>
+                ))}
+              </Radio.Group>
+              {routeGroupsQuery.isPending ? (
+                <Typography.Text type="secondary">
+                  正在加载可选用户组…
+                </Typography.Text>
+              ) : routeGroupsQuery.isError ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="无法加载可选用户组"
+                  description={getErrorMessage(routeGroupsQuery.error)}
+                  action={
+                    <Button
+                      aria-label="重试"
+                      size="small"
+                      loading={routeGroupsQuery.isFetching}
+                      onClick={() => void routeGroupsQuery.refetch()}
+                    >
+                      重试
+                    </Button>
+                  }
+                />
+              ) : routeGroupsQuery.data.items.length === 0 ? (
+                <Typography.Text type="secondary">
+                  当前没有可单独绑定的用户组，将跟随我的用户组规则。
+                </Typography.Text>
+              ) : null}
+            </Space>
           </Form.Item>
         </Form>
         <Typography.Text type="secondary">
@@ -326,6 +381,18 @@ export function ApiKeysPage() {
       render: (value: string) => <Typography.Text code>{value}</Typography.Text>,
     },
     {
+      title: '关联组',
+      key: 'route_group',
+      render: (_: unknown, apiKey) =>
+        apiKey.route_group_id ? (
+          <Typography.Text>
+            {apiKey.route_group_name || apiKey.route_group_id}
+          </Typography.Text>
+        ) : (
+          <Typography.Text type="secondary">跟随用户组</Typography.Text>
+        ),
+    },
+    {
       title: '创建时间',
       dataIndex: 'created_at',
       key: 'created_at',
@@ -346,14 +413,34 @@ export function ApiKeysPage() {
     {
       title: '状态',
       key: 'status',
-      render: (_: unknown, apiKey) =>
-        apiKey.revoked_at ? (
-          <Tag color="red">已撤销</Tag>
-        ) : isExpired(apiKey) ? (
-          <Tag color="orange">已过期</Tag>
-        ) : (
-          <Tag color="green">有效</Tag>
-        ),
+      render: (_: unknown, apiKey) => {
+        if (apiKey.revoked_at) {
+          return <Tag color="red">已撤销</Tag>;
+        }
+        if (isExpired(apiKey)) {
+          return <Tag color="orange">已过期</Tag>;
+        }
+        if (
+          apiKey.route_group_id &&
+          apiKey.route_group_status === 'membership_revoked'
+        ) {
+          return (
+            <Space orientation="vertical" size={4}>
+              <Tag color="red">组关系失效</Tag>
+              <Typography.Text type="secondary">
+                不会自动回退，请新建或撤销该密钥
+              </Typography.Text>
+            </Space>
+          );
+        }
+        if (
+          apiKey.route_group_id &&
+          apiKey.route_group_status === 'no_model_grants'
+        ) {
+          return <Tag color="orange">组暂无模型授权</Tag>;
+        }
+        return <Tag color="green">有效</Tag>;
+      },
     },
     {
       title: '操作',
@@ -431,7 +518,7 @@ export function ApiKeysPage() {
             dataSource={keysQuery.data.items}
             loading={keysQuery.isFetching}
             pagination={false}
-            scroll={{ x: 1100 }}
+            scroll={{ x: 1240 }}
             locale={{ emptyText: '暂无访问密钥' }}
           />
         </Space>

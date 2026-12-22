@@ -7,6 +7,10 @@ export type ApiKey = components['schemas']['ApiKeyResponse'];
 export type ApiKeyListResponse = components['schemas']['ApiKeyListResponse'];
 export type ApiKeyPolicyResponse =
   components['schemas']['ApiKeyPolicyResponse'];
+export type ApiKeyRouteGroup =
+  components['schemas']['ApiKeyRouteGroupResponse'];
+export type ApiKeyRouteGroupListResponse =
+  components['schemas']['ApiKeyRouteGroupListResponse'];
 export type CreateApiKeyRequest = components['schemas']['CreateApiKeyRequest'];
 export type CreateApiKeyResponse =
   components['schemas']['CreateApiKeyResponse'];

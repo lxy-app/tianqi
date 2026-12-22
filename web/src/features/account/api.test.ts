@@ -6,6 +6,7 @@ import {
   getQuota,
   listAccountModels,
   listApiKeys,
+  listApiKeyRouteGroups,
   listUsage,
   revokeApiKey,
 } from './api';
@@ -50,5 +51,44 @@ describe('account API', () => {
       '/api/me/v1/api-keys/key%2F1/revoke',
       { method: 'POST' },
     );
+  });
+
+  it('lists API key route groups and submits optional route_group_id', async () => {
+    const controller = new AbortController();
+    await listApiKeyRouteGroups(controller.signal);
+    await createApiKey({
+      label: '绑组密钥',
+      expires_at: null,
+      route_group_id: 'group-123',
+    });
+    await createApiKey({
+      label: '默认密钥',
+      expires_at: null,
+      route_group_id: null,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/me/v1/api-key-route-groups',
+      { signal: controller.signal },
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/me/v1/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: '绑组密钥',
+        expires_at: null,
+        route_group_id: 'group-123',
+      }),
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/me/v1/api-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: '默认密钥',
+        expires_at: null,
+        route_group_id: null,
+      }),
+    });
   });
 });

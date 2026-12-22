@@ -16,12 +16,13 @@ use crate::{
         },
         llm::{
             AccessTokenVerifier, AccountModelView, AnthropicProvider, AnthropicRequest,
-            AnthropicResponse, ApiKeyPolicyView, ApiKeyService, ApiKeyStore, ApiKeyView,
-            BalanceView, BeginMessage, DataPlaneAuthenticator, DataPlaneIdentityStore,
-            FinishMessage, GovernanceService, GovernanceStore, GroupView, LlmError,
-            MessageCredentialResolver, MessageStore, MessageTarget, MessagesService,
-            MessagesTimeouts, NewApiKey, ProviderError, ProviderErrorKind, QuotaAdjustment,
-            ResolvedMessageCredential, UsagePage, VerifiedAccessToken,
+            AnthropicResponse, ApiKeyPolicyView, ApiKeyRouteGroupView, ApiKeyService, ApiKeyStore,
+            ApiKeyView, AuthenticatedApiKey, BalanceView, BeginMessage, BegunMessage,
+            DataPlaneAuthenticator, DataPlaneIdentityStore, FinishMessage, GovernanceService,
+            GovernanceStore, GroupView, LlmError, MessageCredentialResolver, MessageStore,
+            MessageTarget, MessagesService, MessagesTimeouts, NewApiKey, ProviderError,
+            ProviderErrorKind, QuotaAdjustment, ResolvedMessageCredential, UsagePage,
+            VerifiedAccessToken,
         },
     },
     domain::{
@@ -110,8 +111,15 @@ fn lock_policy(
 
 #[async_trait]
 impl GovernanceStore for MemoryGovernanceStore {
-    async fn account_models(&self, user_id: Uuid) -> Result<Vec<AccountModelView>, LlmError> {
+    async fn account_models(
+        &self,
+        user_id: Uuid,
+        route_group_id: Option<Uuid>,
+    ) -> Result<Vec<AccountModelView>, LlmError> {
         if user_id != TEST_USER_ID {
+            return Ok(Vec::new());
+        }
+        if route_group_id.is_some_and(|group_id| group_id != super::MCP_TEST_GROUP_ID) {
             return Ok(Vec::new());
         }
         Ok(self
@@ -256,13 +264,29 @@ impl AccessTokenVerifier for StaticDataPlaneIdentity {
 
 #[async_trait]
 impl DataPlaneIdentityStore for StaticDataPlaneIdentity {
-    async fn api_key_user(&self, token_hash: [u8; 32]) -> Result<Option<(Uuid, User)>, LlmError> {
-        let expected: [u8; 32] =
+    async fn api_key_user(
+        &self,
+        token_hash: [u8; 32],
+    ) -> Result<Option<AuthenticatedApiKey>, LlmError> {
+        let expected_unbound: [u8; 32] =
             Sha256::digest(format!("tq_sk_{}", "a".repeat(43)).as_bytes()).into();
-        if token_hash != expected {
-            return Ok(None);
+        let expected_bound: [u8; 32] =
+            Sha256::digest(format!("tq_sk_{}", "b".repeat(43)).as_bytes()).into();
+        if token_hash == expected_unbound {
+            return Ok(Some(AuthenticatedApiKey {
+                id: Uuid::from_u128(0x3000),
+                route_group_id: None,
+                user: data_plane_user(),
+            }));
         }
-        Ok(Some((Uuid::from_u128(0x3000), data_plane_user())))
+        if token_hash == expected_bound {
+            return Ok(Some(AuthenticatedApiKey {
+                id: Uuid::from_u128(0x3001),
+                route_group_id: Some(Uuid::from_u128(0x9999)),
+                user: data_plane_user(),
+            }));
+        }
+        Ok(None)
     }
 
     async fn oidc_user(&self, issuer: &str, subject: &str) -> Result<Option<User>, LlmError> {
@@ -286,7 +310,7 @@ impl AccessTokenVerifier for UnavailableLlm {
 
 #[async_trait]
 impl DataPlaneIdentityStore for UnavailableLlm {
-    async fn api_key_user(&self, _: [u8; 32]) -> Result<Option<(Uuid, User)>, LlmError> {
+    async fn api_key_user(&self, _: [u8; 32]) -> Result<Option<AuthenticatedApiKey>, LlmError> {
         Ok(None)
     }
 
@@ -309,6 +333,10 @@ impl ApiKeyStore for UnavailableLlm {
         Err(LlmError::StoreUnavailable)
     }
 
+    async fn available_route_groups(&self, _: Uuid) -> Result<Vec<ApiKeyRouteGroupView>, LlmError> {
+        Ok(Vec::new())
+    }
+
     async fn revoke_api_key(&self, _: Uuid, _: Uuid, _: String) -> Result<bool, LlmError> {
         Ok(false)
     }
@@ -316,7 +344,7 @@ impl ApiKeyStore for UnavailableLlm {
 
 #[async_trait]
 impl MessageStore for UnavailableLlm {
-    async fn begin_message(&self, _: BeginMessage) -> Result<Uuid, LlmError> {
+    async fn begin_message(&self, _: BeginMessage) -> Result<BegunMessage, LlmError> {
         Err(LlmError::StoreUnavailable)
     }
 

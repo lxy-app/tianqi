@@ -16,7 +16,10 @@ pub use mcp::{
     authenticated_mcp_denied_state, authenticated_mcp_state,
 };
 
-pub(crate) const MCP_TEST_GROUP_ID: Uuid = Uuid::from_u128(0x3001);
+#[doc(hidden)]
+pub const MCP_TEST_GROUP_ID: Uuid = Uuid::from_u128(0x3001);
+#[doc(hidden)]
+pub const ROUTE_TEST_GROUP_ID: Uuid = Uuid::from_u128(0x3002);
 
 use std::{
     collections::HashMap,

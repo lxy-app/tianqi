@@ -7,8 +7,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AccessTokenVerifier, ApiKeyStore, ApiKeyView, CreatedApiKey, DataPlaneAuthMethod,
-    DataPlaneIdentityStore, DataPlanePrincipal, LlmError, NewApiKey,
+    AccessTokenVerifier, ApiKeyRouteGroupView, ApiKeyStore, ApiKeyView, CreatedApiKey,
+    DataPlaneAuthMethod, DataPlaneIdentityStore, DataPlanePrincipal, LlmError, NewApiKey,
 };
 use crate::domain::identity::UserStatus;
 
@@ -41,19 +41,24 @@ impl DataPlaneAuthenticator {
         &self,
         credential: DataPlaneCredential,
     ) -> Result<DataPlanePrincipal, LlmError> {
-        let (user, method, api_key_id) = match credential {
+        let (user, method, api_key_id, api_key_route_group_id) = match credential {
             DataPlaneCredential::ApiKey(token) => {
                 if !valid_api_key(&token) {
                     return Err(LlmError::Unauthenticated);
                 }
-                let Some((key_id, user)) = self
+                let Some(key) = self
                     .store
                     .api_key_user(Sha256::digest(token.as_bytes()).into())
                     .await?
                 else {
                     return Err(LlmError::Unauthenticated);
                 };
-                (user, DataPlaneAuthMethod::ApiKey, Some(key_id))
+                (
+                    key.user,
+                    DataPlaneAuthMethod::ApiKey,
+                    Some(key.id),
+                    key.route_group_id,
+                )
             }
             DataPlaneCredential::Oidc(token) => {
                 if token.is_empty()
@@ -70,7 +75,7 @@ impl DataPlaneAuthenticator {
                 else {
                     return Err(LlmError::Unauthenticated);
                 };
-                (user, DataPlaneAuthMethod::Oidc, None)
+                (user, DataPlaneAuthMethod::Oidc, None, None)
             }
         };
         if user.status != UserStatus::Active {
@@ -85,6 +90,7 @@ impl DataPlaneAuthenticator {
             user,
             method,
             api_key_id,
+            api_key_route_group_id,
         })
     }
 }
@@ -118,9 +124,13 @@ impl ApiKeyService {
         user_id: Uuid,
         label: String,
         expires_at: Option<OffsetDateTime>,
+        route_group_id: Option<Uuid>,
         request_id: String,
     ) -> Result<CreatedApiKey, LlmError> {
         let label = normalize_label(&label)?;
+        if route_group_id.is_some_and(|group_id| group_id.is_nil()) {
+            return Err(LlmError::InvalidRequest);
+        }
         let created_at = OffsetDateTime::now_utc();
         if expires_at.is_some_and(|expiry| expiry <= created_at) {
             return Err(LlmError::InvalidRequest);
@@ -139,9 +149,17 @@ impl ApiKeyService {
                 created_at,
                 expires_at,
                 request_id,
+                route_group_id,
             })
             .await?;
         Ok(CreatedApiKey { metadata, secret })
+    }
+
+    pub(crate) async fn route_groups(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<ApiKeyRouteGroupView>, LlmError> {
+        self.store.available_route_groups(user_id).await
     }
 
     pub(crate) async fn revoke(

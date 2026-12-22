@@ -489,6 +489,7 @@ mod tests {
             },
             method: DataPlaneAuthMethod::Oidc,
             api_key_id: None,
+            api_key_route_group_id: None,
         }
     }
 

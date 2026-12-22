@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use base64::{engine::general_purpose::STANDARD, read::DecoderReader};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -7,6 +9,7 @@ use crate::domain::{
     identity::User,
     pricing::{Currency, ModelPricing},
     quota::TokenUsage,
+    snapshot::RouteSelectionKind,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +32,14 @@ pub(crate) struct DataPlanePrincipal {
     pub(crate) user: User,
     pub(crate) method: DataPlaneAuthMethod,
     pub(crate) api_key_id: Option<Uuid>,
+    pub(crate) api_key_route_group_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AuthenticatedApiKey {
+    pub(crate) id: Uuid,
+    pub(crate) route_group_id: Option<Uuid>,
+    pub(crate) user: User,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -46,6 +57,21 @@ pub(crate) struct ApiKeyView {
     pub(crate) expires_at: Option<OffsetDateTime>,
     pub(crate) last_used_at: Option<OffsetDateTime>,
     pub(crate) revoked_at: Option<OffsetDateTime>,
+    pub(crate) route_group: Option<ApiKeyRouteGroupView>,
+    pub(crate) route_group_status: Option<ApiKeyRouteGroupStatus>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ApiKeyRouteGroupView {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ApiKeyRouteGroupStatus {
+    Active,
+    MembershipRevoked,
+    NoModelGrants,
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +132,14 @@ pub(crate) struct UsageView {
     pub(crate) id: Uuid,
     pub(crate) request_id: String,
     pub(crate) auth_method: DataPlaneAuthMethod,
+    pub(crate) api_key_id: Option<Uuid>,
     pub(crate) logical_model: String,
+    pub(crate) route_id: Option<Uuid>,
+    pub(crate) channel_id: Option<Uuid>,
+    pub(crate) matched_group_id: Option<Uuid>,
+    pub(crate) matched_group_name: Option<String>,
+    pub(crate) route_selection: Option<String>,
+    pub(crate) route_priority: Option<u32>,
     pub(crate) status: String,
     pub(crate) error_code: Option<String>,
     pub(crate) max_tokens: i64,
@@ -291,12 +324,19 @@ pub(crate) struct BeginMessage {
     pub(crate) user_id: Uuid,
     pub(crate) auth_method: DataPlaneAuthMethod,
     pub(crate) api_key_id: Option<Uuid>,
+    pub(crate) api_key_route_group_id: Option<Uuid>,
     pub(crate) model_id: Uuid,
     pub(crate) logical_model: String,
     pub(crate) max_tokens: i64,
     pub(crate) pricing: ModelPricing,
     pub(crate) reserved_micros: i64,
     pub(crate) created_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BegunMessage {
+    pub(crate) call_id: Uuid,
+    pub(crate) authorized_group_ids: BTreeSet<Uuid>,
 }
 
 #[derive(Clone, Debug)]
@@ -308,6 +348,9 @@ pub(crate) struct MessageTarget {
     pub(crate) channel_model_id: Uuid,
     pub(crate) credential_id: Uuid,
     pub(crate) upstream_started_at: OffsetDateTime,
+    pub(crate) matched_group_id: Option<Uuid>,
+    pub(crate) route_selection: RouteSelectionKind,
+    pub(crate) route_priority: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -361,6 +404,7 @@ pub(crate) struct NewApiKey {
     pub(crate) created_at: OffsetDateTime,
     pub(crate) expires_at: Option<OffsetDateTime>,
     pub(crate) request_id: String,
+    pub(crate) route_group_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]

@@ -135,7 +135,14 @@ struct UsageRow {
     id: Uuid,
     request_id: String,
     auth_method: String,
+    api_key_id: Option<Uuid>,
     logical_model: String,
+    route_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+    matched_group_id: Option<Uuid>,
+    matched_group_name: Option<String>,
+    route_selection: Option<String>,
+    route_priority: Option<i32>,
     status: String,
     error_code: Option<String>,
     max_tokens: i64,
@@ -189,7 +196,18 @@ impl TryFrom<UsageRow> for UsageView {
             id: row.id,
             request_id: row.request_id,
             auth_method,
+            api_key_id: row.api_key_id,
             logical_model: row.logical_model,
+            route_id: row.route_id,
+            channel_id: row.channel_id,
+            matched_group_id: row.matched_group_id,
+            matched_group_name: row.matched_group_name,
+            route_selection: row.route_selection,
+            route_priority: row
+                .route_priority
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| LlmError::StoreUnavailable)?,
             status: row.status,
             error_code: row.error_code,
             max_tokens: row.max_tokens,
@@ -265,7 +283,11 @@ async fn record_audit(
 
 #[async_trait]
 impl GovernanceStore for PostgresStore {
-    async fn account_models(&self, user_id: Uuid) -> GovernanceResult<Vec<AccountModelView>> {
+    async fn account_models(
+        &self,
+        user_id: Uuid,
+        route_group_id: Option<Uuid>,
+    ) -> GovernanceResult<Vec<AccountModelView>> {
         sqlx::query_as::<_, AccountModelRow>(
             "SELECT DISTINCT a.id, a.name, m.display_name, a.created_at,
                     m.max_context_tokens, m.max_request_bytes,
@@ -279,13 +301,15 @@ impl GovernanceStore for PostgresStore {
                ON a.id = model_grant.model_asset_id
               AND a.tenant_id = u.tenant_id
              JOIN model_assets m ON m.asset_id = a.id
-             WHERE u.id = $1
-               AND u.status = 'active'
-               AND a.kind = 'model'
+              WHERE u.id = $1
+                AND u.status = 'active'
+                AND ($2::uuid IS NULL OR g.id = $2)
+                AND a.kind = 'model'
                AND a.disabled_at IS NULL
              ORDER BY a.name, a.id",
         )
         .bind(user_id)
+        .bind(route_group_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
@@ -767,16 +791,11 @@ impl GovernanceStore for PostgresStore {
         let (limit, offset) =
             pagination(page, page_size).map_err(|_| LlmError::StoreUnavailable)?;
         let items = sqlx::query_as::<_, UsageRow>(
-            "SELECT id, request_id, auth_method, logical_model, status, error_code,
-                    max_tokens, currency, price_input_micros, price_output_micros,
-                    price_cache_creation_input_micros, price_cache_read_input_micros,
-                    reserved_micros, charged_micros, charge_basis,
-                    input_tokens, output_tokens,
-                    cache_creation_input_tokens, cache_read_input_tokens, usage_source,
-                    created_at, first_byte_at, ended_at, ttft_ms, duration_ms
+            "SELECT message_calls.*, route_group.name AS matched_group_name
              FROM message_calls
-             WHERE user_id = $1
-             ORDER BY created_at DESC, id DESC
+             LEFT JOIN groups route_group ON route_group.id = message_calls.matched_group_id
+             WHERE message_calls.user_id = $1
+             ORDER BY message_calls.created_at DESC, message_calls.id DESC
              LIMIT $2 OFFSET $3",
         )
         .bind(user_id)
@@ -997,7 +1016,7 @@ mod tests {
 
         let models = database
             .store
-            .account_models(active_user)
+            .account_models(active_user, None)
             .await
             .expect("query production account model SQL");
         assert_eq!(
@@ -1036,10 +1055,32 @@ mod tests {
             ],
             "only distinct authorized same-tenant enabled models are returned in order"
         );
+        let bound_models = database
+            .store
+            .account_models(active_user, Some(second_group))
+            .await
+            .expect("query API-key-bound account models");
+        assert_eq!(
+            bound_models
+                .iter()
+                .map(|model| model.name.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha-chat", "zeta-chat"],
+            "a bound API key only sees models granted to its route group"
+        );
         assert!(
             database
                 .store
-                .account_models(disabled_user)
+                .account_models(active_user, Some(Uuid::new_v4()))
+                .await
+                .expect("query unknown bound group")
+                .is_empty(),
+            "an unknown or revoked bound group cannot fall back to all user groups"
+        );
+        assert!(
+            database
+                .store
+                .account_models(disabled_user, None)
                 .await
                 .expect("query disabled user's models")
                 .is_empty(),

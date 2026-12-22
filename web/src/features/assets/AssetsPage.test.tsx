@@ -96,6 +96,7 @@ interface AssetApiHandlers {
   providers?: (url: URL) => Response;
   channels?: (url: URL) => Response;
   routes?: (url: URL) => Response;
+  groups?: (url: URL) => Response;
   snapshot?: () => Response;
 }
 
@@ -111,6 +112,7 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
     providers = () => jsonResponse(listResponse([])),
     channels = () => jsonResponse(listResponse([])),
     routes = () => jsonResponse(listResponse([])),
+    groups = () => jsonResponse({ items: [] }),
     snapshot = () => jsonResponse(readySnapshot),
   } = handlers;
   const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -129,6 +131,9 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
     }
     if (url.pathname === '/api/admin/v1/routes') {
       return Promise.resolve(routes(url));
+    }
+    if (url.pathname === '/api/admin/v1/groups') {
+      return Promise.resolve(groups(url));
     }
     return Promise.resolve(
       jsonResponse(
@@ -390,4 +395,143 @@ describe('AssetsPage', () => {
       );
     });
   }, 15000);
+
+  const defaultRouteSummary: AssetSummary = {
+    id: 'route-default-1',
+    kind: 'route',
+    name: 'default-route',
+    status: 'enabled',
+    created_at: '2026-12-12T01:00:00Z',
+    updated_at: '2026-12-12T02:00:00Z',
+    disabled_at: null,
+    model_id: '11111111-1111-4111-8111-111111111111',
+    group_id: null,
+    route_group_name: null,
+    route_priority: null,
+  };
+
+  const groupRouteSummary: AssetSummary = {
+    ...defaultRouteSummary,
+    id: 'route-group-1',
+    name: 'group-route',
+    group_id: 'group-a',
+    route_group_name: 'Team A',
+    route_priority: 5,
+  };
+
+  function groupRequests(fetchMock: ReturnType<typeof vi.fn>) {
+    return fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/api/admin/v1/groups'));
+  }
+
+  function visibleDropdownOption(text: string) {
+    return Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.ant-select-item-option-content',
+      ),
+    ).find(
+      (element) =>
+        element.textContent === text &&
+        !element.closest('.ant-select-dropdown-hidden'),
+    );
+  }
+
+  async function selectDropdownOption(
+    user: ReturnType<typeof userEvent.setup>,
+    text: string,
+  ) {
+    await vi.waitFor(
+      () => expect(visibleDropdownOption(text)).toBeDefined(),
+      { timeout: 10_000 },
+    );
+    const option = visibleDropdownOption(text);
+    if (!option) throw new Error(`Dropdown option not found: ${text}`);
+    await user.click(option);
+  }
+
+  it('shows route scope summaries and never requests groups for non-admin viewers', async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubAssetApi({
+      routes: () =>
+        jsonResponse(
+          listResponse([
+            defaultRouteSummary,
+            groupRouteSummary,
+            {
+              ...groupRouteSummary,
+              id: 'route-group-2',
+              name: 'group-route-fallback',
+              group_id: 'group-b',
+              route_group_name: null,
+              route_priority: 20,
+            },
+          ]),
+        ),
+    });
+    renderPage(['viewer']);
+
+    await screen.findByRole('link', { name: 'support-chat' });
+    await user.click(screen.getByRole('tab', { name: '路由' }));
+
+    expect(
+      await screen.findByRole('link', { name: 'default-route' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('默认')).toBeInTheDocument();
+    expect(screen.getByText('Team A · 优先级 5')).toBeInTheDocument();
+    expect(screen.getByText('group-b · 优先级 20')).toBeInTheDocument();
+    expect(screen.getByText('当前为只读视图')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '创建路由' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText('按用户组筛选路由'),
+    ).not.toBeInTheDocument();
+    expect(groupRequests(fetchMock)).toHaveLength(0);
+  }, 15000);
+
+  it('filters routes by model_id and group_id for platform admins', async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubAssetApi({
+      models: () =>
+        jsonResponse(listResponse([model], { page_size: 100, total: 1 })),
+      routes: () => jsonResponse(listResponse([defaultRouteSummary])),
+      groups: () =>
+        jsonResponse({
+          items: [{ id: 'group-a', name: 'Team A', model_ids: [] }],
+        }),
+    });
+    renderPage(['platform_admin']);
+
+    await screen.findByRole('link', { name: 'support-chat' });
+    await user.click(screen.getByRole('tab', { name: '路由' }));
+    await screen.findByRole('link', { name: 'default-route' });
+
+    await user.click(screen.getByLabelText('按模型筛选路由'));
+    await selectDropdownOption(user, 'support-chat');
+    await vi.waitFor(
+      () => {
+        const routeUrls = fetchMock.mock.calls
+          .map((call) => new URL(String(call[0]), 'http://localhost'))
+          .filter((url) => url.pathname === '/api/admin/v1/routes');
+        expect(routeUrls.at(-1)?.searchParams.get('model_id')).toBe(model.id);
+      },
+      { timeout: 10_000 },
+    );
+
+    await user.click(screen.getByLabelText('按用户组筛选路由'));
+    await selectDropdownOption(user, 'Team A');
+    await vi.waitFor(
+      () => {
+        const routeUrls = fetchMock.mock.calls
+          .map((call) => new URL(String(call[0]), 'http://localhost'))
+          .filter((url) => url.pathname === '/api/admin/v1/routes');
+        expect(routeUrls.at(-1)?.searchParams.get('group_id')).toBe('group-a');
+        expect(routeUrls.at(-1)?.searchParams.get('model_id')).toBe(model.id);
+        expect(routeUrls.at(-1)?.searchParams.get('page')).toBe('1');
+      },
+      { timeout: 10_000 },
+    );
+    expect(groupRequests(fetchMock).length).toBeGreaterThan(0);
+  }, 30_000);
 });

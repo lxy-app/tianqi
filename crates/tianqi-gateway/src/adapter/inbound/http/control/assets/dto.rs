@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -9,7 +9,7 @@ use crate::{
     application::asset::{
         AssetApplicationError, AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter,
         AssetSummary, ChannelCredentialMutation, ChannelCredentialStatus, ChannelDiscoveryResult,
-        DiscoveredModel, SnapshotFailure, SnapshotHealth, SnapshotStatusView,
+        DiscoveredModel, RouteScopeUpdate, SnapshotFailure, SnapshotHealth, SnapshotStatusView,
     },
     domain::{
         asset::{
@@ -273,6 +273,9 @@ impl From<RouteCandidateRequest> for RouteCandidate {
 pub(crate) struct CreateRouteRequest {
     name: String,
     model_id: Uuid,
+    group_id: Option<Uuid>,
+    #[schema(minimum = 1, maximum = 10000)]
+    priority: Option<u32>,
     candidates: Vec<RouteCandidateRequest>,
 }
 
@@ -280,7 +283,19 @@ pub(crate) struct CreateRouteRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateRouteRequest {
     model_id: Uuid,
+    #[schema(value_type = Option<Uuid>)]
+    #[serde(default, deserialize_with = "deserialize_route_group_scope")]
+    group_id: Option<Option<Uuid>>,
+    #[schema(minimum = 1, maximum = 10000)]
+    priority: Option<u32>,
     candidates: Vec<RouteCandidateRequest>,
+}
+
+fn deserialize_route_group_scope<'de, D>(deserializer: D) -> Result<Option<Option<Uuid>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(Option::<Uuid>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -439,17 +454,31 @@ impl CreateAssetRequest for CreateRouteRequest {
     fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
         Ok((
             self.name,
-            AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
+            AssetDefinition::Route(route_definition(
+                self.model_id,
+                self.group_id,
+                self.priority,
+                self.candidates,
+            )),
         ))
     }
 }
 
-impl UpdateAssetRequest for UpdateRouteRequest {
-    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
-        Ok((
-            None,
-            AssetDefinition::Route(route_definition(self.model_id, self.candidates)),
-        ))
+impl UpdateRouteRequest {
+    pub(crate) fn into_route_update(self) -> (AssetDefinition, RouteScopeUpdate) {
+        let scope = match self.group_id {
+            None => RouteScopeUpdate::Unspecified {
+                priority: self.priority,
+            },
+            Some(group_id) => RouteScopeUpdate::Explicit {
+                group_id,
+                priority: self.priority,
+            },
+        };
+        (
+            AssetDefinition::Route(route_definition(self.model_id, None, None, self.candidates)),
+            scope,
+        )
     }
 }
 
@@ -561,9 +590,16 @@ fn provider_model_definition(
     })
 }
 
-fn route_definition(model_id: Uuid, candidates: Vec<RouteCandidateRequest>) -> RouteDefinition {
+fn route_definition(
+    model_id: Uuid,
+    group_id: Option<Uuid>,
+    priority: Option<u32>,
+    candidates: Vec<RouteCandidateRequest>,
+) -> RouteDefinition {
     RouteDefinition {
         model_id,
+        group_id,
+        priority,
         candidates: candidates.into_iter().map(Into::into).collect(),
     }
 }
@@ -581,6 +617,10 @@ pub(crate) struct ListAssetsParams {
     query: Option<String>,
     #[param(required = false)]
     status: Option<AssetStatusDto>,
+    #[param(required = false)]
+    model_id: Option<Uuid>,
+    #[param(required = false)]
+    group_id: Option<Uuid>,
 }
 
 impl TryFrom<ListAssetsParams> for AssetListQuery {
@@ -598,6 +638,8 @@ impl TryFrom<ListAssetsParams> for AssetListQuery {
                 .map(|query| query.trim().to_owned())
                 .filter(|query| !query.is_empty()),
             status: params.status.map(Into::into),
+            model_id: params.model_id,
+            group_id: params.group_id,
         })
     }
 }
@@ -739,6 +781,7 @@ impl From<ChannelDefinition> for ChannelDefinitionResponse {
 pub(crate) struct RouteCandidateResponse {
     channel_id: Uuid,
     channel_model_id: Option<Uuid>,
+    #[schema(minimum = 1)]
     weight: u32,
 }
 
@@ -755,6 +798,9 @@ impl From<RouteCandidate> for RouteCandidateResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct RouteDefinitionResponse {
     model_id: Uuid,
+    group_id: Option<Uuid>,
+    #[schema(minimum = 1, maximum = 10000)]
+    priority: Option<u32>,
     candidates: Vec<RouteCandidateResponse>,
 }
 
@@ -762,6 +808,8 @@ impl From<RouteDefinition> for RouteDefinitionResponse {
     fn from(definition: RouteDefinition) -> Self {
         Self {
             model_id: definition.model_id,
+            group_id: definition.group_id,
+            priority: definition.priority,
             candidates: definition.candidates.into_iter().map(Into::into).collect(),
         }
     }
@@ -795,6 +843,7 @@ pub(crate) struct AssetResponse {
     name: String,
     disabled_at: Option<String>,
     definition: AssetDefinitionResponse,
+    route_group_name: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -808,9 +857,17 @@ impl From<Asset> for AssetResponse {
             name: asset.name,
             disabled_at: asset.disabled_at.map(format_timestamp),
             definition: asset.definition.into(),
+            route_group_name: None,
             created_at: format_timestamp(asset.created_at),
             updated_at: format_timestamp(asset.updated_at),
         }
+    }
+}
+
+impl AssetResponse {
+    pub(crate) fn with_route_group_name(mut self, route_group_name: Option<String>) -> Self {
+        self.route_group_name = route_group_name;
+        self
     }
 }
 
@@ -898,6 +955,11 @@ pub(crate) struct AssetSummaryResponse {
     kind: AssetKindDto,
     name: String,
     display_name: Option<String>,
+    model_id: Option<Uuid>,
+    group_id: Option<Uuid>,
+    route_group_name: Option<String>,
+    #[schema(minimum = 1, maximum = 10000)]
+    route_priority: Option<u32>,
     disabled_at: Option<String>,
     status: AssetStatusDto,
     created_at: String,
@@ -916,6 +978,10 @@ impl From<AssetSummary> for AssetSummaryResponse {
             kind: summary.kind.into(),
             name: summary.name,
             display_name: summary.display_name,
+            model_id: summary.model_id,
+            group_id: summary.group_id,
+            route_group_name: summary.route_group_name,
+            route_priority: summary.route_priority,
             disabled_at: summary.disabled_at.map(format_timestamp),
             status,
             created_at: format_timestamp(summary.created_at),

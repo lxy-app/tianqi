@@ -22,7 +22,10 @@ use super::{
 use crate::{
     adapter::inbound::http::auth::middleware::request_id,
     application::asset::AssetApplicationError,
-    domain::{asset::AssetKind, identity::Principal},
+    domain::{
+        asset::{AssetDefinition, AssetKind},
+        identity::Principal,
+    },
     state::AppState,
 };
 
@@ -682,7 +685,27 @@ pub(crate) async fn get_route(
     Extension(principal): Extension<Principal>,
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<AssetResponse>, ApiError> {
-    asset_detail(state, principal, AssetKind::Route, id).await
+    let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
+    let asset = state
+        .assets()?
+        .asset_detail(&principal, AssetKind::Route, id)
+        .await?;
+    let group_id = match &asset.definition {
+        AssetDefinition::Route(route) => route.group_id,
+        _ => None,
+    };
+    let route_group_name = match group_id {
+        Some(group_id) => {
+            state
+                .assets()?
+                .route_group_name(&principal, group_id)
+                .await?
+        }
+        None => None,
+    };
+    Ok(Json(
+        AssetResponse::from(asset).with_route_group_name(route_group_name),
+    ))
 }
 
 #[utoipa::path(
@@ -708,7 +731,14 @@ pub(crate) async fn update_route(
     id: Result<Path<Uuid>, PathRejection>,
     request: Result<Json<UpdateRouteRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    update_asset(state, principal, headers, AssetKind::Route, id, request).await
+    let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
+    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
+    let (definition, scope) = request.into_route_update();
+    let mutation = state
+        .assets()?
+        .update_route(&principal, id, definition, scope, request_id(&headers))
+        .await?;
+    Ok(Json(mutation.into()))
 }
 
 #[utoipa::path(

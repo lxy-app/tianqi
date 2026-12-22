@@ -7,8 +7,8 @@ use super::{
     AssetApplicationError, AssetChangeNotifier, AssetListQuery, AssetMutation, AssetPage,
     AssetStore, AssetWriteTransaction, AuditContext, ChannelCredentialCipher,
     ChannelCredentialMutation, ChannelCredentialStatus, ChannelTargetError, ChannelTargetValidator,
-    CredentialCipherError, StoredChannelCredential, channel_origin, validate_channel_api_key,
-    validate_credential_label, validate_page,
+    CredentialCipherError, RouteScopeUpdate, StoredChannelCredential, channel_origin,
+    validate_channel_api_key, validate_credential_label, validate_page,
 };
 use crate::domain::{
     asset::{
@@ -54,6 +54,9 @@ impl AssetService {
     ) -> Result<AssetPage, AssetApplicationError> {
         require_reader(principal)?;
         validate_page(query.page, query.page_size)?;
+        if kind != AssetKind::Route && (query.model_id.is_some() || query.group_id.is_some()) {
+            return Err(AssetApplicationError::InvalidQuery);
+        }
         self.store.list_assets(kind, query).await
     }
 
@@ -68,6 +71,15 @@ impl AssetService {
             .asset_detail(kind, id)
             .await?
             .ok_or(AssetApplicationError::NotFound)
+    }
+
+    pub(crate) async fn route_group_name(
+        &self,
+        principal: &Principal,
+        group_id: Uuid,
+    ) -> Result<Option<String>, AssetApplicationError> {
+        require_reader(principal)?;
+        self.store.route_group_name(group_id).await
     }
 
     pub(crate) async fn create_asset(
@@ -121,6 +133,28 @@ impl AssetService {
             name,
             definition,
             Vec::new(),
+            RouteScopeUpdate::Unspecified { priority: None },
+            request_id,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_route(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        definition: AssetDefinition,
+        scope: RouteScopeUpdate,
+        request_id: String,
+    ) -> Result<AssetMutation, AssetApplicationError> {
+        self.update_asset_inner(
+            principal,
+            AssetKind::Route,
+            id,
+            None,
+            definition,
+            Vec::new(),
+            scope,
             request_id,
         )
         .await
@@ -141,6 +175,7 @@ impl AssetService {
             None,
             definition,
             provider_model_additions,
+            RouteScopeUpdate::Unspecified { priority: None },
             request_id,
         )
         .await
@@ -155,6 +190,7 @@ impl AssetService {
         name: Option<String>,
         mut definition: AssetDefinition,
         provider_model_additions: Vec<ProviderModelDefinition>,
+        route_scope: RouteScopeUpdate,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
@@ -170,6 +206,26 @@ impl AssetService {
             .asset_detail(kind, id)
             .await?
             .ok_or(AssetApplicationError::NotFound)?;
+        if let (AssetDefinition::Route(route), AssetDefinition::Route(existing)) =
+            (&mut definition, &preflight_asset.definition)
+        {
+            match route_scope {
+                RouteScopeUpdate::Unspecified { priority: Some(_) } => {
+                    return Err(AssetError::InvalidRouteScope.into());
+                }
+                RouteScopeUpdate::Unspecified { .. } if existing.group_id.is_some() => {
+                    return Err(AssetError::InvalidRouteScope.into());
+                }
+                RouteScopeUpdate::Unspecified { .. } => {
+                    route.group_id = None;
+                    route.priority = None;
+                }
+                RouteScopeUpdate::Explicit { group_id, priority } => {
+                    route.group_id = group_id;
+                    route.priority = priority;
+                }
+            }
+        }
         normalize_provider_model_identities(&mut definition, Some(&preflight_asset))?;
         normalize_channel_model_identities(&mut definition, Some(&preflight_asset))?;
         definition.validate()?;
@@ -619,6 +675,11 @@ impl AssetService {
                 }
             }
             AssetDefinition::Route(route) => {
+                if let Some(group_id) = route.group_id
+                    && !transaction.user_group_exists(group_id).await?
+                {
+                    return Err(AssetError::MissingRouteGroup { group_id }.into());
+                }
                 let model = transaction
                     .asset_by_id(AssetKind::Model, route.model_id)
                     .await?;
@@ -656,8 +717,20 @@ impl AssetService {
                     providers.push(provider);
                 }
                 let another_route = transaction
-                    .another_enabled_route_exists(route.model_id, asset.id)
+                    .another_enabled_route_exists(route.model_id, route.group_id, asset.id)
                     .await?;
+                let another_priority = match route.priority {
+                    Some(priority) => {
+                        transaction
+                            .another_enabled_route_priority_exists(
+                                route.model_id,
+                                priority,
+                                asset.id,
+                            )
+                            .await?
+                    }
+                    None => false,
+                };
                 let channel_refs = channels.iter().map(Option::as_ref).collect::<Vec<_>>();
                 let provider_refs = providers.iter().map(Option::as_ref).collect::<Vec<_>>();
                 validate_route_definition(
@@ -667,6 +740,7 @@ impl AssetService {
                     &channel_refs,
                     &provider_refs,
                     another_route,
+                    another_priority,
                 )?;
             }
             AssetDefinition::Model(_) => {}

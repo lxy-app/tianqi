@@ -4,6 +4,7 @@ import {
   getQuota,
   listAccountModels,
   listApiKeys,
+  listApiKeyRouteGroups,
   listUsage,
 } from './api';
 import type { UsageQuery } from './types';
@@ -14,6 +15,10 @@ export const apiKeysQueryKey = [...accountQueryRoot, 'api-keys'] as const;
 export const apiKeyPolicyQueryKey = [
   ...accountQueryRoot,
   'api-key-policy',
+] as const;
+export const apiKeyRouteGroupsQueryKey = [
+  ...accountQueryRoot,
+  'api-key-route-groups',
 ] as const;
 export const quotaQueryKey = [...accountQueryRoot, 'quota'] as const;
 
@@ -39,6 +44,15 @@ export function useApiKeyPolicyQuery() {
   return useQuery({
     queryKey: apiKeyPolicyQueryKey,
     queryFn: ({ signal }) => getApiKeyPolicy(signal),
+  });
+}
+
+export function useApiKeyRouteGroupsQuery(enabled = true) {
+  return useQuery({
+    queryKey: apiKeyRouteGroupsQueryKey,
+    queryFn: ({ signal }) => listApiKeyRouteGroups(signal),
+    enabled,
+    retry: false,
   });
 }
 

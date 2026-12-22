@@ -67,6 +67,9 @@ mod tests {
             upstream_model: "upstream-model".to_owned(),
             max_output_tokens: 1024,
             max_context_tokens: 16_000,
+            matched_group_id: None,
+            route_priority: None,
+            selection: crate::domain::snapshot::RouteSelectionKind::Default,
         }
     }
 

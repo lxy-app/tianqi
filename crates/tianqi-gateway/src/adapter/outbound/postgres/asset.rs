@@ -36,6 +36,8 @@ JOIN tenants t ON t.id = a.tenant_id
 LEFT JOIN model_assets model ON model.asset_id = a.id
 LEFT JOIN provider_assets provider ON provider.asset_id = a.id
 LEFT JOIN channel_assets channel ON channel.asset_id = a.id
+LEFT JOIN route_assets route ON route.asset_id = a.id
+LEFT JOIN "groups" route_group ON route_group.id = route.user_group_id
 "#;
 
 #[derive(FromRow)]
@@ -44,6 +46,10 @@ struct AssetListRow {
     kind: String,
     name: String,
     display_name: Option<String>,
+    model_id: Option<Uuid>,
+    group_id: Option<Uuid>,
+    route_group_name: Option<String>,
+    route_priority: Option<i32>,
     disabled_at: Option<OffsetDateTime>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -133,6 +139,8 @@ struct ProviderReasoningLevelRow {
 #[derive(FromRow)]
 struct RouteDefinitionRow {
     model_asset_id: Uuid,
+    user_group_id: Option<Uuid>,
+    priority: Option<i32>,
 }
 
 #[derive(FromRow)]
@@ -156,6 +164,20 @@ fn unavailable<T>() -> AssetResult<T> {
 
 fn database_u64(value: u64) -> AssetResult<i64> {
     i64::try_from(value).map_err(|_| AssetApplicationError::StoreUnavailable)
+}
+
+fn database_priority(value: Option<u32>) -> AssetResult<Option<i32>> {
+    value
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
+}
+
+fn domain_priority(value: Option<i32>) -> AssetResult<Option<u32>> {
+    value
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
 }
 
 fn model_pricing_from_columns(
@@ -225,6 +247,14 @@ fn push_list_filters(
         Some(AssetStatusFilter::Disabled) => query.push(" AND a.disabled_at IS NOT NULL"),
         None => query.push(""),
     };
+    if let Some(model_id) = filters.model_id {
+        query.push(" AND route.model_asset_id = ");
+        query.push_bind(model_id);
+    }
+    if let Some(group_id) = filters.group_id {
+        query.push(" AND route.user_group_id IS NOT DISTINCT FROM ");
+        query.push_bind(group_id);
+    }
 }
 
 impl TryFrom<AssetListRow> for AssetSummary {
@@ -232,11 +262,16 @@ impl TryFrom<AssetListRow> for AssetSummary {
 
     fn try_from(row: AssetListRow) -> AssetResult<Self> {
         let kind = AssetKind::from_str(&row.kind).ok_or(AssetApplicationError::StoreUnavailable)?;
+        let route_priority = domain_priority(row.route_priority)?;
         Ok(Self {
             id: row.id,
             kind,
             name: row.name,
             display_name: row.display_name,
+            model_id: row.model_id,
+            group_id: row.group_id,
+            route_group_name: row.route_group_name,
+            route_priority,
             disabled_at: row.disabled_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -441,7 +476,7 @@ async fn load_definition(
         }
         AssetKind::Route => {
             let route = sqlx::query_as::<_, RouteDefinitionRow>(
-                "SELECT model_asset_id
+                "SELECT model_asset_id, user_group_id, priority
                  FROM route_assets
                  WHERE asset_id = $1",
             )
@@ -475,6 +510,8 @@ async fn load_definition(
             }
             Ok(AssetDefinition::Route(RouteDefinition {
                 model_id: route.model_asset_id,
+                group_id: route.user_group_id,
+                priority: domain_priority(route.priority)?,
                 candidates,
             }))
         }
@@ -606,14 +643,22 @@ async fn insert_definition(
         AssetDefinition::Route(route) => {
             require_one_row(
                 sqlx::query(
-                    "INSERT INTO route_assets (asset_id, model_asset_id)
-                     VALUES ($1, $2)",
+                    "INSERT INTO route_assets (asset_id, model_asset_id, user_group_id, priority)
+                     VALUES ($1, $2, $3, $4)",
                 )
                 .bind(asset_id)
                 .bind(route.model_id)
+                .bind(route.group_id)
+                .bind(database_priority(route.priority)?)
                 .execute(&mut **transaction)
                 .await
-                .map_err(|_| AssetApplicationError::StoreUnavailable)?
+                .map_err(|error| {
+                    if is_foreign_key_violation(&error) {
+                        AssetApplicationError::Conflict
+                    } else {
+                        AssetApplicationError::StoreUnavailable
+                    }
+                })?
                 .rows_affected(),
             )?;
             insert_route_candidates(transaction, asset_id, route).await?;
@@ -956,14 +1001,22 @@ async fn update_definition(
             require_one_row(
                 sqlx::query(
                     "UPDATE route_assets
-                     SET model_asset_id = $2
+                     SET model_asset_id = $2, user_group_id = $3, priority = $4
                      WHERE asset_id = $1",
                 )
                 .bind(asset_id)
                 .bind(route.model_id)
+                .bind(route.group_id)
+                .bind(database_priority(route.priority)?)
                 .execute(&mut **transaction)
                 .await
-                .map_err(|_| AssetApplicationError::StoreUnavailable)?
+                .map_err(|error| {
+                    if is_foreign_key_violation(&error) {
+                        AssetApplicationError::Conflict
+                    } else {
+                        AssetApplicationError::StoreUnavailable
+                    }
+                })?
                 .rows_affected(),
             )?;
             sqlx::query("DELETE FROM route_candidates WHERE asset_id = $1")
@@ -987,6 +1040,36 @@ fn pricing_value(pricing: ModelPricing) -> Value {
     })
 }
 
+fn route_audit_details(route: &RouteDefinition) -> BTreeMap<String, Value> {
+    let candidates = route
+        .candidates
+        .iter()
+        .map(|candidate| {
+            serde_json::json!({
+                "channel_id": candidate.channel_id.to_string(),
+                "channel_model_id": candidate.channel_model_id.map(|id| id.to_string()),
+                "weight": candidate.weight,
+            })
+        })
+        .collect::<Vec<_>>();
+    BTreeMap::from([
+        ("model_id".to_owned(), route.model_id.to_string().into()),
+        (
+            "group_id".to_owned(),
+            route
+                .group_id
+                .map_or(Value::Null, |group_id| group_id.to_string().into()),
+        ),
+        (
+            "priority".to_owned(),
+            route
+                .priority
+                .map_or(Value::Null, |priority| Value::from(u64::from(priority))),
+        ),
+        ("candidates".to_owned(), candidates.into()),
+    ])
+}
+
 fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeMap<String, Value> {
     let mut details = BTreeMap::from([
         (
@@ -1001,6 +1084,9 @@ fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeM
     ]);
     if let AssetDefinition::Model(model) = &asset.definition {
         details.insert("pricing".to_owned(), pricing_value(model.pricing));
+    }
+    if let AssetDefinition::Route(route) = &asset.definition {
+        details.extend(route_audit_details(route));
     }
     details
 }
@@ -1140,6 +1226,10 @@ impl AssetStore for PostgresStore {
             "SELECT a.id, a.kind, a.name,
                     COALESCE(provider.display_name, channel.account_label, model.display_name)
                         AS display_name,
+                    route.model_asset_id AS model_id,
+                    route.user_group_id AS group_id,
+                    route_group.name AS route_group_name,
+                    route.priority AS route_priority,
                     a.disabled_at,
                     a.created_at, a.updated_at ",
         );
@@ -1177,6 +1267,14 @@ impl AssetStore for PostgresStore {
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
         Ok(asset)
+    }
+
+    async fn route_group_name(&self, group_id: Uuid) -> AssetResult<Option<String>> {
+        sqlx::query_scalar::<_, String>("SELECT name FROM \"groups\" WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)
     }
 
     async fn begin_asset_create(
@@ -1387,6 +1485,14 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         } else {
             None
         };
+        let previous_route = if kind == AssetKind::Route {
+            match load_definition(&mut self.transaction, kind, asset_id).await? {
+                AssetDefinition::Route(route) => Some(route_audit_details(&route)),
+                _ => return unavailable(),
+            }
+        } else {
+            None
+        };
         require_one_row(
             sqlx::query(
                 "UPDATE assets
@@ -1418,6 +1524,12 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         if let Some(previous_pricing) = previous_pricing {
             details.insert("previous_pricing".to_owned(), previous_pricing);
         }
+        if let Some(previous_route) = previous_route {
+            details.insert(
+                "previous_route".to_owned(),
+                Value::Object(previous_route.into_iter().collect()),
+            );
+        }
         record_audit(
             &mut self.transaction,
             "asset.update",
@@ -1436,6 +1548,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
     async fn another_enabled_route_exists(
         &mut self,
         model_id: Uuid,
+        group_id: Option<Uuid>,
         excluded_route_id: Uuid,
     ) -> AssetResult<bool> {
         sqlx::query_scalar::<_, bool>(
@@ -1447,10 +1560,54 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
                   AND route.id <> $2
                   AND route.disabled_at IS NULL
                   AND definition.model_asset_id = $1
+                  AND definition.user_group_id IS NOT DISTINCT FROM $3
             )",
         )
         .bind(model_id)
         .bind(excluded_route_id)
+        .bind(group_id)
+        .fetch_one(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn another_enabled_route_priority_exists(
+        &mut self,
+        model_id: Uuid,
+        priority: u32,
+        excluded_route_id: Uuid,
+    ) -> AssetResult<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM assets route
+                JOIN route_assets definition ON definition.asset_id = route.id
+                WHERE route.kind = 'route'
+                  AND route.id <> $3
+                  AND route.disabled_at IS NULL
+                  AND definition.model_asset_id = $1
+                  AND definition.user_group_id IS NOT NULL
+                  AND definition.priority = $2
+            )",
+        )
+        .bind(model_id)
+        .bind(i32::try_from(priority).map_err(|_| AssetApplicationError::StoreUnavailable)?)
+        .bind(excluded_route_id)
+        .fetch_one(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)
+    }
+
+    async fn user_group_exists(&mut self, group_id: Uuid) -> AssetResult<bool> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM \"groups\" g
+                JOIN tenants t ON t.id = g.tenant_id
+                WHERE g.id = $1 AND t.slug = 'default'
+            )",
+        )
+        .bind(group_id)
         .fetch_one(&mut *self.transaction)
         .await
         .map_err(|_| AssetApplicationError::StoreUnavailable)
@@ -2049,6 +2206,8 @@ mod tests {
     ) -> AssetDefinition {
         AssetDefinition::Route(RouteDefinition {
             model_id,
+            group_id: None,
+            priority: None,
             candidates: vec![RouteCandidate {
                 channel_id,
                 channel_model_id: Some(channel_model_id),
@@ -2843,6 +3002,727 @@ mod tests {
         .await
         .expect("credential audit leak check");
         assert_eq!(leaked_secrets, 0);
+        database.cleanup().await;
+    }
+
+    fn scoped_route_definition(
+        model_id: Uuid,
+        group_id: Option<Uuid>,
+        priority: Option<u32>,
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+        weight: u32,
+    ) -> AssetDefinition {
+        AssetDefinition::Route(RouteDefinition {
+            model_id,
+            group_id,
+            priority,
+            candidates: vec![RouteCandidate {
+                channel_id,
+                channel_model_id: Some(channel_model_id),
+                weight,
+            }],
+        })
+    }
+
+    async fn create_group(database: &TestDatabase, tenant_id: Uuid, name: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO \"groups\" (id, tenant_id, name, created_at)
+             VALUES ($1, $2, $3, NOW())
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant_id)
+        .bind(name)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("insert group")
+    }
+
+    async fn default_tenant_id(database: &TestDatabase) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = 'default'")
+            .fetch_one(&database.store.pool)
+            .await
+            .expect("default tenant id")
+    }
+
+    fn audit_context_for(principal: &Principal, request_id: &str) -> AuditContext {
+        AuditContext {
+            actor_user_id: principal.user_id,
+            request_id: request_id.to_owned(),
+        }
+    }
+
+    async fn route_audit_by_request(database: &TestDatabase, request_id: &str) -> Value {
+        let text = sqlx::query_scalar::<_, String>(
+            "SELECT details::text FROM audit_events
+             WHERE event_type LIKE 'asset.%' AND request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("read route audit details");
+        serde_json::from_str(&text).expect("parse audit JSON")
+    }
+
+    fn is_check_violation(error: &sqlx::Error) -> bool {
+        error
+            .as_database_error()
+            .is_some_and(|database| database.code().as_deref() == Some("23514"))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn group_route_storage_dedup_list_and_audit() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        let service = service(database.store.clone(), notifier);
+        let model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-default",
+            model_definition(32_000),
+        )
+        .await;
+        let other_model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-other",
+            model_definition(32_000),
+        )
+        .await;
+        let (provider_def, provider_model_id) = provider_definition();
+        let provider = create(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "primary",
+            provider_def,
+        )
+        .await;
+        let channel = create(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "primary-channel",
+            channel_definition(provider.id, provider_model_id),
+        )
+        .await;
+        let AssetDefinition::Channel(channel_def) = &channel.definition else {
+            panic!("channel definition");
+        };
+        let channel_model_id = channel_def.models[0].channel_model_id;
+        let secret_marker = "sk-group-route-audit-secret";
+        service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "route-secret".to_owned(),
+                secret_marker.to_owned(),
+                "req-group-secret".to_owned(),
+            )
+            .await
+            .expect("create channel credential");
+
+        let tenant_id = default_tenant_id(&database).await;
+        let group_a_name = "group-alpha";
+        let group_a = create_group(&database, tenant_id, group_a_name).await;
+        let group_b = create_group(&database, tenant_id, "group-beta").await;
+        let other_tenant_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO tenants (id, slug, created_at) VALUES ($1, $2, NOW())")
+            .bind(other_tenant_id)
+            .bind(format!("other-{}", Uuid::new_v4().simple()))
+            .execute(&database.store.pool)
+            .await
+            .expect("insert other tenant");
+        let other_tenant_group =
+            create_group(&database, other_tenant_id, "group-other-tenant").await;
+
+        let create_route = |name: &str, request_id: &str, definition: AssetDefinition| {
+            let store = database.store.clone();
+            let principal = principal.clone();
+            let name = name.to_owned();
+            let request_id = request_id.to_owned();
+            async move {
+                let mut transaction = store
+                    .begin_asset_create(AssetKind::Route)
+                    .await
+                    .expect("begin create");
+                transaction.lock_change().await.expect("lock change");
+                let asset = transaction
+                    .create_asset(audit_context_for(&principal, &request_id), name, definition)
+                    .await
+                    .expect("create route");
+                transaction.commit().await.expect("commit create");
+                asset
+            }
+        };
+
+        let default_route = create_route(
+            "route-default",
+            "req-group-default-create",
+            scoped_route_definition(model.id, None, None, channel.id, channel_model_id, 2),
+        )
+        .await;
+        let group_a_route = create_route(
+            "route-group-a",
+            "req-group-a-create",
+            scoped_route_definition(
+                model.id,
+                Some(group_a),
+                Some(10),
+                channel.id,
+                channel_model_id,
+                3,
+            ),
+        )
+        .await;
+        let group_b_route = create_route(
+            "route-group-b",
+            "req-group-b-create",
+            scoped_route_definition(
+                model.id,
+                Some(group_b),
+                Some(20),
+                channel.id,
+                channel_model_id,
+                4,
+            ),
+        )
+        .await;
+        let other_model_group_a_route = create_route(
+            "route-other-model-group-a",
+            "req-other-model-group-a-create",
+            scoped_route_definition(
+                other_model.id,
+                Some(group_a),
+                Some(10),
+                channel.id,
+                channel_model_id,
+                5,
+            ),
+        )
+        .await;
+
+        let stored_scope = sqlx::query_as::<_, (Option<Uuid>, Option<i32>)>(
+            "SELECT user_group_id, priority FROM route_assets WHERE asset_id = $1",
+        )
+        .bind(default_route.id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("read default route scope columns");
+        assert_eq!(stored_scope, (None, None));
+
+        let loaded_a = database
+            .store
+            .asset_detail(AssetKind::Route, group_a_route.id)
+            .await
+            .expect("load group route detail")
+            .expect("group route exists");
+        let AssetDefinition::Route(loaded_a_def) = &loaded_a.definition else {
+            panic!("route definition");
+        };
+        assert_eq!(loaded_a_def.group_id, Some(group_a));
+        assert_eq!(loaded_a_def.priority, Some(10));
+
+        let snapshot = database.store.load_snapshot().await.expect("load snapshot");
+        let snapshot_scope = snapshot
+            .assets
+            .iter()
+            .find(|asset| asset.id == group_a_route.id)
+            .and_then(|asset| match &asset.definition {
+                AssetDefinition::Route(route) => Some((route.group_id, route.priority)),
+                _ => None,
+            });
+        assert_eq!(snapshot_scope, Some((Some(group_a), Some(10))));
+
+        let mut disable_b = database
+            .store
+            .begin_asset_write(AssetKind::Route, group_b_route.id)
+            .await
+            .expect("begin disable group b");
+        disable_b.lock_change().await.expect("lock change");
+        disable_b
+            .apply_disable(
+                audit_context_for(&principal, "req-group-b-disable"),
+                DisablePlan {
+                    disabled_at: OffsetDateTime::now_utc(),
+                    changed: true,
+                },
+            )
+            .await
+            .expect("disable group b route");
+        disable_b.commit().await.expect("commit disable");
+
+        let mut check_tx = database
+            .store
+            .begin_asset_write(AssetKind::Route, default_route.id)
+            .await
+            .expect("begin dedup tx");
+        check_tx.lock_change().await.expect("lock change");
+        assert!(
+            check_tx
+                .another_enabled_route_exists(model.id, None, Uuid::nil())
+                .await
+                .expect("check default scope")
+        );
+        assert!(
+            !check_tx
+                .another_enabled_route_exists(model.id, None, default_route.id)
+                .await
+                .expect("check default scope excluding self")
+        );
+        assert!(
+            check_tx
+                .another_enabled_route_exists(model.id, Some(group_a), Uuid::nil())
+                .await
+                .expect("check group a scope")
+        );
+        assert!(
+            !check_tx
+                .another_enabled_route_exists(model.id, Some(group_a), group_a_route.id)
+                .await
+                .expect("group scope excludes self and default route")
+        );
+        assert!(
+            !check_tx
+                .another_enabled_route_exists(model.id, Some(group_b), Uuid::nil())
+                .await
+                .expect("disabled group b scope not counted")
+        );
+        assert!(
+            check_tx
+                .another_enabled_route_priority_exists(model.id, 10, Uuid::nil())
+                .await
+                .expect("priority 10 in model exists")
+        );
+        assert!(
+            !check_tx
+                .another_enabled_route_priority_exists(model.id, 10, group_a_route.id)
+                .await
+                .expect("priority excludes self")
+        );
+        assert!(
+            check_tx
+                .another_enabled_route_priority_exists(other_model.id, 10, group_a_route.id)
+                .await
+                .expect("priority scoped to model")
+        );
+        assert!(
+            !check_tx
+                .another_enabled_route_priority_exists(model.id, 20, Uuid::nil())
+                .await
+                .expect("disabled group b priority not counted")
+        );
+        assert!(
+            check_tx
+                .user_group_exists(group_a)
+                .await
+                .expect("group exists")
+        );
+        assert!(
+            !check_tx
+                .user_group_exists(other_tenant_group)
+                .await
+                .expect("other tenant group invisible to default tenant check")
+        );
+        assert!(
+            !check_tx
+                .user_group_exists(Uuid::new_v4())
+                .await
+                .expect("missing group absent")
+        );
+        check_tx.commit().await.expect("commit read-only tx");
+        assert_eq!(
+            database
+                .store
+                .route_group_name(group_a)
+                .await
+                .expect("read route group name")
+                .as_deref(),
+            Some(group_a_name)
+        );
+
+        let mut update_a = database
+            .store
+            .begin_asset_write(AssetKind::Route, group_a_route.id)
+            .await
+            .expect("begin update group a");
+        update_a.lock_change().await.expect("lock change");
+        let updated_a = update_a
+            .apply_update(
+                group_a_route.id,
+                audit_context_for(&principal, "req-group-a-update"),
+                UpdatePlan {
+                    name: None,
+                    definition: scoped_route_definition(
+                        model.id,
+                        Some(group_a),
+                        Some(50),
+                        channel.id,
+                        channel_model_id,
+                        7,
+                    ),
+                    changed: true,
+                },
+            )
+            .await
+            .expect("update group a route");
+        update_a.commit().await.expect("commit update");
+        let AssetDefinition::Route(updated_a_def) = &updated_a.definition else {
+            panic!("updated route definition");
+        };
+        assert_eq!(updated_a_def.priority, Some(50));
+        assert_eq!(updated_a_def.candidates[0].weight, 7);
+
+        let model_routes = database
+            .store
+            .list_assets(
+                AssetKind::Route,
+                AssetListQuery {
+                    page: 1,
+                    page_size: 50,
+                    query: None,
+                    status: None,
+                    model_id: Some(model.id),
+                    group_id: None,
+                },
+            )
+            .await
+            .expect("list model routes");
+        assert_eq!(model_routes.total, 3);
+        assert!(
+            model_routes
+                .items
+                .iter()
+                .all(|item| item.model_id == Some(model.id))
+        );
+        let listed_default = model_routes
+            .items
+            .iter()
+            .find(|item| item.id == default_route.id)
+            .expect("default route listed");
+        assert_eq!(listed_default.group_id, None);
+        assert_eq!(listed_default.route_group_name, None);
+        assert_eq!(listed_default.route_priority, None);
+        let listed_a = model_routes
+            .items
+            .iter()
+            .find(|item| item.id == group_a_route.id)
+            .expect("group a route listed");
+        assert_eq!(listed_a.group_id, Some(group_a));
+        assert_eq!(listed_a.route_group_name.as_deref(), Some(group_a_name));
+        assert_eq!(listed_a.route_priority, Some(50));
+
+        let group_a_routes = database
+            .store
+            .list_assets(
+                AssetKind::Route,
+                AssetListQuery {
+                    page: 1,
+                    page_size: 50,
+                    query: None,
+                    status: None,
+                    model_id: None,
+                    group_id: Some(group_a),
+                },
+            )
+            .await
+            .expect("list group a routes");
+        let listed_ids = group_a_routes
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            listed_ids,
+            BTreeSet::from([group_a_route.id, other_model_group_a_route.id])
+        );
+        let non_route_page = database
+            .store
+            .list_assets(
+                AssetKind::Model,
+                AssetListQuery {
+                    page: 1,
+                    page_size: 50,
+                    query: None,
+                    status: None,
+                    model_id: None,
+                    group_id: None,
+                },
+            )
+            .await
+            .expect("list models");
+        assert!(non_route_page.items.iter().all(|item| {
+            item.model_id.is_none()
+                && item.group_id.is_none()
+                && item.route_group_name.is_none()
+                && item.route_priority.is_none()
+        }));
+
+        let create_audit = route_audit_by_request(&database, "req-group-a-create").await;
+        assert_eq!(create_audit["model_id"], model.id.to_string());
+        assert_eq!(create_audit["group_id"], group_a.to_string());
+        assert_eq!(create_audit["priority"], 10);
+        assert_eq!(
+            create_audit["candidates"][0]["channel_id"],
+            channel.id.to_string()
+        );
+        assert_eq!(
+            create_audit["candidates"][0]["channel_model_id"],
+            channel_model_id.to_string()
+        );
+        assert_eq!(create_audit["candidates"][0]["weight"], 3);
+
+        let default_create_audit =
+            route_audit_by_request(&database, "req-group-default-create").await;
+        assert!(default_create_audit["group_id"].is_null());
+        assert!(default_create_audit["priority"].is_null());
+
+        let update_audit = route_audit_by_request(&database, "req-group-a-update").await;
+        assert_eq!(update_audit["priority"], 50);
+        assert_eq!(update_audit["candidates"][0]["weight"], 7);
+        assert_eq!(
+            update_audit["previous_route"]["model_id"],
+            model.id.to_string()
+        );
+        assert_eq!(
+            update_audit["previous_route"]["group_id"],
+            group_a.to_string()
+        );
+        assert_eq!(update_audit["previous_route"]["priority"], 10);
+        assert_eq!(update_audit["previous_route"]["candidates"][0]["weight"], 3);
+
+        let disable_audit = route_audit_by_request(&database, "req-group-b-disable").await;
+        assert_eq!(disable_audit["group_id"], group_b.to_string());
+        assert_eq!(disable_audit["priority"], 20);
+        assert_eq!(disable_audit["candidates"][0]["weight"], 4);
+
+        let leaked = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events WHERE details::text LIKE $1",
+        )
+        .bind(format!("%{secret_marker}%"))
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("route audit leak check");
+        assert_eq!(leaked, 0);
+
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn group_routing_migration_constraints_and_fk_guards() {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let tenant_id = default_tenant_id(&database).await;
+
+        let model_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO assets (tenant_id, kind, name, created_at, updated_at)
+             VALUES ($1, 'model', 'migration-model', NOW(), NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .expect("insert model asset");
+
+        let legacy_route_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO assets (tenant_id, kind, name, created_at, updated_at)
+             VALUES ($1, 'route', 'legacy-shape-route', NOW(), NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .expect("insert legacy route shell");
+        sqlx::query("INSERT INTO route_assets (asset_id, model_asset_id) VALUES ($1, $2)")
+            .bind(legacy_route_id)
+            .bind(model_id)
+            .execute(pool)
+            .await
+            .expect("legacy route_assets insert");
+
+        let insert_route_row = |user_group_id: Option<Uuid>, priority: Option<i32>| {
+            let pool = pool.clone();
+            async move {
+                let asset_id = sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO assets (tenant_id, kind, name, created_at, updated_at)
+                     VALUES ($1, 'route', $2, NOW(), NOW()) RETURNING id",
+                )
+                .bind(tenant_id)
+                .bind(format!("migration-route-{}", Uuid::new_v4().simple()))
+                .fetch_one(&pool)
+                .await
+                .expect("insert route asset shell");
+                sqlx::query(
+                    "INSERT INTO route_assets (asset_id, model_asset_id, user_group_id, priority)
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(asset_id)
+                .bind(model_id)
+                .bind(user_group_id)
+                .bind(priority)
+                .execute(&pool)
+                .await
+            }
+        };
+
+        let scope_error = insert_route_row(Some(Uuid::new_v4()), None)
+            .await
+            .expect_err("group without priority rejected");
+        assert!(is_constraint_violation(
+            &scope_error,
+            "route_assets_scope_check"
+        ));
+        let scope_error = insert_route_row(None, Some(10))
+            .await
+            .expect_err("priority without group rejected");
+        assert!(is_constraint_violation(
+            &scope_error,
+            "route_assets_scope_check"
+        ));
+
+        let group_route_group = create_group(&database, tenant_id, "route-fk-group").await;
+        for invalid_priority in [0, 10_001] {
+            let error = insert_route_row(Some(group_route_group), Some(invalid_priority))
+                .await
+                .expect_err("out-of-range priority rejected");
+            assert!(is_constraint_violation(&error, "route_assets_scope_check"));
+        }
+        let missing_group_error = insert_route_row(Some(Uuid::new_v4()), Some(10))
+            .await
+            .expect_err("unknown group rejected");
+        assert!(is_foreign_key_violation(&missing_group_error));
+        insert_route_row(Some(group_route_group), Some(1))
+            .await
+            .expect("priority lower bound 1 allowed");
+        insert_route_row(Some(group_route_group), Some(10_000))
+            .await
+            .expect("priority upper bound 10000 allowed");
+
+        let route_delete_error = sqlx::query("DELETE FROM \"groups\" WHERE id = $1")
+            .bind(group_route_group)
+            .execute(pool)
+            .await
+            .expect_err("route-referenced group delete blocked");
+        assert!(is_foreign_key_violation(&route_delete_error));
+
+        let user_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (
+                tenant_id, issuer, subject, display_name, source, status, created_at, updated_at
+             ) VALUES ($1, 'test', $2, 'Key Owner', 'test', 'active', NOW(), NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("key-owner-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("insert key owner");
+        let legacy_key_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO user_api_keys (user_id, label, prefix, token_hash, created_at)
+             VALUES ($1, 'legacy-key', 'tq-legacy', $2, NOW()) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(vec![7_u8; 32])
+        .fetch_one(pool)
+        .await
+        .expect("insert legacy api key");
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT route_group_id FROM user_api_keys WHERE id = $1",
+            )
+            .bind(legacy_key_id)
+            .fetch_one(pool)
+            .await
+            .expect("legacy key group"),
+            None
+        );
+
+        let key_group = create_group(&database, tenant_id, "key-bound-group").await;
+        sqlx::query(
+            "INSERT INTO user_api_keys (
+                user_id, label, prefix, token_hash, created_at, route_group_id
+             ) VALUES ($1, 'bound-key', 'tq-bound', $2, NOW(), $3)",
+        )
+        .bind(user_id)
+        .bind(vec![8_u8; 32])
+        .bind(key_group)
+        .execute(pool)
+        .await
+        .expect("insert bound api key");
+        let key_delete_error = sqlx::query("DELETE FROM \"groups\" WHERE id = $1")
+            .bind(key_group)
+            .execute(pool)
+            .await
+            .expect_err("key-referenced group delete blocked");
+        assert!(is_foreign_key_violation(&key_delete_error));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM user_api_keys WHERE route_group_id = $1",
+            )
+            .bind(key_group)
+            .fetch_one(pool)
+            .await
+            .expect("count bound keys"),
+            1
+        );
+
+        let call_group = create_group(&database, tenant_id, "call-matched-group").await;
+        let insert_call =
+            |matched_group_id: Option<Uuid>, selection: Option<&str>, priority: Option<i32>| {
+                let pool = pool.clone();
+                let selection = selection.map(str::to_owned);
+                async move {
+                    sqlx::query(
+                        "INSERT INTO message_calls (
+                            request_id, user_id, auth_method, logical_model_id, logical_model,
+                            status, max_tokens, usage_source, created_at,
+                            currency, price_input_micros, price_output_micros,
+                            price_cache_creation_input_micros, price_cache_read_input_micros,
+                            reserved_micros, matched_group_id, route_selection, route_priority
+                         ) VALUES (
+                            $1, $2, 'oidc', $3, 'migration-model',
+                            'pending', 100, 'missing', NOW(),
+                            'CNY', 100, 200, 0, 0,
+                            10, $4, $5, $6
+                         )",
+                    )
+                    .bind(format!("req-{}", Uuid::new_v4()))
+                    .bind(user_id)
+                    .bind(model_id)
+                    .bind(matched_group_id)
+                    .bind(selection)
+                    .bind(priority)
+                    .execute(&pool)
+                    .await
+                }
+            };
+        insert_call(None, None, None)
+            .await
+            .expect("historical NULL attribution allowed");
+        for selection in ["api_key_group", "group_priority", "default"] {
+            insert_call(Some(call_group), Some(selection), Some(100))
+                .await
+                .expect("valid route_selection allowed");
+        }
+        let invalid_selection = insert_call(None, Some("fallback"), None)
+            .await
+            .expect_err("invalid route_selection rejected");
+        assert!(is_check_violation(&invalid_selection));
+        for invalid_priority in [0, 10_001] {
+            let invalid = insert_call(None, None, Some(invalid_priority))
+                .await
+                .expect_err("invalid route_priority rejected");
+            assert!(is_check_violation(&invalid));
+        }
+        let call_delete_error = sqlx::query("DELETE FROM \"groups\" WHERE id = $1")
+            .bind(call_group)
+            .execute(pool)
+            .await
+            .expect_err("call-referenced group delete blocked");
+        assert!(is_foreign_key_violation(&call_delete_error));
+
         database.cleanup().await;
     }
 }

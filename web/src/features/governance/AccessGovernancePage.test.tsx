@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AssetSummary } from '../assets/types';
@@ -8,7 +8,7 @@ import { jsonResponse } from '../../test/http';
 import { renderWithProviders } from '../../test/render';
 import { AccessGovernancePage } from './AccessGovernancePage';
 import { apiKeyPolicyRule } from './policy';
-import type { Group } from './types';
+import type { Group, RouteScopeSummary } from './types';
 
 const enabledModel: AssetSummary = {
   id: 'model-enabled',
@@ -27,11 +27,39 @@ const disabledModel: AssetSummary = {
   disabled_at: '2026-12-13T00:00:00Z',
 };
 
+const thirdModel: AssetSummary = {
+  ...enabledModel,
+  id: 'model-third',
+  name: 'model-third',
+};
+
 const financeGroup: Group = {
   id: 'group-finance',
   name: '财务组',
   model_ids: ['model-disabled'],
 };
+
+function makeRoute(
+  id: string,
+  overrides: Partial<RouteScopeSummary> = {},
+): RouteScopeSummary {
+  return {
+    id,
+    kind: 'route',
+    name: id,
+    status: 'enabled',
+    model_id: null,
+    group_id: null,
+    route_priority: null,
+    created_at: '2026-12-22T00:00:00Z',
+    updated_at: '2026-12-22T00:00:00Z',
+    ...overrides,
+  };
+}
+
+async function groupCoverage(groupName: string) {
+  return screen.findByLabelText(`${groupName} 路由覆盖`);
+}
 
 function sessionWithRoles(roles: Role[]): Session {
   return {
@@ -55,7 +83,12 @@ type FetchHandler = (
 
 function stubGovernanceFetch(
   handler?: FetchHandler,
-  options?: { groups?: Group[]; tenantEnabled?: boolean },
+  options?: {
+    groups?: Group[];
+    tenantEnabled?: boolean;
+    routes?: RouteScopeSummary[];
+    routesTotal?: number;
+  },
 ) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -70,10 +103,19 @@ function stubGovernanceFetch(
     }
     if (url.pathname === '/api/admin/v1/models') {
       return jsonResponse({
-        items: [enabledModel, disabledModel],
+        items: [enabledModel, disabledModel, thirdModel],
         page: 1,
         page_size: 100,
-        total: 2,
+        total: 3,
+      });
+    }
+    if (url.pathname === '/api/admin/v1/routes') {
+      const items = options?.routes ?? [];
+      return jsonResponse({
+        items,
+        page: 1,
+        page_size: 100,
+        total: options?.routesTotal ?? items.length,
       });
     }
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
@@ -220,6 +262,42 @@ describe('AccessGovernancePage', () => {
         String(path).startsWith('/api/admin/v1/models'),
       ),
     ).toBe(false);
+    expect(
+      fetchMock.mock.calls.some(([path]) =>
+        String(path).startsWith('/api/admin/v1/routes'),
+      ),
+    ).toBe(false);
+  });
+
+  it('does not request routes, groups, or models for any non-platform_admin role', async () => {
+    for (const role of ['auditor', 'viewer'] as const) {
+      const fetchMock = stubGovernanceFetch(undefined, { groups: [] });
+      const view = renderPage([role]);
+
+      expect(
+        await screen.findByText('当前角色不能查看用户组模型授权'),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(
+          fetchMock.mock.calls.some(([path]) =>
+            String(path).startsWith('/api/admin/v1/tenant/api-key-policy'),
+          ),
+        ).toBe(true);
+      });
+      expect(
+        fetchMock.mock.calls.filter(([path]) => {
+          const pathname = new URL(String(path), 'http://localhost').pathname;
+          return (
+            pathname.startsWith('/api/admin/v1/routes') ||
+            pathname.startsWith('/api/admin/v1/groups') ||
+            pathname.startsWith('/api/admin/v1/models')
+          );
+        }),
+      ).toHaveLength(0);
+
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps unknown existing grant IDs visible instead of dropping them', async () => {
@@ -240,5 +318,362 @@ describe('AccessGovernancePage', () => {
         screen.getByLabelText('编辑 财务组 模型授权'),
       ).toBeInTheDocument();
     });
+  });
+
+  it('shows group-specific routes with priority, default routes, and uncovered grants per group', async () => {
+    const finance: Group = {
+      ...financeGroup,
+      model_ids: ['model-enabled', 'model-disabled', 'model-third'],
+    };
+    const ops: Group = {
+      id: 'group-ops',
+      name: '运维组',
+      model_ids: ['model-enabled'],
+    };
+    const fetchMock = stubGovernanceFetch(undefined, {
+      groups: [finance, ops],
+      routes: [
+        makeRoute('r-finance-specific', {
+          name: 'finance-dedicated',
+          model_id: 'model-enabled',
+          group_id: 'group-finance',
+          route_group_name: '财务组',
+          route_priority: 10,
+        }),
+        makeRoute('r-default-enabled', {
+          name: 'default-enabled',
+          model_id: 'model-enabled',
+          group_id: null,
+        }),
+        makeRoute('r-default-disabled', {
+          name: 'default-disabled',
+          model_id: 'model-disabled',
+          group_id: null,
+        }),
+        makeRoute('r-ops-other-model', {
+          name: 'ops-only-other-model',
+          model_id: 'model-disabled',
+          group_id: 'group-ops',
+          route_priority: 3,
+        }),
+      ],
+    });
+    renderPage();
+
+    const financeCoverage = await groupCoverage('财务组');
+    await within(financeCoverage).findByText('组专属 Route');
+    expect(
+      within(financeCoverage).getByText(
+        /model-enabled → finance-dedicated（优先级 10）/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(financeCoverage).queryByText(/default-enabled/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(financeCoverage).getByText('使用默认 Route'),
+    ).toBeInTheDocument();
+    expect(
+      within(financeCoverage).getByText(/model-disabled（已禁用）（default-disabled）/),
+    ).toBeInTheDocument();
+    expect(
+      within(financeCoverage).getByText('已授权但未覆盖'),
+    ).toBeInTheDocument();
+    expect(
+      within(financeCoverage).getByText('model-third'),
+    ).toBeInTheDocument();
+    expect(
+      within(financeCoverage).queryByText('已配置 Route 但缺少模型授权'),
+    ).not.toBeInTheDocument();
+
+    const opsCoverage = await groupCoverage('运维组');
+    await within(opsCoverage).findByText('使用默认 Route');
+    expect(
+      within(opsCoverage).getByText(/model-enabled（default-enabled）/),
+    ).toBeInTheDocument();
+    expect(
+      within(opsCoverage).queryByText('组专属 Route'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(opsCoverage).getByText('已配置 Route 但缺少模型授权'),
+    ).toBeInTheDocument();
+    expect(
+      within(opsCoverage).getByText(/ops-only-other-model/),
+    ).toBeInTheDocument();
+
+    const routeRequests = fetchMock.mock.calls.filter(([path]) =>
+      String(path).startsWith('/api/admin/v1/routes'),
+    );
+    expect(routeRequests).toHaveLength(1);
+    expect(
+      routeRequests.every(
+        ([, init]) => init?.method === undefined || init.method === 'GET',
+      ),
+    ).toBe(true);
+    const routeUrl = new URL(
+      String(routeRequests[0]?.[0]),
+      'http://localhost',
+    );
+    expect(routeUrl.searchParams.get('page')).toBe('1');
+    expect(routeUrl.searchParams.get('page_size')).toBe('100');
+  });
+
+  it('warns about group routes lacking grants and updates coverage consistently after saving grants', async () => {
+    const user = userEvent.setup();
+    stubGovernanceFetch(
+      (path, init) => {
+        if (
+          path === '/api/admin/v1/groups/group-finance/model-grants' &&
+          init?.method === 'PUT'
+        ) {
+          return jsonResponse({
+            ...financeGroup,
+            model_ids: ['model-disabled', 'model-enabled'],
+          });
+        }
+        return undefined;
+      },
+      {
+        routes: [
+          makeRoute('r-ungranted', {
+            name: 'finance-extra-route',
+            model_id: 'model-enabled',
+            group_id: 'group-finance',
+            route_priority: 5,
+          }),
+          makeRoute('r-default-disabled', {
+            name: 'default-disabled',
+            model_id: 'model-disabled',
+            group_id: null,
+          }),
+        ],
+      },
+    );
+    renderPage();
+
+    const coverage = await groupCoverage('财务组');
+    expect(
+      await within(coverage).findByText('已配置 Route 但缺少模型授权'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText(/有 Route 无授权/),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText(/finance-extra-route（模型：model-enabled，优先级 5）/),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText('使用默认 Route'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('组专属 Route'),
+    ).not.toBeInTheDocument();
+
+    // Unsaved draft changes must not mix with the saved grant baseline.
+    const editor = await screen.findByLabelText('编辑 财务组 模型授权');
+    await user.click(editor);
+    await user.click(
+      await screen.findByText('model-enabled', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    expect(
+      within(coverage).getByText('已配置 Route 但缺少模型授权'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存 财务组 授权' }));
+
+    expect(
+      await screen.findByText('财务组 授权已由后端确认更新'),
+    ).toBeInTheDocument();
+    expect(
+      await within(coverage).findByText('组专属 Route'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText(/model-enabled → finance-extra-route（优先级 5）/),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('已配置 Route 但缺少模型授权'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(coverage).getByText('使用默认 Route'),
+    ).toBeInTheDocument();
+  }, 15000);
+
+  it('keeps authorization editing and saving working when route query fails and supports retry', async () => {
+    const user = userEvent.setup();
+    let routeFails = true;
+    const fetchMock = stubGovernanceFetch((path, init) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/admin/v1/routes') {
+        if (routeFails) {
+          return jsonResponse(
+            { error: { code: 'unavailable', message: 'route store down' } },
+            503,
+          );
+        }
+        return jsonResponse({
+          items: [
+            makeRoute('r-recovered-default', {
+              name: 'recovered-default',
+              model_id: 'model-disabled',
+              group_id: null,
+            }),
+          ],
+          page: 1,
+          page_size: 100,
+          total: 1,
+        });
+      }
+      if (
+        url.pathname === '/api/admin/v1/groups/group-finance/model-grants' &&
+        init?.method === 'PUT'
+      ) {
+        return jsonResponse({
+          ...financeGroup,
+          model_ids: ['model-disabled', 'model-enabled'],
+        });
+      }
+      return undefined;
+    });
+    renderPage();
+
+    const coverage = await groupCoverage('财务组');
+    expect(
+      await within(coverage).findByText('路由覆盖加载失败'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText('route store down'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('已授权但未覆盖'),
+    ).not.toBeInTheDocument();
+
+    // Grant editing and saving still work while route coverage is failing.
+    const editor = await screen.findByLabelText('编辑 财务组 模型授权');
+    await user.click(editor);
+    await user.click(
+      await screen.findByText('model-enabled', {
+        selector: '.ant-select-item-option-content',
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: '保存 财务组 授权' }));
+    expect(
+      await screen.findByText('财务组 授权已由后端确认更新'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText('路由覆盖加载失败'),
+    ).toBeInTheDocument();
+
+    routeFails = false;
+    await user.click(
+      within(coverage).getByRole('button', { name: '重试路由覆盖' }),
+    );
+    expect(
+      await within(coverage).findByText('使用默认 Route'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('路由覆盖加载失败'),
+    ).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([path]) =>
+          new URL(String(path), 'http://localhost').pathname ===
+          '/api/admin/v1/routes',
+      ),
+    ).toHaveLength(2);
+  }, 15000);
+
+  it('handles route loading independently of grant editors and renders explicit empty states', async () => {
+    let resolveRoutes: ((value: Response) => void) | undefined;
+    const routesPending = new Promise<Response>((resolve) => {
+      resolveRoutes = resolve;
+    });
+    stubGovernanceFetch(
+      (path) => {
+        const url = new URL(path, 'http://localhost');
+        if (url.pathname === '/api/admin/v1/routes') {
+          return routesPending;
+        }
+        return undefined;
+      },
+      {
+        groups: [
+          { id: 'g-empty', name: '空授权组', model_ids: [] },
+          { id: 'g-grant', name: '仅授权组', model_ids: ['model-enabled'] },
+        ],
+      },
+    );
+    renderPage();
+
+    expect(await screen.findAllByText('路由覆盖加载中…')).toHaveLength(2);
+    // Grant editors render and stay interactive while routes are still loading.
+    expect(
+      await screen.findByLabelText('编辑 空授权组 模型授权'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText('编辑 仅授权组 模型授权'),
+    ).toBeInTheDocument();
+
+    resolveRoutes?.(
+      jsonResponse({ items: [], page: 1, page_size: 100, total: 0 }),
+    );
+
+    const emptyCoverage = await groupCoverage('空授权组');
+    expect(
+      await within(emptyCoverage).findByText(
+        '暂无模型授权，也未配置该组专属路由',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('路由覆盖加载中…'),
+    ).not.toBeInTheDocument();
+
+    const grantCoverage = await groupCoverage('仅授权组');
+    expect(
+      within(grantCoverage).getByText('已授权但未覆盖'),
+    ).toBeInTheDocument();
+    expect(
+      within(grantCoverage).getByText('model-enabled'),
+    ).toBeInTheDocument();
+  });
+
+  it('explicitly flags incomplete pagination instead of falsely reporting complete coverage', async () => {
+    const finance: Group = {
+      ...financeGroup,
+      model_ids: ['model-enabled', 'model-third'],
+    };
+    stubGovernanceFetch(undefined, {
+      groups: [finance],
+      routes: [
+        makeRoute('r-loaded-default', {
+          name: 'loaded-default',
+          model_id: 'model-enabled',
+          group_id: null,
+        }),
+      ],
+      routesTotal: 101,
+    });
+    renderPage();
+
+    const coverage = await groupCoverage('财务组');
+    expect(
+      await within(coverage).findByText('路由结果不完整，覆盖结论仅供参考'),
+    ).toBeInTheDocument();
+    expect(within(coverage).getByText(/共 101 条 Route/)).toBeInTheDocument();
+    expect(
+      within(coverage).getByText(/仅加载第 1 页 1 条/),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText('覆盖待确认'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).getByText('model-enabled、model-third'),
+    ).toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('使用默认 Route'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(coverage).queryByText('已授权但未覆盖'),
+    ).not.toBeInTheDocument();
   });
 });

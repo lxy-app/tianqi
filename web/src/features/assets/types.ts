@@ -64,6 +64,8 @@ export interface AssetListQuery {
   page_size: number;
   query?: string;
   status?: AssetStatus;
+  model_id?: string;
+  group_id?: string;
 }
 
 export function isModelDefinition(

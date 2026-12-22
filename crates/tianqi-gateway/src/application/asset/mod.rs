@@ -19,7 +19,7 @@ pub(crate) use discovery::{
 pub(crate) use error::AssetApplicationError;
 pub(crate) use model::{
     AssetListQuery, AssetMutation, AssetPage, AssetStatusFilter, AssetSummary, AuditContext,
-    ChannelCredentialMutation,
+    ChannelCredentialMutation, RouteScopeUpdate,
 };
 pub(crate) use port::{
     AssetChangeNotifier, AssetSnapshotStore, AssetStore, AssetWriteTransaction, ChannelTargetError,

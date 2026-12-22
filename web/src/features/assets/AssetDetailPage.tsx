@@ -17,6 +17,8 @@ import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { NotFoundPage } from '../../shared/components/NotFoundPage';
 import { useSession } from '../auth/session-context';
+import { useGroupsQuery } from '../governance/queries';
+import type { Group } from '../governance/types';
 import { disableAsset } from './api';
 import { AssetFormModal } from './AssetFormModal';
 import { ChannelCredentialsCard } from './ChannelCredentialsCard';
@@ -26,6 +28,10 @@ import {
   invalidateAssetQueries,
   useAssetQuery,
 } from './queries';
+import {
+  groupMissingModelGrant,
+  routeGroupLabel,
+} from './routeScopeForm';
 import type { AssetDefinition, AssetKind } from './types';
 import {
   isChannelDefinition,
@@ -34,7 +40,17 @@ import {
   isRouteDefinition,
 } from './types';
 
-function DefinitionContent({ definition }: { definition: AssetDefinition }) {
+function DefinitionContent({
+  definition,
+  groups,
+  routeGroupName,
+  groupsLoadFailed,
+}: {
+  definition: AssetDefinition;
+  groups?: Group[];
+  routeGroupName?: string | null;
+  groupsLoadFailed?: boolean;
+}) {
   if (isProviderDefinition(definition)) {
     return (
       <Descriptions
@@ -221,43 +237,90 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
   }
 
   if (isRouteDefinition(definition)) {
+    const isGroupRoute = Boolean(definition.group_id);
+    const matchedGroup = definition.group_id
+      ? groups?.find((group) => group.id === definition.group_id)
+      : undefined;
+    const missingGrant =
+      isGroupRoute && groupMissingModelGrant(matchedGroup, definition.model_id);
     return (
-      <Descriptions
-        size="small"
-        column={1}
-        items={[
-          {
-            key: 'model_id',
-            label: '模型资产 ID',
-            children: definition.model_id,
-          },
-          {
-            key: 'candidates',
-            label: '渠道候选（按顺序）',
-            children:
-              definition.candidates.length > 0 ? (
-                <Space orientation="vertical" size={4}>
-                  {definition.candidates.map((candidate, index) => (
-                    <span key={`${candidate.channel_id}-${index}`}>
-                      {index + 1}. 渠道 {candidate.channel_id} · 渠道模型{' '}
-                      {candidate.channel_model_id ?? '未绑定'}（权重{' '}
-                      {candidate.weight}）
-                    </span>
-                  ))}
-                </Space>
-              ) : (
-                '—'
-              ),
-          },
-        ]}
-      />
+      <>
+        <Descriptions
+          size="small"
+          column={1}
+          items={[
+            {
+              key: 'model_id',
+              label: '模型资产 ID',
+              children: definition.model_id,
+            },
+            {
+              key: 'route_scope',
+              label: '作用域',
+              children: isGroupRoute ? '用户组路由' : '默认路由',
+            },
+            {
+              key: 'group_id',
+              label: '用户组',
+              children: isGroupRoute
+                ? routeGroupName
+                  ? `${routeGroupName}（${definition.group_id}）`
+                  : routeGroupLabel(definition.group_id, groups)
+                : '—',
+            },
+            {
+              key: 'route_priority',
+              label: '优先级',
+              children: isGroupRoute
+                ? (definition.priority ?? '—')
+                : '—',
+            },
+            {
+              key: 'candidates',
+              label: '渠道候选（按顺序）',
+              children:
+                definition.candidates.length > 0 ? (
+                  <Space orientation="vertical" size={4}>
+                    {definition.candidates.map((candidate, index) => (
+                      <span key={`${candidate.channel_id}-${index}`}>
+                        {index + 1}. 渠道 {candidate.channel_id} · 渠道模型{' '}
+                        {candidate.channel_model_id ?? '未绑定'}（权重{' '}
+                        {candidate.weight}）
+                      </span>
+                    ))}
+                  </Space>
+                ) : (
+                  '—'
+                ),
+            },
+          ]}
+        />
+        {groupsLoadFailed ? (
+          <Alert
+            type="warning"
+            showIcon
+            title="无法确认该组的模型授权状态"
+            description="用户组目录加载失败；当前仅确认 Route 已保存，不能据此判断它是否会对请求生效。"
+            style={{ marginTop: 16 }}
+          />
+        ) : null}
+        {missingGrant ? (
+          <Alert
+            type="warning"
+            showIcon
+            title="该组尚未授权此模型，组路由当前不生效"
+            description="运行时必须同时满足组成员关系与组模型授权；仅保存组 Route 不会授予模型访问权限。"
+            style={{ marginTop: 16 }}
+          />
+        ) : null}
+      </>
     );
   }
 
   return <Alert type="warning" showIcon title="无法识别此资产定义" />;
 }
 
-function disableImpact(kind: AssetKind) {
+function disableImpact(kind: AssetKind, definition?: AssetDefinition) {
   if (kind === 'model') {
     return '禁用后，此模型及其关联路由在快照刷新后不可用。';
   }
@@ -266,6 +329,9 @@ function disableImpact(kind: AssetKind) {
   }
   if (kind === 'channel') {
     return '禁用后，该渠道候选从路由中移除，Provider 的其他 Channel 不受影响；快照刷新后不再参与数据面解析，剩余候选不重整权重。';
+  }
+  if (definition && isRouteDefinition(definition) && definition.group_id) {
+    return '禁用后，此组 Route 在快照刷新后退出匹配，后续请求会重新匹配其他已授权组 Route 或默认 Route；这是重新选路，不是故障转移（选中 Route 后的候选、凭证或上游故障仍不会跨组降级）。';
   }
   return '禁用后，此路由在快照刷新后不再参与数据面解析。';
 }
@@ -278,6 +344,7 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
   const [disabling, setDisabling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const isAdmin = user.roles.includes('platform_admin');
+  const groupsQuery = useGroupsQuery(kind === 'route' && isAdmin);
 
   const mutation = useMutation({
     mutationFn: () => disableAsset(kind, id),
@@ -402,7 +469,12 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
         </Card>
 
         <Card title={`${config.title}定义`}>
-          <DefinitionContent definition={asset.definition} />
+          <DefinitionContent
+            definition={asset.definition}
+            groups={groupsQuery.data?.items}
+            routeGroupName={asset.route_group_name}
+            groupsLoadFailed={groupsQuery.isError}
+          />
         </Card>
 
         {kind === 'channel' ? (
@@ -454,7 +526,7 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
             type="warning"
             showIcon
             title="禁用影响"
-            description={disableImpact(kind)}
+            description={disableImpact(kind, asset.definition)}
           />
         </Space>
       </Modal>

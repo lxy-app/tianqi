@@ -6,13 +6,14 @@ import { ApiError } from '../../shared/api/errors';
 import { SessionContext } from '../auth/session-context';
 import type { Role, Session } from '../auth/types';
 import { renderWithProviders } from '../../test/render';
+import { listGroups } from '../governance/api';
 import {
   disableAsset,
   getAsset,
   listChannelCredentials,
 } from './api';
 import { AssetDetailPage } from './AssetDetailPage';
-import type { Asset, AssetKind } from './types';
+import type { Asset, AssetKind, RouteDefinition } from './types';
 
 vi.mock('./api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api')>();
@@ -48,9 +49,15 @@ vi.mock('./AssetFormModal', () => ({
     ) : null,
 }));
 
+vi.mock('../governance/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../governance/api')>()),
+  listGroups: vi.fn(),
+}));
+
 const getAssetMock = vi.mocked(getAsset);
 const disableAssetMock = vi.mocked(disableAsset);
 const listCredentialsMock = vi.mocked(listChannelCredentials);
+const listGroupsMock = vi.mocked(listGroups);
 
 function modelAsset(disabledAt?: string): Asset {
   return {
@@ -195,6 +202,8 @@ describe('AssetDetailPage', () => {
     disableAssetMock.mockReset();
     listCredentialsMock.mockReset();
     listCredentialsMock.mockResolvedValue({ items: [] });
+    listGroupsMock.mockReset();
+    listGroupsMock.mockResolvedValue({ items: [] });
   });
 
   it('opens the direct edit form and disables the asset after confirmation', async () => {
@@ -337,5 +346,137 @@ describe('AssetDetailPage', () => {
 
     expect(await screen.findByText('页面不存在')).toBeInTheDocument();
     expect(getAssetMock).not.toHaveBeenCalled();
+  });
+
+  function groupRouteAsset(
+    groupId: string | null = 'group-a',
+    priority: number | null = 10,
+  ): Asset {
+    const definition: RouteDefinition = {
+      model_id: 'model-1',
+      group_id: groupId,
+      priority,
+      candidates: [
+        {
+          channel_id: 'channel-1',
+          channel_model_id: 'channel-model-1',
+          weight: 10,
+        },
+      ],
+    };
+    return {
+      id: 'route-group-1',
+      kind: 'route',
+      name: 'route-group-a',
+      tenant: 'default',
+      disabled_at: null,
+      created_at: '2026-12-12T00:00:00Z',
+      updated_at: '2026-12-12T03:00:00Z',
+      definition,
+    };
+  }
+
+  it('shows default route scope in detail without requesting groups', async () => {
+    const route = groupRouteAsset(null, null);
+    getAssetMock.mockResolvedValue(route);
+    renderDetail('route', route.id, 'viewer');
+
+    expect(await screen.findByText('路由：route-group-a')).toBeInTheDocument();
+    expect(screen.getByText('作用域')).toBeInTheDocument();
+    expect(screen.getByText('默认路由')).toBeInTheDocument();
+    expect(screen.getByText('优先级')).toBeInTheDocument();
+    expect(screen.queryByText('用户组路由')).not.toBeInTheDocument();
+    expect(listGroupsMock).not.toHaveBeenCalled();
+  });
+
+  it('shows group scope, resolved group name and priority on detail for admins', async () => {
+    const route = groupRouteAsset('group-a', 10);
+    getAssetMock.mockResolvedValue(route);
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-1'] }],
+    });
+    renderDetail('route', route.id, 'platform_admin');
+
+    expect(await screen.findByText('路由：route-group-a')).toBeInTheDocument();
+    expect(screen.getByText('用户组路由')).toBeInTheDocument();
+    expect(screen.getByText('Team A（group-a）')).toBeInTheDocument();
+    expect(screen.getByText('优先级')).toBeInTheDocument();
+    expect(screen.getByText('10')).toBeInTheDocument();
+    await vi.waitFor(() => expect(listGroupsMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/组路由当前不生效/)).not.toBeInTheDocument();
+  });
+
+  it('warns when a group route belongs to a group missing the model grant', async () => {
+    const route = groupRouteAsset('group-a', 10);
+    getAssetMock.mockResolvedValue(route);
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-other'] }],
+    });
+    renderDetail('route', route.id, 'platform_admin');
+
+    expect(
+      await screen.findByText('该组尚未授权此模型，组路由当前不生效'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows group id fallback and read-only actions to viewers without requesting groups', async () => {
+    const route = groupRouteAsset('group-a', 10);
+    getAssetMock.mockResolvedValue(route);
+    renderDetail('route', route.id, 'viewer');
+
+    expect(await screen.findByText('路由：route-group-a')).toBeInTheDocument();
+    expect(screen.getByText('用户组路由')).toBeInTheDocument();
+    expect(screen.getByText('group-a')).toBeInTheDocument();
+    expect(screen.getByText('10')).toBeInTheDocument();
+    expect(screen.getByText('当前为只读模式')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /编辑/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /禁用资产/ }),
+    ).not.toBeInTheDocument();
+    expect(listGroupsMock).not.toHaveBeenCalled();
+  });
+
+  it('explains re-matching instead of failover when disabling a group route', async () => {
+    const user = userEvent.setup();
+    let current = groupRouteAsset('group-a', 10);
+    getAssetMock.mockImplementation(async () => current);
+    disableAssetMock.mockImplementation(async () => {
+      current = { ...current, disabled_at: '2026-12-12T05:00:00Z' };
+      return { asset: current, changed: true };
+    });
+    renderDetail('route', current.id, 'platform_admin');
+
+    await user.click(await screen.findByRole('button', { name: '禁用资产' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(
+        /重新匹配其他已授权组 Route 或默认 Route/,
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/不是故障转移/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/不会跨组降级/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
+    expect(await screen.findByText('已禁用，后端已确认。')).toBeInTheDocument();
+    expect(disableAssetMock).toHaveBeenCalledWith('route', current.id);
+  });
+
+  it('keeps default route disable impact focused on default routing', async () => {
+    const user = userEvent.setup();
+    const route = groupRouteAsset(null, null);
+    getAssetMock.mockResolvedValue(route);
+    renderDetail('route', route.id, 'platform_admin');
+
+    await user.click(await screen.findByRole('button', { name: '禁用资产' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('禁用后，此路由在快照刷新后不再参与数据面解析。'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/重新匹配其他已授权组 Route/),
+    ).not.toBeInTheDocument();
+    expect(listGroupsMock).toHaveBeenCalledTimes(1);
   });
 });

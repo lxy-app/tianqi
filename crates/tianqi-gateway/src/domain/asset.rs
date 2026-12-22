@@ -513,11 +513,19 @@ pub(crate) struct RouteCandidate {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RouteDefinition {
     pub(crate) model_id: Uuid,
+    pub(crate) group_id: Option<Uuid>,
+    pub(crate) priority: Option<u32>,
     pub(crate) candidates: Vec<RouteCandidate>,
 }
 
 impl RouteDefinition {
     pub(crate) fn validate(&self) -> Result<(), AssetError> {
+        match (self.group_id, self.priority) {
+            (None, None) => {}
+            (Some(group_id), Some(priority))
+                if !group_id.is_nil() && (1..=10000).contains(&priority) => {}
+            _ => return Err(AssetError::InvalidRouteScope),
+        }
         if self.candidates.is_empty() || self.candidates.len() > MAX_ROUTE_CANDIDATES {
             return Err(AssetError::InvalidRouteCandidateCount);
         }
@@ -724,6 +732,7 @@ pub(crate) fn validate_route_definition(
     channels: &[Option<&Asset>],
     providers: &[Option<&Asset>],
     another_enabled_route_exists: bool,
+    another_enabled_priority_exists: bool,
 ) -> Result<(), AssetError> {
     if route.tenant != expected_tenant {
         return Err(AssetError::AssetTenantMismatch { asset_id: route.id });
@@ -838,6 +847,12 @@ pub(crate) fn validate_route_definition(
     if another_enabled_route_exists {
         return Err(AssetError::ConflictingEnabledRoute {
             model_id: definition.model_id,
+        });
+    }
+    if another_enabled_priority_exists && let Some(priority) = definition.priority {
+        return Err(AssetError::ConflictingRoutePriority {
+            model_id: definition.model_id,
+            priority,
         });
     }
     Ok(())
@@ -1086,6 +1101,8 @@ pub(crate) enum AssetError {
     RouteWeightOverflow,
     #[error("required {kind:?} asset {id} is missing")]
     MissingAssetReference { kind: AssetKind, id: Uuid },
+    #[error("required route group {group_id} is missing or belongs to another tenant")]
+    MissingRouteGroup { group_id: Uuid },
     #[error("asset {asset_id} belongs to another tenant")]
     AssetTenantMismatch { asset_id: Uuid },
     #[error("asset {asset_id} must be {expected:?}, got {actual:?}")]
@@ -1116,6 +1133,12 @@ pub(crate) enum AssetError {
     RenameNotSupported { kind: AssetKind },
     #[error("another enabled route already exists for model {model_id}")]
     ConflictingEnabledRoute { model_id: Uuid },
+    #[error(
+        "route scope must pair group_id and priority, with a non-nil group_id and priority between 1 and 10000"
+    )]
+    InvalidRouteScope,
+    #[error("another enabled route already has priority {priority} for model {model_id}")]
+    ConflictingRoutePriority { model_id: Uuid, priority: u32 },
     #[error("the complete asset snapshot is inconsistent")]
     SnapshotCorruption,
 }
@@ -1310,6 +1333,8 @@ mod tests {
         let channel_id = Uuid::new_v4();
         let mut route = RouteDefinition {
             model_id: Uuid::new_v4(),
+            group_id: None,
+            priority: None,
             candidates: vec![RouteCandidate {
                 channel_id,
                 channel_model_id: Some(Uuid::new_v4()),
@@ -1365,6 +1390,8 @@ mod tests {
             "chat-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id: model_asset.id,
+                group_id: None,
+                priority: None,
                 candidates: vec![RouteCandidate {
                     channel_id: channel_asset.id,
                     channel_model_id: Some(channel_model_id),
@@ -1379,6 +1406,7 @@ mod tests {
             Some(&model_asset),
             &[Some(&channel_asset)],
             &[Some(&provider_asset)],
+            false,
             false,
         )
         .expect("valid route");
@@ -1396,6 +1424,7 @@ mod tests {
                 &[Some(&channel_asset)],
                 &[Some(&provider_asset)],
                 false,
+                false,
             ),
             Err(AssetError::MissingChannelModelBinding { .. })
         ));
@@ -1411,6 +1440,7 @@ mod tests {
                 &[Some(&channel_asset)],
                 &[Some(&provider_asset)],
                 false,
+                false,
             ),
             Err(AssetError::ChannelModelNotInChannel { .. })
         ));
@@ -1424,6 +1454,7 @@ mod tests {
                 Some(&model_asset),
                 &[Some(&disabled_channel)],
                 &[Some(&provider_asset)],
+                false,
                 false,
             ),
             Err(AssetError::DisabledAssetReference { .. })
@@ -1442,9 +1473,161 @@ mod tests {
                 &[Some(&disabled_model)],
                 &[Some(&provider_asset)],
                 false,
+                false,
             ),
             Err(AssetError::DisabledChannelModel { .. })
         ));
+    }
+
+    #[test]
+    fn route_scope_requires_paired_non_nil_group_and_bounded_priority() {
+        let group_id = Uuid::new_v4();
+        let candidate = RouteCandidate {
+            channel_id: Uuid::new_v4(),
+            channel_model_id: Some(Uuid::new_v4()),
+            weight: 1,
+        };
+        for (group_id, priority) in [
+            (None, None),
+            (Some(group_id), Some(1)),
+            (Some(group_id), Some(10_000)),
+        ] {
+            let definition = RouteDefinition {
+                model_id: Uuid::new_v4(),
+                group_id,
+                priority,
+                candidates: vec![candidate],
+            };
+            assert_eq!(
+                definition.validate(),
+                Ok(()),
+                "scope {group_id:?}/{priority:?}"
+            );
+        }
+
+        for (group_id, priority) in [
+            (None, Some(1)),
+            (Some(group_id), None),
+            (Some(Uuid::nil()), Some(1)),
+            (Some(group_id), Some(0)),
+            (Some(group_id), Some(10_001)),
+            (Some(Uuid::nil()), None),
+        ] {
+            let definition = RouteDefinition {
+                model_id: Uuid::new_v4(),
+                group_id,
+                priority,
+                candidates: vec![candidate],
+            };
+            assert_eq!(
+                definition.validate(),
+                Err(AssetError::InvalidRouteScope),
+                "scope {group_id:?}/{priority:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_route_definition_distinguishes_scope_and_priority_conflicts() {
+        let provider_model_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
+        let model_asset = create(AssetKind::Model, "chat-default", model());
+        let provider_asset = create(
+            AssetKind::Provider,
+            "primary",
+            provider_with_model(provider_model_id),
+        );
+        let channel_asset = create(
+            AssetKind::Channel,
+            "primary-channel",
+            AssetDefinition::Channel(ChannelDefinition {
+                provider_id: provider_asset.id,
+                account_label: None,
+                plan_label: None,
+                models: vec![ChannelModelDefinition {
+                    channel_model_id,
+                    provider_model_id,
+                    upstream_model: "upstream-chat".to_owned(),
+                    disabled: false,
+                    position: 0,
+                }],
+            }),
+        );
+        let model_id = model_asset.id;
+        let group_id = Uuid::new_v4();
+        let route_asset = create(
+            AssetKind::Route,
+            "chat-route-group",
+            AssetDefinition::Route(RouteDefinition {
+                model_id,
+                group_id: Some(group_id),
+                priority: Some(25),
+                candidates: vec![RouteCandidate {
+                    channel_id: channel_asset.id,
+                    channel_model_id: Some(channel_model_id),
+                    weight: 1,
+                }],
+            }),
+        );
+
+        assert_eq!(
+            validate_route_definition(
+                "default",
+                &route_asset,
+                Some(&model_asset),
+                &[Some(&channel_asset)],
+                &[Some(&provider_asset)],
+                false,
+                false,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_route_definition(
+                "default",
+                &route_asset,
+                Some(&model_asset),
+                &[Some(&channel_asset)],
+                &[Some(&provider_asset)],
+                true,
+                false,
+            ),
+            Err(AssetError::ConflictingEnabledRoute { model_id })
+        );
+        assert_eq!(
+            validate_route_definition(
+                "default",
+                &route_asset,
+                Some(&model_asset),
+                &[Some(&channel_asset)],
+                &[Some(&provider_asset)],
+                false,
+                true,
+            ),
+            Err(AssetError::ConflictingRoutePriority {
+                model_id,
+                priority: 25,
+            })
+        );
+
+        let mut default_route = route_asset.clone();
+        let AssetDefinition::Route(route) = &mut default_route.definition else {
+            unreachable!()
+        };
+        route.group_id = None;
+        route.priority = None;
+        assert_eq!(
+            validate_route_definition(
+                "default",
+                &default_route,
+                Some(&model_asset),
+                &[Some(&channel_asset)],
+                &[Some(&provider_asset)],
+                true,
+                false,
+            ),
+            Err(AssetError::ConflictingEnabledRoute { model_id })
+        );
     }
 
     #[test]

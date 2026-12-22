@@ -130,6 +130,8 @@ pub(crate) struct WeightedChannel {
 pub(crate) struct SnapshotRoute {
     pub(crate) id: Uuid,
     pub(crate) model_id: Uuid,
+    pub(crate) group_id: Option<Uuid>,
+    pub(crate) priority: Option<u32>,
     pub(crate) candidates: Vec<WeightedChannel>,
 }
 
@@ -137,7 +139,8 @@ pub(crate) struct SnapshotRoute {
 pub(crate) struct AssetSnapshot {
     revision: u64,
     models: BTreeMap<String, SnapshotModel>,
-    routes: BTreeMap<Uuid, SnapshotRoute>,
+    default_routes: BTreeMap<Uuid, SnapshotRoute>,
+    group_routes: BTreeMap<Uuid, BTreeMap<Uuid, SnapshotRoute>>,
     mcp: McpSnapshot,
 }
 
@@ -227,7 +230,9 @@ impl AssetSnapshot {
             }
         }
 
-        let mut routes = BTreeMap::new();
+        let mut default_routes = BTreeMap::new();
+        let mut group_routes: BTreeMap<Uuid, BTreeMap<Uuid, SnapshotRoute>> = BTreeMap::new();
+        let mut group_priorities = BTreeSet::new();
         for asset in &snapshot_assets {
             let AssetDefinition::Route(route) = &asset.definition else {
                 continue;
@@ -293,7 +298,7 @@ impl AssetSnapshot {
                     weight: candidate.weight,
                 });
             }
-            if model.disabled || resolved_candidates.is_empty() {
+            if model.disabled {
                 continue;
             }
             if route.model_id != model.id {
@@ -302,16 +307,40 @@ impl AssetSnapshot {
             let snapshot_route = SnapshotRoute {
                 id: asset.id,
                 model_id: route.model_id,
+                group_id: route.group_id,
+                priority: route.priority,
                 candidates: resolved_candidates,
             };
-            if routes.insert(route.model_id, snapshot_route).is_some() {
-                return Err(AssetError::SnapshotCorruption);
+            match (route.group_id, route.priority) {
+                (None, None) => {
+                    if default_routes
+                        .insert(route.model_id, snapshot_route)
+                        .is_some()
+                    {
+                        return Err(AssetError::SnapshotCorruption);
+                    }
+                }
+                (Some(group_id), Some(priority)) => {
+                    if !group_priorities.insert((route.model_id, priority)) {
+                        return Err(AssetError::SnapshotCorruption);
+                    }
+                    if group_routes
+                        .entry(route.model_id)
+                        .or_default()
+                        .insert(group_id, snapshot_route)
+                        .is_some()
+                    {
+                        return Err(AssetError::SnapshotCorruption);
+                    }
+                }
+                _ => return Err(AssetError::SnapshotCorruption),
             }
         }
         let snapshot = Self {
             revision,
             models,
-            routes,
+            default_routes,
+            group_routes,
             mcp,
         };
         snapshot.validate_complete()?;
@@ -319,48 +348,63 @@ impl AssetSnapshot {
     }
 
     fn validate_complete(&self) -> Result<(), AssetError> {
+        let mut model_ids = BTreeSet::new();
         for (name, model) in &self.models {
-            if name.is_empty() || model.id.is_nil() {
+            if name.is_empty() || model.id.is_nil() || !model_ids.insert(model.id) {
                 return Err(AssetError::SnapshotCorruption);
             }
             model
                 .definition
                 .validate()
                 .map_err(|_| AssetError::SnapshotCorruption)?;
-            if let Some(route) = self.routes.get(&model.id) {
-                let selection = self
-                    .select_route(name, 0)
-                    .map_err(|_| AssetError::SnapshotCorruption)?;
-                if selection.route_id != route.id
-                    || selection.model_id != model.id
-                    || !route
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.channel.id == selection.channel_id)
-                {
-                    return Err(AssetError::SnapshotCorruption);
-                }
-            }
         }
-        for (model_id, route) in &self.routes {
-            if route.model_id != *model_id || route.id.is_nil() {
+        for (model_id, route) in &self.default_routes {
+            if route.model_id != *model_id
+                || route.id.is_nil()
+                || route.group_id.is_some()
+                || route.priority.is_some()
+                || !model_ids.contains(&route.model_id)
+            {
                 return Err(AssetError::SnapshotCorruption);
             }
-            for candidate in &route.candidates {
-                candidate
-                    .channel
-                    .definition
-                    .validate()
-                    .map_err(|_| AssetError::SnapshotCorruption)?;
-                if candidate.weight == 0
-                    || candidate
-                        .channel
-                        .definition
-                        .model(candidate.channel_model_id)
-                        .is_none()
+            Self::validate_snapshot_route_candidates(route)?;
+        }
+        for (model_id, routes) in &self.group_routes {
+            if !model_ids.contains(model_id) {
+                return Err(AssetError::SnapshotCorruption);
+            }
+            for (group_id, route) in routes {
+                if route.model_id != *model_id
+                    || route.id.is_nil()
+                    || route.group_id != Some(*group_id)
+                    || group_id.is_nil()
+                    || !route
+                        .priority
+                        .is_some_and(|priority| (1..=10000).contains(&priority))
                 {
                     return Err(AssetError::SnapshotCorruption);
                 }
+                Self::validate_snapshot_route_candidates(route)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_snapshot_route_candidates(route: &SnapshotRoute) -> Result<(), AssetError> {
+        for candidate in &route.candidates {
+            candidate
+                .channel
+                .definition
+                .validate()
+                .map_err(|_| AssetError::SnapshotCorruption)?;
+            if candidate.weight == 0
+                || candidate
+                    .channel
+                    .definition
+                    .model(candidate.channel_model_id)
+                    .is_none()
+            {
+                return Err(AssetError::SnapshotCorruption);
             }
         }
         Ok(())
@@ -397,14 +441,68 @@ impl AssetSnapshot {
         ticket: u64,
         required_modalities: &BTreeSet<InputModality>,
     ) -> Result<RouteSelection, SnapshotResolveError> {
+        self.select_route_for_groups(
+            logical_model,
+            ticket,
+            required_modalities,
+            &BTreeSet::new(),
+            None,
+        )
+    }
+
+    pub(crate) fn select_route_for_groups(
+        &self,
+        logical_model: &str,
+        ticket: u64,
+        required_modalities: &BTreeSet<InputModality>,
+        authorized_group_ids: &BTreeSet<Uuid>,
+        api_key_group_id: Option<Uuid>,
+    ) -> Result<RouteSelection, SnapshotResolveError> {
         let model = self
             .models
             .get(logical_model)
             .ok_or(SnapshotResolveError::ModelNotFound)?;
+        let group_match = match api_key_group_id {
+            Some(group_id) => {
+                if !authorized_group_ids.contains(&group_id) {
+                    return Err(SnapshotResolveError::RouteUnavailable);
+                }
+                self.group_routes
+                    .get(&model.id)
+                    .and_then(|routes| routes.get(&group_id))
+                    .map(|route| (route, RouteSelectionKind::ApiKeyGroup))
+            }
+            None => self.group_routes.get(&model.id).and_then(|routes| {
+                routes
+                    .iter()
+                    .filter(|(group_id, _)| authorized_group_ids.contains(group_id))
+                    .min_by_key(|(_, route)| route.priority)
+                    .map(|(_, route)| (route, RouteSelectionKind::GroupPriority))
+            }),
+        };
+        if let Some((route, selection)) = group_match {
+            return Self::select_from_route(model, route, ticket, required_modalities, selection);
+        }
         let route = self
-            .routes
+            .default_routes
             .get(&model.id)
             .ok_or(SnapshotResolveError::RouteUnavailable)?;
+        Self::select_from_route(
+            model,
+            route,
+            ticket,
+            required_modalities,
+            RouteSelectionKind::Default,
+        )
+    }
+
+    fn select_from_route(
+        model: &SnapshotModel,
+        route: &SnapshotRoute,
+        ticket: u64,
+        required_modalities: &BTreeSet<InputModality>,
+        selection: RouteSelectionKind,
+    ) -> Result<RouteSelection, SnapshotResolveError> {
         let total_weight = route
             .candidates
             .iter()
@@ -446,6 +544,9 @@ impl AssetSnapshot {
                         .definition
                         .max_context_tokens
                         .min(candidate.max_context_tokens),
+                    matched_group_id: route.group_id,
+                    route_priority: route.priority,
+                    selection,
                 });
             }
         }
@@ -634,6 +735,23 @@ impl McpSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RouteSelectionKind {
+    ApiKeyGroup,
+    GroupPriority,
+    Default,
+}
+
+impl RouteSelectionKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKeyGroup => "api_key_group",
+            Self::GroupPriority => "group_priority",
+            Self::Default => "default",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct RouteSelection {
     pub(crate) route_id: Uuid,
@@ -647,6 +765,9 @@ pub(crate) struct RouteSelection {
     pub(crate) upstream_model: String,
     pub(crate) max_output_tokens: u32,
     pub(crate) max_context_tokens: u32,
+    pub(crate) matched_group_id: Option<Uuid>,
+    pub(crate) route_priority: Option<u32>,
+    pub(crate) selection: RouteSelectionKind,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -783,6 +904,8 @@ mod tests {
             "chat-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id,
+                group_id: None,
+                priority: None,
                 candidates: vec![
                     RouteCandidate {
                         channel_id: first_channel,
@@ -865,6 +988,8 @@ mod tests {
             "chat-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id,
+                group_id: None,
+                priority: None,
                 candidates: vec![RouteCandidate {
                     channel_id,
                     channel_model_id: Some(channel_model_id),
@@ -917,6 +1042,8 @@ mod tests {
             "legacy-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id,
+                group_id: None,
+                priority: None,
                 candidates: vec![RouteCandidate {
                     channel_id,
                     channel_model_id: None,
@@ -952,6 +1079,8 @@ mod tests {
             "broken-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id,
+                group_id: None,
+                priority: None,
                 candidates: vec![RouteCandidate {
                     channel_id: Uuid::new_v4(),
                     channel_model_id: None,
@@ -986,6 +1115,8 @@ mod tests {
             "chat-route",
             AssetDefinition::Route(RouteDefinition {
                 model_id,
+                group_id: None,
+                priority: None,
                 candidates: vec![RouteCandidate {
                     channel_id,
                     channel_model_id: Some(channel_model_id),
@@ -1008,5 +1139,801 @@ mod tests {
             snapshot.select_route("chat-default", 0).err(),
             Some(SnapshotResolveError::RouteUnavailable)
         );
+    }
+
+    struct ChannelFixture {
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+        assets: Vec<SnapshotAsset>,
+    }
+
+    fn channel_fixture(label: &str, modalities: BTreeSet<InputModality>) -> ChannelFixture {
+        let provider_id = Uuid::new_v4();
+        let provider_model_id = Uuid::new_v4();
+        let channel_id = Uuid::new_v4();
+        let channel_model_id = Uuid::new_v4();
+        let mut provider_asset =
+            provider_with_modalities(provider_id, provider_model_id, modalities);
+        provider_asset.name = format!("provider-{label}");
+        let mut channel_asset =
+            channel(channel_id, provider_id, provider_model_id, channel_model_id);
+        channel_asset.name = format!("channel-{label}");
+        ChannelFixture {
+            channel_id,
+            channel_model_id,
+            assets: vec![provider_asset, channel_asset],
+        }
+    }
+
+    fn route_asset(
+        model_id: Uuid,
+        group_id: Option<Uuid>,
+        priority: Option<u32>,
+        candidates: Vec<RouteCandidate>,
+    ) -> SnapshotAsset {
+        asset(
+            Uuid::new_v4(),
+            AssetKind::Route,
+            "chat-route",
+            AssetDefinition::Route(RouteDefinition {
+                model_id,
+                group_id,
+                priority,
+                candidates,
+            }),
+        )
+    }
+
+    fn single_channel_route(
+        model_id: Uuid,
+        group_id: Option<Uuid>,
+        priority: Option<u32>,
+        channel_id: Uuid,
+        channel_model_id: Uuid,
+    ) -> SnapshotAsset {
+        route_asset(
+            model_id,
+            group_id,
+            priority,
+            vec![RouteCandidate {
+                channel_id,
+                channel_model_id: Some(channel_model_id),
+                weight: 1,
+            }],
+        )
+    }
+
+    struct StandardFixtures {
+        model_id: Uuid,
+        group_a: Uuid,
+        group_b: Uuid,
+        group_c: Uuid,
+        default: ChannelFixture,
+        a: ChannelFixture,
+        b: ChannelFixture,
+    }
+
+    fn standard_fixtures() -> StandardFixtures {
+        StandardFixtures {
+            model_id: Uuid::new_v4(),
+            group_a: Uuid::from_u128(0xa),
+            group_b: Uuid::from_u128(0xb),
+            group_c: Uuid::from_u128(0xc),
+            default: channel_fixture(
+                "default",
+                BTreeSet::from([InputModality::Text, InputModality::Image]),
+            ),
+            a: channel_fixture("a", BTreeSet::from([InputModality::Text])),
+            b: channel_fixture(
+                "b",
+                BTreeSet::from([InputModality::Text, InputModality::Image]),
+            ),
+        }
+    }
+
+    impl StandardFixtures {
+        fn default_route(&self) -> SnapshotAsset {
+            single_channel_route(
+                self.model_id,
+                None,
+                None,
+                self.default.channel_id,
+                self.default.channel_model_id,
+            )
+        }
+
+        fn route_a(&self, priority: u32) -> SnapshotAsset {
+            single_channel_route(
+                self.model_id,
+                Some(self.group_a),
+                Some(priority),
+                self.a.channel_id,
+                self.a.channel_model_id,
+            )
+        }
+
+        fn route_b(&self, priority: u32) -> SnapshotAsset {
+            single_channel_route(
+                self.model_id,
+                Some(self.group_b),
+                Some(priority),
+                self.b.channel_id,
+                self.b.channel_model_id,
+            )
+        }
+
+        fn build(&self, routes: Vec<SnapshotAsset>) -> Result<AssetSnapshot, AssetError> {
+            build_snapshot_with_routes(self.model_id, &[&self.default, &self.a, &self.b], routes)
+        }
+    }
+
+    fn build_snapshot_with_routes(
+        model_id: Uuid,
+        fixtures: &[&ChannelFixture],
+        routes: Vec<SnapshotAsset>,
+    ) -> Result<AssetSnapshot, AssetError> {
+        let mut assets = vec![model(model_id)];
+        for fixture in fixtures {
+            assets.extend(fixture.assets.iter().cloned());
+        }
+        assets.extend(routes);
+        AssetSnapshot::build(SnapshotData {
+            revision: 42,
+            assets,
+            mcp: McpSnapshotData::default(),
+        })
+    }
+
+    fn groups(ids: &[Uuid]) -> BTreeSet<Uuid> {
+        ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn default_route_compatibility_wrappers_return_default_selection() {
+        let f = standard_fixtures();
+        let default_route = f.default_route();
+        let default_route_id = default_route.id;
+        let snapshot = f
+            .build(vec![default_route, f.route_a(10)])
+            .expect("valid snapshot");
+
+        let selected = snapshot.select_route("chat-default", 0).expect("route");
+        assert_eq!(selected.route_id, default_route_id);
+        assert_eq!(selected.channel_id, f.default.channel_id);
+        assert_eq!(selected.matched_group_id, None);
+        assert_eq!(selected.route_priority, None);
+        assert_eq!(selected.selection, RouteSelectionKind::Default);
+        assert_eq!(selected.selection.as_str(), "default");
+
+        let image = snapshot
+            .select_route_with_modalities(
+                "chat-default",
+                0,
+                &BTreeSet::from([InputModality::Image]),
+            )
+            .expect("image route");
+        assert_eq!(image.channel_id, f.default.channel_id);
+        assert_eq!(image.selection, RouteSelectionKind::Default);
+
+        assert_eq!(
+            snapshot.select_route("missing-model", 0).err(),
+            Some(SnapshotResolveError::ModelNotFound)
+        );
+        assert_eq!(RouteSelectionKind::ApiKeyGroup.as_str(), "api_key_group");
+        assert_eq!(RouteSelectionKind::GroupPriority.as_str(), "group_priority");
+    }
+
+    #[test]
+    fn group_routes_isolate_groups_a_and_b() {
+        let f = standard_fixtures();
+        let route_a = f.route_a(10);
+        let route_b = f.route_b(20);
+        let route_a_id = route_a.id;
+        let route_b_id = route_b.id;
+        let snapshot = f
+            .build(vec![f.default_route(), route_a, route_b])
+            .expect("valid snapshot");
+
+        let only_a = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_a]),
+                None,
+            )
+            .expect("group A route");
+        assert_eq!(only_a.channel_id, f.a.channel_id);
+        assert_eq!(only_a.route_id, route_a_id);
+        assert_eq!(only_a.matched_group_id, Some(f.group_a));
+        assert_eq!(only_a.route_priority, Some(10));
+        assert_eq!(only_a.selection, RouteSelectionKind::GroupPriority);
+
+        let only_b = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_b]),
+                None,
+            )
+            .expect("group B route");
+        assert_eq!(only_b.channel_id, f.b.channel_id);
+        assert_eq!(only_b.route_id, route_b_id);
+        assert_eq!(only_b.matched_group_id, Some(f.group_b));
+        assert_eq!(only_b.route_priority, Some(20));
+        assert_eq!(only_b.selection, RouteSelectionKind::GroupPriority);
+
+        for authorized in [groups(&[f.group_c]), BTreeSet::new()] {
+            let fallback = snapshot
+                .select_route_for_groups("chat-default", 0, &BTreeSet::new(), &authorized, None)
+                .expect("default route");
+            assert_eq!(fallback.channel_id, f.default.channel_id);
+            assert_eq!(fallback.matched_group_id, None);
+            assert_eq!(fallback.route_priority, None);
+            assert_eq!(fallback.selection, RouteSelectionKind::Default);
+        }
+    }
+
+    #[test]
+    fn multi_group_selection_uses_lowest_priority_not_uuid_order() {
+        let model_id = Uuid::new_v4();
+        let group_low_uuid = Uuid::from_u128(1);
+        let group_high_uuid = Uuid::from_u128(0xffff);
+        let default = channel_fixture("default", BTreeSet::from([InputModality::Text]));
+        let low_uuid_channel = channel_fixture("low-uuid", BTreeSet::from([InputModality::Text]));
+        let high_uuid_channel = channel_fixture("high-uuid", BTreeSet::from([InputModality::Text]));
+
+        let low_uuid_route = single_channel_route(
+            model_id,
+            Some(group_low_uuid),
+            Some(50),
+            low_uuid_channel.channel_id,
+            low_uuid_channel.channel_model_id,
+        );
+        let high_uuid_route = single_channel_route(
+            model_id,
+            Some(group_high_uuid),
+            Some(5),
+            high_uuid_channel.channel_id,
+            high_uuid_channel.channel_model_id,
+        );
+        let snapshot = build_snapshot_with_routes(
+            model_id,
+            &[&default, &low_uuid_channel, &high_uuid_channel],
+            vec![
+                single_channel_route(
+                    model_id,
+                    None,
+                    None,
+                    default.channel_id,
+                    default.channel_model_id,
+                ),
+                low_uuid_route,
+                high_uuid_route,
+            ],
+        )
+        .expect("valid snapshot");
+
+        let both = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[group_low_uuid, group_high_uuid]),
+                None,
+            )
+            .expect("priority route");
+        assert_eq!(both.channel_id, high_uuid_channel.channel_id);
+        assert_eq!(both.matched_group_id, Some(group_high_uuid));
+        assert_eq!(both.route_priority, Some(5));
+        assert_eq!(both.selection, RouteSelectionKind::GroupPriority);
+
+        let only_lower_priority = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[group_low_uuid]),
+                None,
+            )
+            .expect("authorized route");
+        assert_eq!(only_lower_priority.channel_id, low_uuid_channel.channel_id);
+        assert_eq!(only_lower_priority.route_priority, Some(50));
+    }
+
+    #[test]
+    fn api_key_bound_group_wins_over_priority_and_only_falls_back_to_default() {
+        let f = standard_fixtures();
+        let snapshot = f
+            .build(vec![f.default_route(), f.route_a(1), f.route_b(100)])
+            .expect("valid snapshot");
+
+        let bound_b = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_a, f.group_b]),
+                Some(f.group_b),
+            )
+            .expect("bound group route");
+        assert_eq!(bound_b.channel_id, f.b.channel_id);
+        assert_eq!(bound_b.matched_group_id, Some(f.group_b));
+        assert_eq!(bound_b.route_priority, Some(100));
+        assert_eq!(bound_b.selection, RouteSelectionKind::ApiKeyGroup);
+        assert_eq!(bound_b.selection.as_str(), "api_key_group");
+
+        let bound_unrouted_c = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_a, f.group_b, f.group_c]),
+                Some(f.group_c),
+            )
+            .expect("default route");
+        assert_eq!(bound_unrouted_c.channel_id, f.default.channel_id);
+        assert_eq!(bound_unrouted_c.matched_group_id, None);
+        assert_eq!(bound_unrouted_c.route_priority, None);
+        assert_eq!(bound_unrouted_c.selection, RouteSelectionKind::Default);
+
+        let no_default = f
+            .build(vec![f.route_a(1), f.route_b(100)])
+            .expect("valid snapshot");
+        assert_eq!(
+            no_default
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_a, f.group_c]),
+                    Some(f.group_c),
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+    }
+
+    #[test]
+    fn api_key_bound_group_outside_authorized_set_is_route_unavailable() {
+        let f = standard_fixtures();
+        let snapshot = f
+            .build(vec![f.default_route(), f.route_a(1), f.route_b(100)])
+            .expect("valid snapshot");
+
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_a]),
+                    Some(f.group_b),
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    Some(f.group_b),
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_a]),
+                    Some(f.group_c),
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+
+        let no_default = f.build(vec![f.route_a(1)]).expect("valid snapshot");
+        assert_eq!(
+            no_default
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_b]),
+                    None,
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+    }
+
+    #[test]
+    fn enabled_group_route_with_empty_resolved_candidates_does_not_fall_back() {
+        let f = standard_fixtures();
+        // Group A candidate channel is disabled so resolved_candidates becomes empty.
+        let mut disabled_a_channel = f.a.assets[1].clone();
+        disabled_a_channel.disabled = true;
+        let mut assets = vec![
+            model(f.model_id),
+            f.default.assets[0].clone(),
+            f.default.assets[1].clone(),
+            f.a.assets[0].clone(),
+            disabled_a_channel,
+            f.b.assets[0].clone(),
+            f.b.assets[1].clone(),
+            f.default_route(),
+        ];
+        // Group B route uses an unbound legacy candidate, also resolving to empty.
+        let unbound_b_route = route_asset(
+            f.model_id,
+            Some(f.group_b),
+            Some(20),
+            vec![RouteCandidate {
+                channel_id: f.b.channel_id,
+                channel_model_id: None,
+                weight: 1,
+            }],
+        );
+        assets.push(f.route_a(10));
+        assets.push(unbound_b_route);
+        let snapshot = AssetSnapshot::build(SnapshotData {
+            revision: 43,
+            assets,
+            mcp: McpSnapshotData::default(),
+        })
+        .expect("enabled routes with empty resolved candidates must keep snapshot online");
+
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_a]),
+                    None,
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &BTreeSet::new(),
+                    &groups(&[f.group_b]),
+                    Some(f.group_b),
+                )
+                .err(),
+            Some(SnapshotResolveError::RouteUnavailable)
+        );
+
+        let unaffected = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_c]),
+                None,
+            )
+            .expect("default route");
+        assert_eq!(unaffected.channel_id, f.default.channel_id);
+        assert_eq!(unaffected.selection, RouteSelectionKind::Default);
+    }
+
+    #[test]
+    fn selected_group_route_modality_mismatch_does_not_fall_back() {
+        let f = standard_fixtures();
+        // f.a only supports Text while f.default supports Text and Image.
+        let snapshot = f
+            .build(vec![f.default_route(), f.route_a(10)])
+            .expect("valid snapshot");
+        let image = BTreeSet::from([InputModality::Image]);
+        let text = BTreeSet::from([InputModality::Text]);
+
+        assert_eq!(
+            snapshot
+                .select_route_for_groups("chat-default", 0, &image, &groups(&[f.group_a]), None)
+                .err(),
+            Some(SnapshotResolveError::InputModalityUnavailable)
+        );
+        assert_eq!(
+            snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    0,
+                    &image,
+                    &groups(&[f.group_a]),
+                    Some(f.group_a),
+                )
+                .err(),
+            Some(SnapshotResolveError::InputModalityUnavailable)
+        );
+
+        let text_selected = snapshot
+            .select_route_for_groups("chat-default", 0, &text, &groups(&[f.group_a]), None)
+            .expect("group A text route");
+        assert_eq!(text_selected.channel_id, f.a.channel_id);
+        assert_eq!(text_selected.selection, RouteSelectionKind::GroupPriority);
+
+        let fallback_image = snapshot
+            .select_route_for_groups("chat-default", 0, &image, &groups(&[f.group_b]), None)
+            .expect("default route supports image");
+        assert_eq!(fallback_image.channel_id, f.default.channel_id);
+        assert_eq!(fallback_image.selection, RouteSelectionKind::Default);
+    }
+
+    #[test]
+    fn weighted_selection_stays_within_matched_group_route_candidates() {
+        let f = standard_fixtures();
+        let second_a = channel_fixture("a2", BTreeSet::from([InputModality::Text]));
+        let group_route = route_asset(
+            f.model_id,
+            Some(f.group_a),
+            Some(10),
+            vec![
+                RouteCandidate {
+                    channel_id: f.a.channel_id,
+                    channel_model_id: Some(f.a.channel_model_id),
+                    weight: 1,
+                },
+                RouteCandidate {
+                    channel_id: second_a.channel_id,
+                    channel_model_id: Some(second_a.channel_model_id),
+                    weight: 2,
+                },
+            ],
+        );
+        let group_route_id = group_route.id;
+        let mut assets = vec![model(f.model_id)];
+        assets.extend(f.default.assets.iter().cloned());
+        assets.extend(f.a.assets.iter().cloned());
+        assets.extend(second_a.assets.iter().cloned());
+        assets.push(f.default_route());
+        assets.push(group_route);
+        let snapshot = AssetSnapshot::build(SnapshotData {
+            revision: 45,
+            assets,
+            mcp: McpSnapshotData::default(),
+        })
+        .expect("valid snapshot");
+
+        let expected = [
+            (f.a.channel_id, f.a.channel_model_id),
+            (second_a.channel_id, second_a.channel_model_id),
+            (second_a.channel_id, second_a.channel_model_id),
+            (f.a.channel_id, f.a.channel_model_id),
+        ];
+        for (ticket, (channel_id, channel_model_id)) in expected.into_iter().enumerate() {
+            let selected = snapshot
+                .select_route_for_groups(
+                    "chat-default",
+                    u64::try_from(ticket).expect("small ticket"),
+                    &BTreeSet::new(),
+                    &groups(&[f.group_a]),
+                    None,
+                )
+                .expect("group route candidate");
+            assert_eq!(selected.route_id, group_route_id);
+            assert_eq!(selected.channel_id, channel_id);
+            assert_eq!(selected.channel_model_id, channel_model_id);
+            assert_eq!(selected.matched_group_id, Some(f.group_a));
+            assert_eq!(selected.route_priority, Some(10));
+            assert_eq!(selected.selection, RouteSelectionKind::GroupPriority);
+        }
+    }
+
+    #[test]
+    fn disabled_routes_are_excluded_from_matching_and_uniqueness() {
+        let f = standard_fixtures();
+        let mut disabled_route_a = f.route_a(10);
+        disabled_route_a.disabled = true;
+        let enabled_route_a = f.route_a(10);
+        let enabled_route_a_id = enabled_route_a.id;
+        let mut disabled_duplicate_default = f.default_route();
+        disabled_duplicate_default.disabled = true;
+        let mut disabled_duplicate_group = f.route_a(10);
+        disabled_duplicate_group.disabled = true;
+
+        let snapshot = f
+            .build(vec![
+                f.default_route(),
+                disabled_duplicate_default,
+                enabled_route_a,
+                disabled_duplicate_group,
+                disabled_route_a,
+            ])
+            .expect("disabled duplicates are not active routes");
+
+        let selected = snapshot
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_a]),
+                None,
+            )
+            .expect("enabled route A");
+        assert_eq!(selected.route_id, enabled_route_a_id);
+        assert_eq!(selected.channel_id, f.a.channel_id);
+
+        let mut only_disabled_a = f.route_b(20);
+        only_disabled_a.disabled = true;
+        let snapshot_without_active_groups = f
+            .build(vec![f.default_route(), only_disabled_a])
+            .expect("valid snapshot");
+        let fallback = snapshot_without_active_groups
+            .select_route_for_groups(
+                "chat-default",
+                0,
+                &BTreeSet::new(),
+                &groups(&[f.group_b]),
+                None,
+            )
+            .expect("default route");
+        assert_eq!(fallback.channel_id, f.default.channel_id);
+        assert_eq!(fallback.selection, RouteSelectionKind::Default);
+    }
+
+    #[test]
+    fn duplicate_enabled_default_group_scope_or_priority_is_corruption_even_when_empty() {
+        let f = standard_fixtures();
+
+        // Duplicate default scope.
+        assert_eq!(
+            f.build(vec![f.default_route(), f.default_route()]).err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+
+        // Duplicate group scope with different priorities.
+        assert_eq!(
+            f.build(vec![f.route_a(10), f.route_a(20)]).err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+
+        // Same priority across different groups of the same model.
+        assert_eq!(
+            f.build(vec![f.route_a(42), f.route_b(42)]).err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+
+        // Duplicates remain corruption even when all candidates resolve to empty.
+        let mut disabled_default_fixture =
+            channel_fixture("disabled-default", BTreeSet::from([InputModality::Text]));
+        disabled_default_fixture.assets[1].disabled = true;
+        let mut disabled_a_fixture =
+            channel_fixture("disabled-a", BTreeSet::from([InputModality::Text]));
+        disabled_a_fixture.assets[1].disabled = true;
+        let mut disabled_b_fixture =
+            channel_fixture("disabled-b", BTreeSet::from([InputModality::Text]));
+        disabled_b_fixture.assets[1].disabled = true;
+
+        let empty_default = |fixture: &ChannelFixture| {
+            single_channel_route(
+                f.model_id,
+                None,
+                None,
+                fixture.channel_id,
+                fixture.channel_model_id,
+            )
+        };
+        assert_eq!(
+            build_snapshot_with_routes(
+                f.model_id,
+                &[&disabled_default_fixture],
+                vec![
+                    empty_default(&disabled_default_fixture),
+                    empty_default(&disabled_default_fixture),
+                ],
+            )
+            .err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+        assert_eq!(
+            build_snapshot_with_routes(
+                f.model_id,
+                &[&disabled_a_fixture, &disabled_b_fixture],
+                vec![
+                    single_channel_route(
+                        f.model_id,
+                        Some(f.group_a),
+                        Some(7),
+                        disabled_a_fixture.channel_id,
+                        disabled_a_fixture.channel_model_id,
+                    ),
+                    single_channel_route(
+                        f.model_id,
+                        Some(f.group_a),
+                        Some(8),
+                        disabled_a_fixture.channel_id,
+                        disabled_a_fixture.channel_model_id,
+                    ),
+                ],
+            )
+            .err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+        assert_eq!(
+            build_snapshot_with_routes(
+                f.model_id,
+                &[&disabled_a_fixture, &disabled_b_fixture],
+                vec![
+                    single_channel_route(
+                        f.model_id,
+                        Some(f.group_a),
+                        Some(7),
+                        disabled_a_fixture.channel_id,
+                        disabled_a_fixture.channel_model_id,
+                    ),
+                    single_channel_route(
+                        f.model_id,
+                        Some(f.group_b),
+                        Some(7),
+                        disabled_b_fixture.channel_id,
+                        disabled_b_fixture.channel_model_id,
+                    ),
+                ],
+            )
+            .err(),
+            Some(AssetError::SnapshotCorruption)
+        );
+
+        // Same priority on different models is allowed; default and groups coexist.
+        let other_model_id = Uuid::new_v4();
+        let mut other_model = model(other_model_id);
+        other_model.name = "chat-other".to_owned();
+        let mut model_assets = vec![model(f.model_id), other_model];
+        model_assets.extend(f.default.assets.iter().cloned());
+        model_assets.extend(f.a.assets.iter().cloned());
+        model_assets.extend(f.b.assets.iter().cloned());
+        model_assets.push(f.default_route());
+        model_assets.push(f.route_a(50));
+        model_assets.push(single_channel_route(
+            other_model_id,
+            Some(f.group_a),
+            Some(50),
+            f.a.channel_id,
+            f.a.channel_model_id,
+        ));
+        assert!(
+            AssetSnapshot::build(SnapshotData {
+                revision: 44,
+                assets: model_assets,
+                mcp: McpSnapshotData::default(),
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn invalid_route_scope_in_snapshot_is_corruption() {
+        let f = standard_fixtures();
+        for (group_id, priority) in [
+            (None, Some(1)),
+            (Some(f.group_a), None),
+            (Some(Uuid::nil()), Some(1)),
+            (Some(f.group_a), Some(0)),
+            (Some(f.group_a), Some(10_001)),
+        ] {
+            let invalid = single_channel_route(
+                f.model_id,
+                group_id,
+                priority,
+                f.a.channel_id,
+                f.a.channel_model_id,
+            );
+            assert_eq!(
+                f.build(vec![invalid]).err(),
+                Some(AssetError::SnapshotCorruption),
+                "scope {group_id:?}/{priority:?} must corrupt snapshot"
+            );
+        }
     }
 }

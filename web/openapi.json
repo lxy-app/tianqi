@@ -226,6 +226,24 @@
             "schema": {
               "$ref": "#/components/schemas/AssetStatusDto"
             }
+          },
+          {
+            "name": "model_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -2749,6 +2767,24 @@
             "schema": {
               "$ref": "#/components/schemas/AssetStatusDto"
             }
+          },
+          {
+            "name": "model_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -3243,6 +3279,24 @@
             "schema": {
               "$ref": "#/components/schemas/AssetStatusDto"
             }
+          },
+          {
+            "name": "model_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -3685,6 +3739,24 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/AssetStatusDto"
+            }
+          },
+          {
+            "name": "model_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -4893,6 +4965,46 @@
         }
       }
     },
+    "/api/me/v1/api-key-route-groups": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "operationId": "list_api_key_route_groups",
+        "responses": {
+          "200": {
+            "description": "Current user's groups available for API key route binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyRouteGroupListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me/v1/api-keys": {
       "get": {
         "tags": [
@@ -4979,7 +5091,7 @@
             }
           },
           "403": {
-            "description": "Self-service API keys disabled or origin rejected",
+            "description": "Self-service API keys disabled, origin rejected, or route group is not a current group of the user",
             "content": {
               "application/json": {
                 "schema": {
@@ -5930,8 +6042,22 @@
           "created_at"
         ],
         "properties": {
+          "api_key_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "auth_method": {
             "type": "string"
+          },
+          "channel_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "charge_basis": {
             "type": [
@@ -5985,6 +6111,19 @@
           "logical_model": {
             "type": "string"
           },
+          "matched_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "matched_group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "max_tokens": {
             "type": "integer",
             "format": "int64"
@@ -5998,6 +6137,27 @@
           "reserved_micros": {
             "type": "integer",
             "format": "int64"
+          },
+          "route_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "route_priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "route_selection": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "type": "string"
@@ -6184,9 +6344,70 @@
               "string",
               "null"
             ]
+          },
+          "route_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "route_group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route_group_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyRouteGroupStatusDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
+      },
+      "ApiKeyRouteGroupListResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyRouteGroupResponse"
+            }
+          }
+        }
+      },
+      "ApiKeyRouteGroupResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiKeyRouteGroupStatusDto": {
+        "type": "string",
+        "enum": [
+          "active",
+          "membership_revoked",
+          "no_model_grants"
+        ]
       },
       "AssetDefinitionResponse": {
         "oneOf": [
@@ -6294,6 +6515,12 @@
           "name": {
             "type": "string"
           },
+          "route_group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tenant": {
             "type": "string"
           },
@@ -6376,6 +6603,13 @@
               "null"
             ]
           },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -6383,8 +6617,30 @@
           "kind": {
             "$ref": "#/components/schemas/AssetKindDto"
           },
+          "model_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "name": {
             "type": "string"
+          },
+          "route_group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route_priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
           },
           "status": {
             "$ref": "#/components/schemas/AssetStatusDto"
@@ -6673,6 +6929,13 @@
           },
           "label": {
             "type": "string"
+          },
+          "route_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         },
         "additionalProperties": false
@@ -6867,12 +7130,28 @@
               "$ref": "#/components/schemas/RouteCandidateRequest"
             }
           },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "model_id": {
             "type": "string",
             "format": "uuid"
           },
           "name": {
             "type": "string"
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -8014,7 +8293,7 @@
           "weight": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "minimum": 1
           }
         }
       },
@@ -8031,9 +8310,25 @@
               "$ref": "#/components/schemas/RouteCandidateResponse"
             }
           },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "model_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
           }
         }
       },
@@ -8594,9 +8889,25 @@
               "$ref": "#/components/schemas/RouteCandidateRequest"
             }
           },
+          "group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "model_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1
           }
         },
         "additionalProperties": false
@@ -8847,7 +9158,7 @@
     },
     {
       "name": "Routes",
-      "description": "Model-to-provider route policies"
+      "description": "Default and user-group-scoped model route policies"
     },
     {
       "name": "Assets",

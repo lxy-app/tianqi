@@ -8,11 +8,11 @@
 - `ProviderAsset`：稳定名称、可选显示名称、唯一的 `anthropic_messages` 或 `openai_compatible` 协议、固定 Base URL 和供应商模型目录，不保存 API Key 或凭证状态。一个 Provider 的所有 Channel 共享同一协议和 Base URL。每个供应商模型记录稳定 `provider_model_id`、默认 `upstream_model`、上下文窗口、最大输出、输入类型和可选推理档位。
 - `ChannelAsset`：稳定名称、所属 Provider、可选 `account_label` / `plan_label`，以及有序的渠道模型目录，不单独保存协议或 Base URL。渠道模型记录稳定 `channel_model_id`、所属 `provider_model_id`、实际发送的 `upstream_model`、是否禁用和目录顺序。渠道模型必须引用所属 Provider 当前目录中的 `provider_model_id`；同一渠道内 `channel_model_id`、`provider_model_id`、`upstream_model` 和 `position` 均不能重复，最多 500 个渠道模型。渠道可以切换 Provider；同一次更新必须把所有保留的 `channel_model_id` 重绑到新 Provider 目录中的模型。未切换 Provider 时，已有 `channel_model_id` 的 `provider_model_id` 绑定不可修改。
 - `ChannelCredential`：渠道下的上游 API Key，不属于资产定义。每个渠道可以保存多条凭证，`label` 是渠道内稳定的唯一标识；凭证由服务端全局主密钥加密后存入 PostgreSQL，明文和密文都不出现在资产或凭证响应中。
-- `RoutePolicy`：稳定名称、逻辑模型资产引用和有序渠道候选。候选引用 `channel_id` 和 `channel_model_id`；新保存必须绑定、权重为正整数且同一路由不能重复渠道，权重总和不要求等于 100。`channel_model_id` 为 NULL 的候选（旧数据或渠道模型被删除后）仍可读取，但会被快照排除且不能用于转发。
+- `RoutePolicy`：稳定名称、逻辑模型资产引用、默认或用户组作用域、组路由优先级和有序渠道候选。`group_id=NULL` 表示默认路由；组路由必须同时提供非空 `group_id` 和 `1..=10000` 的 `priority`，数字越小优先级越高。候选引用 `channel_id` 和 `channel_model_id`；新保存必须绑定、权重为正整数且同一路由不能重复渠道，权重总和不要求等于 100。`channel_model_id` 为 NULL 的候选（旧数据或渠道模型被删除后）仍可读取，但会被快照排除且不能用于转发。
 
 所有资产属于 PostgreSQL 中的 `default` 单租户。Provider、Channel 和 Route 的名称在资产生命周期内稳定，模型 ID 可以通过编辑修改；每个资产只有一份当前定义，创建和编辑都直接保存生效。
 
-没有资产版本、版本差异、发布/人工审核状态、遗留草稿、全局 release 或发布历史。编辑已有资产会原地替换当前定义并更新 `updated_at`；禁用是资产级生命周期操作，不删除定义；保存已禁用资产会清除禁用并重新启用。同模型重复启用路由、缺少或禁用引用、跨租户引用、渠道模型不属于所选渠道、渠道模型已禁用、引用不存在的 ProviderModel 均返回冲突。创建、编辑、禁用和凭证操作不应在存储结果未知时盲目重放；调用方可通过详情、凭证列表和审计确认实际状态。
+没有资产版本、版本差异、发布/人工审核状态、遗留草稿、全局 release 或发布历史。编辑已有资产会原地替换当前定义并更新 `updated_at`；禁用是资产级生命周期操作，不删除定义；保存已禁用资产会清除禁用并重新启用。同模型重复启用默认路由、同 `(model_id, group_id)` 重复启用路由、同模型组路由优先级重复、缺少或禁用引用、跨租户引用、渠道模型不属于所选渠道、渠道模型已禁用、引用不存在的 ProviderModel 均返回冲突。创建、编辑、禁用和凭证操作不应在存储结果未知时盲目重放；调用方可通过详情、凭证列表和审计确认实际状态。
 
 - Provider 若删除仍被任意 `ChannelModel` 引用的 `ProviderModel`，会以 `provider_model_in_use` 拒绝整个更新。
 - 渠道若删除或禁用仍被已启用路由引用的 `ChannelModel`，会以 `channel_model_in_use` 拒绝整个保存。
@@ -40,7 +40,7 @@
 | `PUT /{id}` | 直接替换当前定义并保存生效；已禁用资产会被重新启用 |
 | `POST /{id}/disable` | 禁用资产；重复禁用幂等 |
 
-更新请求不接受 `version`、`source_state` 等版本字段；带有未知字段的请求返回 `400 invalid_body`。只有模型 ID 可以通过更新修改：模型更新请求必须携带 `name`，改名与定义替换在同一事务提交，同租户内重名返回 `409 asset_name_conflict`，审计额外记录 `previous_name`；旧 ID 立即失效且不保留别名，路由和用户组授权按资产 UUID 引用，不受改名影响。Provider、Channel 和 Route 的更新请求不接受 `name`。模型创建和更新接受可选 `display_name`（模型名称）。Provider 创建和更新包含 `protocol`、`base_url` 与模型目录；Channel 只包含 `provider_id`、账号/套餐标签和渠道模型，不再接受自己的 `protocol`、`base_url`。Provider 和渠道的 `models` 分别是供应商模型目录和渠道模型目录：创建时省略等同空目录，更新时必填，传 `[]` 表示清空。Channel 更新另可携带 `provider_model_additions`，用于把本次发现的新模型与渠道目录在同一事务中保存；省略时保持原行为。Provider 和模型列表额外返回当前显示名称或模型名称，不展开目录。
+更新请求不接受 `version`、`source_state` 等版本字段；带有未知字段的请求返回 `400 invalid_body`。只有模型 ID 可以通过更新修改：模型更新请求必须携带 `name`，改名与定义替换在同一事务提交，同租户内重名返回 `409 asset_name_conflict`，审计额外记录 `previous_name`；旧 ID 立即失效且不保留别名，路由和用户组授权按资产 UUID 引用，不受改名影响。Provider、Channel 和 Route 的更新请求不接受 `name`。模型创建和更新接受可选 `display_name`（模型名称）。Provider 创建和更新包含 `protocol`、`base_url` 与模型目录；Channel 只包含 `provider_id`、账号/套餐标签和渠道模型，不再接受自己的 `protocol`、`base_url`。Route 创建接受可选 `group_id` 与 `priority`，缺省表示默认路由；更新组路由必须显式携带作用域，缺失字段不能静默改成默认路由，显式 `group_id=null` 才表示默认作用域。Route 列表支持 `model_id`、`group_id` 过滤并返回作用域摘要；Route 详情返回 `group_id`、`route_group_name` 和 `priority`。Provider 和渠道的 `models` 分别是供应商模型目录和渠道模型目录：创建时省略等同空目录，更新时必填，传 `[]` 表示清空。Channel 更新另可携带 `provider_model_additions`，用于把本次发现的新模型与渠道目录在同一事务中保存；省略时保持原行为。Provider 和模型列表额外返回当前显示名称或模型名称，不展开目录。
 
 渠道模型的 `channel_model_id` 在渠道内稳定：创建时省略由服务端分配；更新时省略会按 `provider_model_id` 保留已有 ID，显式提供不属于该渠道的 ID 会返回冲突。未切换 Provider 时，已有 ID 不能改变其 `provider_model_id`；切换 Provider 时则必须重绑，并继续保留原 `channel_model_id`，使现有路由候选无需改写。两种情况下都可以修改 `upstream_model`、启用/禁用状态和排列顺序，但被启用路由引用的模型不能删除或禁用。渠道模型实际出站使用的是自身的 `upstream_model`，不是 Provider 目录中的默认值。
 
@@ -73,7 +73,7 @@ POST /api/admin/v1/channels/{id}/credentials/{credential_id}/disable
 
 创建凭证请求体包含 `label` 和只写的 `api_key`；同一渠道内重复 `label` 返回 `credential_label_conflict`。轮换请求体只包含新的 `api_key`。禁用接口不接受请求体，重复禁用幂等。列表、创建和写操作仍统一经过管理会话、`Cache-Control: no-store` 和 Cookie 写请求同源校验。
 
-读操作允许任一现有管理角色；所有资产写操作和模型发现仅 `platform_admin`，凭证列表允许任一管理角色，凭证创建、轮换和禁用仅 `platform_admin`。创建、编辑和禁用审计包含 actor、`request_id`、资产 ID、类型、名称和是否变更，改名时编辑审计额外包含 `previous_name`；凭证操作分别记录 `channel.credential.create`、`channel.credential.rotate`、`channel.credential.disable`，包含渠道 ID、凭证 ID、标签、Origin 与操作信息，不记录 Key 内容。凭证明文、密文和主密钥不属于这些 API，Asset 详情不返回凭证状态。
+读操作允许任一现有管理角色；所有资产写操作和模型发现仅 `platform_admin`，凭证列表允许任一管理角色，凭证创建、轮换和禁用仅 `platform_admin`。创建、编辑和禁用审计包含 actor、`request_id`、资产 ID、类型、名称和是否变更，改名时编辑审计额外包含 `previous_name`；Route 审计还包含模型、组作用域、优先级及候选 ID/权重，更新额外保存 `previous_route`；凭证操作分别记录 `channel.credential.create`、`channel.credential.rotate`、`channel.credential.disable`，包含渠道 ID、凭证 ID、标签、Origin 与操作信息，不记录 Key 内容。凭证明文、密文和主密钥不属于这些 API，Asset 详情不返回凭证状态。
 
 ## 目标安全
 
@@ -99,10 +99,16 @@ Provider Base URL 只接受 HTTP(S)，禁止用户信息、Query 和 Fragment。
 - PostgreSQL 暂时不可用：管理认证、写入和需要读取凭证的模型发现按现有边界失败；本地快照可在未陈旧时继续存在。
 - 超过 `assets.max_staleness_seconds`：既有快照失败关闭，`readyz` 不就绪。
 - 禁用 Model：其路由不可用；禁用 Provider：其所有渠道候选不可用；禁用 Channel：仅该渠道候选不可用；禁用 ChannelModel：仅该型号候选不可用；不重整剩余权重，无剩余候选时路由不可用。
+- 同一模型可保存一条默认路由和多个用户组路由。数据面只从本次事务确认的授权组中选择路由：组路由按 `priority` 最小者命中，API Key 绑组时只考虑该组；未命中组路由才使用默认路由。选中后候选为空、模态不匹配、凭证或上游失败均不跨组回退。禁用整条组路由会使它退出后续匹配。
 - 悬空引用、重复有效路由、跨租户引用或损坏定义：整份快照拒绝，保留上一良好快照。
 - 路由候选未绑定 `channel_model_id`：仅排除该候选；无可用候选时路由不可用。
+- 启用但当前解析候选为空的组路由仍保留在快照中，用于阻断默认路由回退；重复默认作用域、重复组作用域或同模型重复优先级即使候选为空也会拒绝整份快照。
 
-路由快照选择返回唯一的 `route_id`、`model_id`、`provider_id`、`channel_id`、`channel_model_id`、`protocol`、`base_url`、有效限制和 `upstream_model`，确保同一 Provider 的多个模型不会被错误混用。Messages 数据面已消费该执行目标；凭证不在快照中，仍通过 Application Port 按引用解析。
+路由快照选择返回唯一的 `route_id`、`model_id`、`provider_id`、`channel_id`、`channel_model_id`、`protocol`、`base_url`、有效限制和 `upstream_model`，并返回 `matched_group_id`、`route_priority` 与 `route_selection`（`api_key_group` / `group_priority` / `default`），确保同一 Provider 的多个模型不会被错误混用且调用可以归因。Messages 数据面已消费该执行目标；凭证不在快照中，仍通过 Application Port 按引用解析。
+
+## 用户组路由迁移
+
+`20261222000013_group_routing.sql` 为 Route 增加可空用户组与优先级，存量 Route 全部保留为默认路由；为 API Key 增加可空 `route_group_id`，存量 Key 继续跟随用户组规则；为调用流水增加命中组、选择原因和优先级快照，历史记录保持 NULL。Route、API Key 与调用流水的组外键均不使用 `ON DELETE SET NULL` 或级联删除，避免组删除后静默扩大权限。启用作用域和优先级唯一性继续在资产写锁事务内复核，快照构建再次校验。
 
 ## 连接配置迁移
 

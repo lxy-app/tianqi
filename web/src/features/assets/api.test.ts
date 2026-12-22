@@ -4,6 +4,7 @@ import {
   createChannelCredential,
   disableChannelCredential,
   discoverChannelModels,
+  listAssets,
   listChannelCredentials,
   rotateChannelCredential,
 } from './api';
@@ -82,5 +83,32 @@ describe('assets api channel endpoints', () => {
       credentials: 'same-origin',
     });
     expect(disableCall[1].body).toBeUndefined();
+  });
+
+  it('passes model_id and group_id filters to the route list query', async () => {
+    const fetchMock = stubFetch({ items: [], page: 1, page_size: 20, total: 0 });
+
+    await listAssets('route', {
+      page: 1,
+      page_size: 20,
+      model_id: 'model-1',
+      group_id: 'group-1',
+    });
+
+    const url = new URL(
+      String((fetchMock.mock.calls[0] as unknown as [string])[0]),
+      'http://localhost',
+    );
+    expect(url.pathname).toBe('/api/admin/v1/routes');
+    expect(url.searchParams.get('model_id')).toBe('model-1');
+    expect(url.searchParams.get('group_id')).toBe('group-1');
+
+    await listAssets('route', { page: 1, page_size: 20 });
+    const unfiltered = new URL(
+      String((fetchMock.mock.calls[1] as unknown as [string])[0]),
+      'http://localhost',
+    );
+    expect(unfiltered.searchParams.has('model_id')).toBe(false);
+    expect(unfiltered.searchParams.has('group_id')).toBe(false);
   });
 });

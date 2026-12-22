@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { App as AntdApp } from 'antd';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +10,7 @@ import {
   createApiKey,
   getApiKeyPolicy,
   listApiKeys,
+  listApiKeyRouteGroups,
   revokeApiKey,
 } from './api';
 import { expiryToRfc3339 } from './apiKeyExpiry';
@@ -19,6 +22,7 @@ vi.mock('./api', async (importOriginal) => {
     ...actual,
     listApiKeys: vi.fn(),
     getApiKeyPolicy: vi.fn(),
+    listApiKeyRouteGroups: vi.fn(),
     createApiKey: vi.fn(),
     revokeApiKey: vi.fn(),
   };
@@ -26,6 +30,7 @@ vi.mock('./api', async (importOriginal) => {
 
 const listKeysMock = vi.mocked(listApiKeys);
 const policyMock = vi.mocked(getApiKeyPolicy);
+const routeGroupsMock = vi.mocked(listApiKeyRouteGroups);
 const createKeyMock = vi.mocked(createApiKey);
 const revokeKeyMock = vi.mocked(revokeApiKey);
 
@@ -38,6 +43,9 @@ function apiKey(overrides: Partial<ApiKey> = {}): ApiKey {
     expires_at: null,
     last_used_at: null,
     revoked_at: null,
+    route_group_id: null,
+    route_group_name: null,
+    route_group_status: null,
     ...overrides,
   };
 }
@@ -64,10 +72,17 @@ describe('ApiKeysPage', () => {
     window.sessionStorage.clear();
     listKeysMock.mockReset();
     policyMock.mockReset();
+    routeGroupsMock.mockReset();
     createKeyMock.mockReset();
     revokeKeyMock.mockReset();
     listKeysMock.mockResolvedValue({ items: [] });
     policyMock.mockResolvedValue({ enabled: true });
+    routeGroupsMock.mockResolvedValue({
+      items: [
+        { id: 'group-a', name: '研发 A 组' },
+        { id: 'group-b', name: '研发 B 组' },
+      ],
+    });
   });
 
   afterEach(() => {
@@ -112,6 +127,7 @@ describe('ApiKeysPage', () => {
     expect(createKeyMock).toHaveBeenCalledWith({
       label: '新密钥',
       expires_at: null,
+      route_group_id: null,
     });
     const secretDialog = await screen.findByRole('dialog');
     expect(within(secretDialog).getByText('访问密钥仅显示一次')).toBeInTheDocument();
@@ -137,6 +153,273 @@ describe('ApiKeysPage', () => {
     expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument();
     expect(storageSnapshot()).not.toContain(secret);
     expect(window.location.href).not.toContain(secret);
+  });
+
+  it('defaults to following user group rules and submits route_group_id null', async () => {
+    const user = userEvent.setup();
+    createKeyMock.mockResolvedValue({
+      api_key: apiKey({ id: 'key-default', label: '默认密钥' }),
+      secret: 'tq_sk_default_secret',
+    });
+    renderWithProviders(<ApiKeysPage />);
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('高级路由设置')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/不增加权限/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/创建后不可修改/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/换组需新建 Key/)).toBeInTheDocument();
+
+    const defaultRadio = within(dialog).getByRole('radio', {
+      name: '跟随我的用户组规则',
+    });
+    expect(defaultRadio).toBeChecked();
+    expect(
+      await within(dialog).findByRole('radio', { name: '研发 A 组' }),
+    ).toBeInTheDocument();
+    expect(defaultRadio).toBeChecked();
+
+    await user.type(within(dialog).getByLabelText('密钥标签'), '默认密钥');
+    await user.click(
+      within(dialog).getByRole('button', { name: '创建密钥' }),
+    );
+
+    await waitFor(() =>
+      expect(createKeyMock).toHaveBeenCalledWith({
+        label: '默认密钥',
+        expires_at: null,
+        route_group_id: null,
+      }),
+    );
+  });
+
+  it('submits the selected single route group and keeps selection on failure', async () => {
+    const user = userEvent.setup();
+    createKeyMock.mockRejectedValueOnce(
+      new ApiError('上游繁忙', 503, 'overloaded_error'),
+    );
+    renderWithProviders(<ApiKeysPage />);
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    const groupRadio = await within(dialog).findByRole('radio', {
+      name: '研发 B 组',
+    });
+    await user.click(groupRadio);
+    expect(groupRadio).toBeChecked();
+    expect(
+      within(dialog).getByRole('radio', { name: '跟随我的用户组规则' }),
+    ).not.toBeChecked();
+
+    await user.type(within(dialog).getByLabelText('密钥标签'), '绑定 B 组');
+    await user.click(
+      within(dialog).getByRole('button', { name: '创建密钥' }),
+    );
+
+    await waitFor(() =>
+      expect(createKeyMock).toHaveBeenCalledWith({
+        label: '绑定 B 组',
+        expires_at: null,
+        route_group_id: 'group-b',
+      }),
+    );
+    expect(await within(dialog).findByText(/结果可能未知/)).toBeInTheDocument();
+    expect(createKeyMock).toHaveBeenCalledTimes(1);
+    expect(groupRadio).toBeChecked();
+  });
+
+  it('shows group catalog load failure without treating it as no groups and allows manual retry', async () => {
+    const user = userEvent.setup();
+    routeGroupsMock
+      .mockRejectedValueOnce(new ApiError('服务暂不可用', 503, 'http_error'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'group-a', name: '研发 A 组' }],
+      });
+    renderWithProviders(<ApiKeysPage />);
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('无法加载可选用户组'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/当前没有可单独绑定的用户组/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('radio', { name: '研发 A 组' }),
+    ).not.toBeInTheDocument();
+    expect(routeGroupsMock).toHaveBeenCalledTimes(1);
+    expect(
+      within(dialog).getByRole('radio', { name: '跟随我的用户组规则' }),
+    ).toBeChecked();
+
+    await user.click(within(dialog).getByRole('button', { name: '重试' }));
+
+    expect(
+      await within(dialog).findByRole('radio', { name: '研发 A 组' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('无法加载可选用户组'),
+    ).not.toBeInTheDocument();
+    expect(routeGroupsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not auto-retry route group catalog failures even with global retry enabled', async () => {
+    const user = userEvent.setup();
+    routeGroupsMock.mockRejectedValue(
+      new ApiError('服务暂不可用', 503, 'http_error'),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: 3, retryDelay: 0, refetchOnWindowFocus: false },
+      },
+    });
+    renderWithProviders(
+      <QueryClientProvider client={queryClient}>
+        <AntdApp>
+          <ApiKeysPage />
+        </AntdApp>
+      </QueryClientProvider>,
+    );
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('无法加载可选用户组'),
+    ).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(routeGroupsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('only shows the empty-group hint when catalog succeeds with an empty list', async () => {
+    const user = userEvent.setup();
+    routeGroupsMock.mockResolvedValue({ items: [] });
+    renderWithProviders(<ApiKeysPage />);
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText(/当前没有可单独绑定的用户组/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('无法加载可选用户组'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('radio', { name: '跟随我的用户组规则' }),
+    ).toBeChecked();
+  });
+
+  it('renders bound group names, unbound labels, and group scope failures with lifecycle status priority', async () => {
+    listKeysMock.mockResolvedValue({
+      items: [
+        apiKey({ id: 'k-unbound', label: '未绑定密钥' }),
+        apiKey({
+          id: 'k-active',
+          label: '正常绑定密钥',
+          route_group_id: 'group-a',
+          route_group_name: '研发 A 组',
+          route_group_status: 'active',
+        }),
+        apiKey({
+          id: 'k-membership-revoked',
+          label: '成员失效密钥',
+          route_group_id: 'group-b',
+          route_group_name: '研发 B 组',
+          route_group_status: 'membership_revoked',
+        }),
+        apiKey({
+          id: 'k-no-grants',
+          label: '无模型授权密钥',
+          route_group_id: 'group-c',
+          route_group_name: '研发 C 组',
+          route_group_status: 'no_model_grants',
+        }),
+        apiKey({
+          id: 'k-revoked',
+          label: '已撤销密钥',
+          revoked_at: '2026-12-02T00:00:00Z',
+          route_group_id: 'group-b',
+          route_group_name: '研发 B 组',
+          route_group_status: 'membership_revoked',
+        }),
+        apiKey({
+          id: 'k-expired',
+          label: '已过期密钥',
+          expires_at: '2020-01-01T00:00:00Z',
+          route_group_id: 'group-c',
+          route_group_name: '研发 C 组',
+          route_group_status: 'no_model_grants',
+        }),
+      ],
+    });
+    renderWithProviders(<ApiKeysPage />);
+
+    await screen.findByText('未绑定密钥');
+    expect(
+      screen.getByRole('columnheader', { name: '关联组' }),
+    ).toBeInTheDocument();
+
+    const rowOf = (label: string) => {
+      const row = screen.getByText(label).closest('tr');
+      expect(row).not.toBeNull();
+      return within(row as HTMLTableRowElement);
+    };
+
+    expect(rowOf('未绑定密钥').getByText('跟随用户组')).toBeInTheDocument();
+    expect(rowOf('未绑定密钥').getByText('有效')).toBeInTheDocument();
+
+    expect(rowOf('正常绑定密钥').getByText('研发 A 组')).toBeInTheDocument();
+    expect(rowOf('正常绑定密钥').getByText('有效')).toBeInTheDocument();
+
+    const membershipRow = rowOf('成员失效密钥');
+    expect(membershipRow.getByText('研发 B 组')).toBeInTheDocument();
+    expect(membershipRow.getByText('组关系失效')).toBeInTheDocument();
+    expect(membershipRow.getByText(/不会自动回退/)).toBeInTheDocument();
+    expect(membershipRow.queryByText('有效')).not.toBeInTheDocument();
+
+    const noGrantsRow = rowOf('无模型授权密钥');
+    expect(noGrantsRow.getByText('研发 C 组')).toBeInTheDocument();
+    expect(noGrantsRow.getByText('组暂无模型授权')).toBeInTheDocument();
+    expect(noGrantsRow.queryByText('有效')).not.toBeInTheDocument();
+
+    const revokedRow = rowOf('已撤销密钥');
+    expect(revokedRow.getByText('已撤销')).toBeInTheDocument();
+    expect(revokedRow.queryByText('组关系失效')).not.toBeInTheDocument();
+    expect(revokedRow.getByText('研发 B 组')).toBeInTheDocument();
+
+    const expiredRow = rowOf('已过期密钥');
+    expect(expiredRow.getByText('已过期')).toBeInTheDocument();
+    expect(expiredRow.queryByText('组暂无模型授权')).not.toBeInTheDocument();
+    expect(expiredRow.getByText('研发 C 组')).toBeInTheDocument();
   });
 
   it('keeps create input and explains a conflict', async () => {

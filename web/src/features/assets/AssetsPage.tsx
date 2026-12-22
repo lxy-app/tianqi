@@ -16,6 +16,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { useSession } from '../auth/session-context';
+import { useGroupsQuery } from '../governance/queries';
 import { AssetFormModal } from './AssetFormModal';
 import { SnapshotStatusCard } from './SnapshotStatusCard';
 import {
@@ -24,7 +25,12 @@ import {
   assetStatusOptions,
   isAssetKind,
 } from './config';
-import { invalidateAssetQueries, useAssetsQuery } from './queries';
+import {
+  invalidateAssetQueries,
+  useAllModelsQuery,
+  useAssetsQuery,
+} from './queries';
+import { routeScopeSummaryText } from './routeScopeForm';
 import type {
   Asset,
   AssetKind,
@@ -56,6 +62,9 @@ const columns: TableProps<AssetSummary>['columns'] = [
           {asset.kind === 'channel' && asset.display_name ? (
             <span>账号标签：{asset.display_name}</span>
           ) : null}
+          {asset.kind === 'route' ? (
+            <span>{routeScopeSummaryText(asset)}</span>
+          ) : null}
         </div>
       );
     },
@@ -80,21 +89,28 @@ const columns: TableProps<AssetSummary>['columns'] = [
 
 interface AssetListViewProps {
   kind: AssetKind;
+  canFilterGroups: boolean;
 }
 
-function AssetListView({ kind }: AssetListViewProps) {
+function AssetListView({ kind, canFilterGroups }: AssetListViewProps) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<AssetStatus>();
+  const [modelId, setModelId] = useState<string>();
+  const [groupId, setGroupId] = useState<string>();
   const config = assetKindConfigs[kind];
+  const modelsQuery = useAllModelsQuery(kind === 'route');
+  const groupsQuery = useGroupsQuery(kind === 'route' && canFilterGroups);
   const { data, isPending, isError, error, isFetching, refetch } =
     useAssetsQuery(kind, {
       page,
       page_size: pageSize,
       query: query || undefined,
       status,
+      model_id: kind === 'route' ? modelId : undefined,
+      group_id: kind === 'route' && canFilterGroups ? groupId : undefined,
     });
 
   if (isPending) {
@@ -142,6 +158,48 @@ function AssetListView({ kind }: AssetListViewProps) {
           }}
           className="status-filter"
         />
+        {kind === 'route' ? (
+          <>
+            <Select
+              aria-label="按模型筛选路由"
+              placeholder="全部模型"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              value={modelId}
+              loading={modelsQuery.isPending || modelsQuery.isFetching}
+              options={(modelsQuery.data?.items ?? []).map((model) => ({
+                value: model.id,
+                label: model.display_name || model.name,
+              }))}
+              onChange={(value) => {
+                setModelId(value);
+                setPage(1);
+              }}
+              className="status-filter"
+            />
+            {canFilterGroups ? (
+              <Select
+                aria-label="按用户组筛选路由"
+                placeholder="全部用户组"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                value={groupId}
+                loading={groupsQuery.isPending || groupsQuery.isFetching}
+                options={(groupsQuery.data?.items ?? []).map((group) => ({
+                  value: group.id,
+                  label: group.name,
+                }))}
+                onChange={(value) => {
+                  setGroupId(value);
+                  setPage(1);
+                }}
+                className="status-filter"
+              />
+            ) : null}
+          </>
+        ) : null}
       </Space>
 
       <Table<AssetSummary>
@@ -152,7 +210,7 @@ function AssetListView({ kind }: AssetListViewProps) {
         scroll={{ x: 900 }}
         locale={{
           emptyText:
-            query || status
+            query || status || modelId || groupId
               ? `没有符合筛选条件的${config.title}`
               : `暂无${config.pluralTitle}`,
         }}
@@ -247,7 +305,9 @@ export function AssetsPage() {
           items={(['model', 'provider', 'channel', 'route'] as const).map((kind) => ({
             key: kind,
             label: assetKindConfigs[kind].title,
-            children: <AssetListView kind={kind} />,
+            children: (
+              <AssetListView kind={kind} canFilterGroups={canCreate} />
+            ),
           }))}
         />
       </Card>

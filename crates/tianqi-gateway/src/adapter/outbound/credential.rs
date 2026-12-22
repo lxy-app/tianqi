@@ -453,6 +453,10 @@ mod tests {
             Ok(None)
         }
 
+        async fn route_group_name(&self, _: Uuid) -> Result<Option<String>, AssetApplicationError> {
+            Ok(None)
+        }
+
         async fn begin_asset_create(
             &self,
             _: AssetKind,

@@ -3,6 +3,7 @@ import { jsonResponse } from '../../test/http';
 import {
   getTenantApiKeyPolicy,
   listGroups,
+  listRouteSummaries,
   replaceGroupModels,
   setTenantApiKeyPolicy,
 } from './api';
@@ -56,5 +57,25 @@ describe('governance api', () => {
         body: JSON.stringify({ model_ids: ['model-2', 'model-1'] }),
       }),
     );
+  });
+
+  it('lists one maximal page of route summaries including defaults and group scopes', async () => {
+    const fetchMock = stubFetch({
+      items: [],
+      page: 1,
+      page_size: 100,
+      total: 0,
+    });
+    await listRouteSummaries();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    const parsed = new URL(String(url), 'http://localhost');
+    expect(parsed.pathname).toBe('/api/admin/v1/routes');
+    expect(parsed.searchParams.get('page')).toBe('1');
+    expect(parsed.searchParams.get('page_size')).toBe('100');
+    expect(parsed.searchParams.has('status')).toBe(false);
+    expect(parsed.searchParams.has('group_id')).toBe(false);
+    expect(init?.method ?? 'GET').toBe('GET');
   });
 });

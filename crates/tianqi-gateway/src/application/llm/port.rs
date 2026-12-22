@@ -6,9 +6,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AccountModelView, ApiKeyPolicyView, ApiKeyView, BalanceView, BeginMessage, FinishMessage,
-    GroupView, InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey, QuotaAdjustment,
-    ToolDefinition, UsagePage, VerifiedAccessToken,
+    AccountModelView, ApiKeyPolicyView, ApiKeyView, BalanceView, BeginMessage, BegunMessage,
+    FinishMessage, GroupView, InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey,
+    QuotaAdjustment, ToolDefinition, UsagePage, VerifiedAccessToken,
 };
 use crate::{
     application::asset::ChannelApiKey,
@@ -22,7 +22,10 @@ pub(crate) trait AccessTokenVerifier: Send + Sync {
 
 #[async_trait]
 pub(crate) trait DataPlaneIdentityStore: Send + Sync {
-    async fn api_key_user(&self, token_hash: [u8; 32]) -> Result<Option<(Uuid, User)>, LlmError>;
+    async fn api_key_user(
+        &self,
+        token_hash: [u8; 32],
+    ) -> Result<Option<super::AuthenticatedApiKey>, LlmError>;
 
     async fn oidc_user(&self, issuer: &str, subject: &str) -> Result<Option<User>, LlmError>;
 
@@ -32,6 +35,11 @@ pub(crate) trait DataPlaneIdentityStore: Send + Sync {
 #[async_trait]
 pub(crate) trait ApiKeyStore: Send + Sync {
     async fn list_api_keys(&self, user_id: Uuid) -> Result<Vec<ApiKeyView>, LlmError>;
+
+    async fn available_route_groups(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<super::ApiKeyRouteGroupView>, LlmError>;
 
     async fn create_api_key(&self, key: NewApiKey) -> Result<ApiKeyView, LlmError>;
 
@@ -45,7 +53,7 @@ pub(crate) trait ApiKeyStore: Send + Sync {
 
 #[async_trait]
 pub(crate) trait MessageStore: Send + Sync {
-    async fn begin_message(&self, begin: BeginMessage) -> Result<Uuid, LlmError>;
+    async fn begin_message(&self, begin: BeginMessage) -> Result<BegunMessage, LlmError>;
 
     async fn attach_message_target(&self, target: MessageTarget) -> Result<(), LlmError>;
 
@@ -132,7 +140,11 @@ pub(crate) trait AnthropicProvider: Send + Sync {
 
 #[async_trait]
 pub(crate) trait GovernanceStore: Send + Sync {
-    async fn account_models(&self, user_id: Uuid) -> Result<Vec<AccountModelView>, LlmError>;
+    async fn account_models(
+        &self,
+        user_id: Uuid,
+        route_group_id: Option<Uuid>,
+    ) -> Result<Vec<AccountModelView>, LlmError>;
     async fn api_key_policy(&self, user_id: Uuid) -> Result<ApiKeyPolicyView, LlmError>;
     async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError>;
     async fn set_tenant_api_keys_enabled(

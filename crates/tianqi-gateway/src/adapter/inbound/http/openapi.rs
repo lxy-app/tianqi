@@ -4,8 +4,9 @@ use super::{
     account::{
         dto::{
             AccountModelListResponse, AccountModelResponse, AccountUsageResponse,
-            ApiKeyListResponse, ApiKeyResponse, CreateApiKeyRequest, CreateApiKeyResponse,
-            QuotaResponse, TokenUsageResponse, UsagePageResponse,
+            ApiKeyListResponse, ApiKeyResponse, ApiKeyRouteGroupListResponse,
+            ApiKeyRouteGroupResponse, ApiKeyRouteGroupStatusDto, CreateApiKeyRequest,
+            CreateApiKeyResponse, QuotaResponse, TokenUsageResponse, UsagePageResponse,
         },
         handler as account_handler,
     },
@@ -82,6 +83,7 @@ use super::{
         auth_handler::logout,
         account_handler::list_account_models,
         account_handler::get_api_key_policy,
+        account_handler::list_api_key_route_groups,
         account_handler::list_api_keys,
         account_handler::create_api_key,
         account_handler::revoke_api_key,
@@ -159,6 +161,9 @@ use super::{
         ApiKeyResponse,
         ApiKeyListResponse,
         CreateApiKeyResponse,
+        ApiKeyRouteGroupResponse,
+        ApiKeyRouteGroupListResponse,
+        ApiKeyRouteGroupStatusDto,
         QuotaResponse,
         TokenUsageResponse,
         AccountUsageResponse,
@@ -275,7 +280,7 @@ use super::{
         (name = "Models", description = "Logical model assets and authorized data-plane model discovery"),
         (name = "Providers", description = "Fixed-target model providers"),
         (name = "Channels", description = "Provider channels, channel model mappings, and credentials"),
-        (name = "Routes", description = "Model-to-provider route policies"),
+        (name = "Routes", description = "Default and user-group-scoped model route policies"),
         (name = "Assets", description = "Asset snapshot reconciliation status"),
         (name = "Governance", description = "Data-plane API key policies, group grants, CNY/USD balances and usage"),
         (name = "Messages", description = "Anthropic-compatible Messages data plane")

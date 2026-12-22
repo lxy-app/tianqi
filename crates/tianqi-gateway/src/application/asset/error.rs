@@ -52,6 +52,7 @@ impl AssetApplicationError {
                     | AssetError::ChannelModelProviderModelImmutable { .. }
                     | AssetError::ProviderModelIdentityConflict { .. }
                     | AssetError::ConflictingEnabledRoute { .. }
+                    | AssetError::ConflictingRoutePriority { .. }
             ),
             _ => false,
         }

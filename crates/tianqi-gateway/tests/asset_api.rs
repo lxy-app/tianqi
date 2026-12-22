@@ -7,7 +7,10 @@ use axum::{
 use serde_json::{Value, json};
 use tianqi_gateway::{
     router::build_router,
-    test_support::{authenticated_asset_state, refresh_asset_snapshot, snapshot_provider},
+    test_support::{
+        MCP_TEST_GROUP_ID, ROUTE_TEST_GROUP_ID, authenticated_asset_state, refresh_asset_snapshot,
+        snapshot_provider,
+    },
 };
 use tower::ServiceExt;
 
@@ -158,6 +161,36 @@ async fn create_route(
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     json_body(response).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_scoped_route(
+    app: &Router,
+    token: &str,
+    name: &str,
+    model_id: &str,
+    group_id: &str,
+    priority: u32,
+    channel_id: &str,
+    channel_model_id: &str,
+) -> Response {
+    mutate(
+        app.clone(),
+        "/api/admin/v1/routes",
+        token,
+        json!({
+            "name": name,
+            "model_id": model_id,
+            "group_id": group_id,
+            "priority": priority,
+            "candidates": [{
+                "channel_id": channel_id,
+                "channel_model_id": channel_model_id,
+                "weight": 1
+            }]
+        }),
+    )
+    .await
 }
 
 async fn create_credential(app: &Router, token: &str, channel_id: &str, label: &str) -> Response {
@@ -1755,4 +1788,207 @@ async fn model_rename_and_display_name_follow_the_admin_contract() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await["name"], "chat-other");
+}
+
+#[tokio::test]
+async fn group_routes_enforce_scope_priority_and_legacy_update_boundaries() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state);
+    let model = create_model(&app, &token, "chat-default", 32000).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID");
+    let provider = create_provider(&app, &token, "primary").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID");
+    let channel = create_channel(&app, &token, provider_id, provider_model_id, "primary").await;
+    let channel_id = channel["asset"]["id"].as_str().expect("channel ID");
+    let channel_model_id = channel["asset"]["definition"]["models"][0]["channel_model_id"]
+        .as_str()
+        .expect("channel model ID");
+    let default_route = create_route(&app, &token, model_id, channel_id, channel_model_id, 1).await;
+    let default_route_id = default_route["asset"]["id"].as_str().expect("route ID");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/routes/{default_route_id}"),
+        Some(&token),
+        Some(json!({
+            "model_id": model_id,
+            "priority": 10,
+            "candidates": [{
+                "channel_id": channel_id,
+                "channel_model_id": channel_model_id,
+                "weight": 2
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+
+    let group_a = MCP_TEST_GROUP_ID.to_string();
+    let response = create_scoped_route(
+        &app,
+        &token,
+        "group-a",
+        model_id,
+        &group_a,
+        100,
+        channel_id,
+        channel_model_id,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let group_route = json_body(response).await;
+    assert_eq!(group_route["asset"]["definition"]["group_id"], group_a);
+    assert_eq!(group_route["asset"]["definition"]["priority"], 100);
+    let group_route_id = group_route["asset"]["id"].as_str().expect("route ID");
+
+    let response = call(
+        app.clone(),
+        "GET",
+        &format!("/api/admin/v1/routes/{group_route_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["route_group_name"], "mcp-test");
+
+    let response = create_scoped_route(
+        &app,
+        &token,
+        "duplicate-group",
+        model_id,
+        &group_a,
+        101,
+        channel_id,
+        channel_model_id,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["error"]["code"], "asset_conflict");
+
+    let response = create_scoped_route(
+        &app,
+        &token,
+        "duplicate-priority",
+        model_id,
+        &ROUTE_TEST_GROUP_ID.to_string(),
+        100,
+        channel_id,
+        channel_model_id,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["error"]["code"], "asset_conflict");
+
+    let response = create_scoped_route(
+        &app,
+        &token,
+        "unknown-group",
+        model_id,
+        "00000000-0000-0000-0000-000000009999",
+        200,
+        channel_id,
+        channel_model_id,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+
+    let response = create_scoped_route(
+        &app,
+        &token,
+        "invalid-priority",
+        model_id,
+        &ROUTE_TEST_GROUP_ID.to_string(),
+        0,
+        channel_id,
+        channel_model_id,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+
+    let response = call(
+        app.clone(),
+        "GET",
+        &format!("/api/admin/v1/routes?group_id={group_a}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let page = json_body(response).await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["route_group_name"], "mcp-test");
+    assert_eq!(page["items"][0]["route_priority"], 100);
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/routes/{group_route_id}"),
+        Some(&token),
+        Some(json!({
+            "model_id": model_id,
+            "candidates": [{
+                "channel_id": channel_id,
+                "channel_model_id": channel_model_id,
+                "weight": 2
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/routes/{group_route_id}"),
+        Some(&token),
+        Some(json!({
+            "model_id": model_id,
+            "group_id": null,
+            "priority": null,
+            "candidates": [{
+                "channel_id": channel_id,
+                "channel_model_id": channel_model_id,
+                "weight": 2
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["error"]["code"], "asset_conflict");
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/routes/{group_route_id}"),
+        Some(&token),
+        Some(json!({
+            "model_id": model_id,
+            "group_id": group_a,
+            "priority": 90,
+            "candidates": [{
+                "channel_id": channel_id,
+                "channel_model_id": channel_model_id,
+                "weight": 2
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = json_body(response).await;
+    assert_eq!(updated["asset"]["definition"]["priority"], 90);
+    assert_eq!(updated["asset"]["definition"]["candidates"][0]["weight"], 2);
 }

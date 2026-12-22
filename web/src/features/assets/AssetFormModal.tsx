@@ -1,5 +1,5 @@
 import { PlusOutlined } from '@ant-design/icons';
-import { useId, useRef, useState } from 'react';
+import { useContext, useId, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -8,12 +8,15 @@ import {
   Input,
   InputNumber,
   Modal,
+  Radio,
   Select,
   Space,
   Tooltip,
   Typography,
 } from 'antd';
 import { ApiError, getErrorMessage } from '../../shared/api/errors';
+import { SessionContext } from '../auth/session-context';
+import { useGroupsQuery } from '../governance/queries';
 import { createAsset, discoverChannelModels, updateAsset } from './api';
 import { ChannelModelEditor } from './ChannelModelEditor';
 import { ModelDiscoveryModal } from './ModelDiscoveryModal';
@@ -51,6 +54,17 @@ import type {
   ModelPricingFormErrors,
   ModelPricingFormValue,
 } from './modelPricingForm';
+import {
+  emptyRouteScope,
+  groupMissingModelGrant,
+  routeScopeFromDefinition,
+  routeScopeToRequest,
+  validateRouteScope,
+} from './routeScopeForm';
+import type {
+  RouteScopeFormValue,
+  RouteScopeKind,
+} from './routeScopeForm';
 import {
   useAssetQuery,
   useEnabledAssetsQuery,
@@ -98,7 +112,7 @@ interface CandidateFormValue {
   weight: number | null;
 }
 
-interface AssetFormValues {
+interface AssetFormValues extends RouteScopeFormValue {
   name: string;
   display_name: string;
   max_context_tokens: number | null;
@@ -132,6 +146,8 @@ interface AssetFormErrors {
   account_label?: string;
   plan_label?: string;
   model_id?: string;
+  group_id?: string;
+  priority?: string;
   form?: string;
   providerModels: ProviderModelFormErrors;
   channelModels: ChannelModelFormErrors;
@@ -174,6 +190,7 @@ function emptyValues(): AssetFormValues {
     channelModels: [],
     model_id: '',
     candidates: [emptyCandidate()],
+    ...emptyRouteScope(),
   };
 }
 
@@ -205,6 +222,10 @@ function initialFormState(
     values.channelModels = channelModelsFromDefinition(definition.models);
   } else if (kind === 'route' && isRouteDefinition(definition)) {
     values.model_id = definition.model_id;
+    const scope = routeScopeFromDefinition(definition);
+    values.route_scope = scope.route_scope;
+    values.group_id = scope.group_id;
+    values.priority = scope.priority;
     values.candidates = definition.candidates.map((candidate, index) => ({
       key: `candidate-${index}`,
       provider_id: '',
@@ -326,6 +347,9 @@ function validateForm(
 
   if (kind === 'route') {
     if (!values.model_id) errors.model_id = '请选择已启用的 Model。';
+    const scopeErrors = validateRouteScope(values);
+    errors.group_id = scopeErrors.group_id;
+    errors.priority = scopeErrors.priority;
     if (values.candidates.length === 0) {
       errors.form = '路由至少需要一个候选渠道。';
     } else if (values.candidates.length > MAX_ROUTE_CANDIDATES) {
@@ -428,6 +452,7 @@ interface RouteFieldsProps {
   values: AssetFormValues;
   errors: AssetFormErrors;
   onChange: (values: AssetFormValues) => void;
+  canWrite: boolean;
   channelOptions: EnabledChannelOption[];
   channelOptionsPending: boolean;
   channelOptionsError: unknown;
@@ -438,6 +463,7 @@ function RouteFields({
   values,
   errors,
   onChange,
+  canWrite,
   channelOptions,
   channelOptionsPending,
   channelOptionsError,
@@ -445,10 +471,32 @@ function RouteFields({
 }: RouteFieldsProps) {
   const modelsQuery = useEnabledAssetsQuery('model');
   const providersQuery = useEnabledAssetsQuery('provider');
+  const groupsQuery = useGroupsQuery(
+    canWrite && values.route_scope === 'group',
+  );
   const nextCandidateKey = useRef(values.candidates.length);
   const channelLookup = new Map(
     channelOptions.map((channel) => [channel.id, channel] as const),
   );
+  const groupOptions = (groupsQuery.data?.items ?? []).map((group) => ({
+    value: group.id,
+    label: group.name,
+  }));
+  if (
+    values.group_id &&
+    !groupOptions.some((option) => option.value === values.group_id)
+  ) {
+    groupOptions.unshift({
+      value: values.group_id,
+      label: values.group_id,
+    });
+  }
+  const selectedGroup = groupsQuery.data?.items.find(
+    (group) => group.id === values.group_id,
+  );
+  const missingModelGrant =
+    values.route_scope === 'group' &&
+    groupMissingModelGrant(selectedGroup, values.model_id);
 
   const updateCandidate = (
     key: string,
@@ -475,6 +523,109 @@ function RouteFields({
 
   return (
     <>
+      <Form.Item
+        label="作用域"
+        required
+        help={
+          values.route_scope === 'group'
+            ? '用户组路由只对属于该组且组已授权此模型的请求生效。'
+            : '默认路由在未命中任何已授权用户组路由时使用；切换为默认路由后会清空优先级。'
+        }
+      >
+        <Radio.Group
+          aria-label="作用域"
+          value={values.route_scope}
+          disabled={!canWrite}
+          onChange={(event) => {
+            const route_scope = event.target.value as RouteScopeKind;
+            onChange({
+              ...values,
+              route_scope,
+              priority: route_scope === 'default' ? null : values.priority,
+            });
+          }}
+          options={[
+            { value: 'default', label: '默认路由' },
+            { value: 'group', label: '用户组路由' },
+          ]}
+        />
+      </Form.Item>
+      {values.route_scope === 'group' ? (
+        <>
+          <Form.Item
+            label="用户组"
+            required
+            validateStatus={errors.group_id ? 'error' : undefined}
+            help={
+              errors.group_id ??
+              '组成员来自 IdP 登录同步；组的模型授权在「访问治理」中维护。'
+            }
+          >
+            <Select
+              aria-label="用户组"
+              placeholder="选择用户组"
+              showSearch
+              optionFilterProp="label"
+              value={values.group_id || undefined}
+              disabled={!canWrite}
+              loading={groupsQuery.isPending || groupsQuery.isFetching}
+              options={groupOptions}
+              onChange={(group_id) => onChange({ ...values, group_id })}
+            />
+          </Form.Item>
+          {groupsQuery.isError ? (
+            <Alert
+              type="error"
+              showIcon
+              title="无法加载用户组选项"
+              description={getErrorMessage(groupsQuery.error)}
+              action={
+                <Button
+                  size="small"
+                  onClick={() => void groupsQuery.refetch()}
+                >
+                  重试
+                </Button>
+              }
+            />
+          ) : null}
+          <Form.Item
+            label="优先级"
+            required
+            validateStatus={errors.priority ? 'error' : undefined}
+            help={
+              errors.priority ??
+              '1–10000 的整数，数字越小优先级越高；同一模型下启用的组路由优先级不可重复。'
+            }
+          >
+            <InputNumber
+              aria-label="优先级"
+              value={values.priority}
+              step={1}
+              disabled={!canWrite}
+              placeholder="例如 10"
+              onChange={(priority) => onChange({ ...values, priority })}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+          <Alert
+            type="info"
+            showIcon
+            title="组路由命中后不跨组降级"
+            description="多组用户命中多条组路由时只选优先级数字最小的一条；未命中组路由时才使用默认路由。选中组路由后发生候选、凭证或上游故障不会改走其他组或默认路由。"
+            style={{ marginBottom: 16 }}
+          />
+          {missingModelGrant ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="所选用户组尚未授权该模型，组路由暂不生效"
+              description="运行时必须同时满足组成员关系、组模型授权与启用路由。请先在「访问治理」为该组授权所选 Model，或更换用户组 / Model。"
+              style={{ marginBottom: 16 }}
+            />
+          ) : null}
+        </>
+      ) : null}
       <Form.Item
         label="已启用的 Model"
         required
@@ -729,6 +880,10 @@ function RouteFields({
 
 function AssetFormModalSession(props: AssetFormModalProps) {
   const { kind, open, mode, asset, onClose, onSuccess } = props;
+  const session = useContext(SessionContext);
+  const canWrite = session
+    ? session.user.roles.includes('platform_admin')
+    : true;
   const [initial] = useState(() => initialFormState(kind, mode, asset));
   const [values, setValues] = useState<AssetFormValues>(initial.values);
   const [channelProviderTouched, setChannelProviderTouched] = useState(false);
@@ -993,6 +1148,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
           body = {
             name: values.name.trim(),
             model_id: values.model_id,
+            ...routeScopeToRequest(values),
             candidates: values.candidates.map((candidate) => ({
               channel_id: candidate.channel_id,
               channel_model_id: candidate.channel_model_id || null,
@@ -1042,6 +1198,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         } else {
           body = {
             model_id: values.model_id,
+            ...routeScopeToRequest(values),
             candidates: values.candidates.map((candidate) => ({
               channel_id: candidate.channel_id,
               channel_model_id: candidate.channel_model_id || null,
@@ -1085,7 +1242,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             htmlType="submit"
             form={formId}
             loading={pending}
-            disabled={Boolean(initial.error)}
+            disabled={Boolean(initial.error) || !canWrite}
           >
             保存并生效
           </Button>
@@ -1103,6 +1260,14 @@ function AssetFormModalSession(props: AssetFormModalProps) {
         >
           {initial.error ? (
             <Alert type="error" showIcon title={initial.error} />
+          ) : null}
+          {!canWrite ? (
+            <Alert
+              type="info"
+              showIcon
+              title="当前为只读模式"
+              description="只有 platform_admin 可以编辑或保存资产。"
+            />
           ) : null}
           {mutationError ? (
             <Alert
@@ -1542,6 +1707,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
               values={values}
               errors={errors}
               onChange={updateValues}
+              canWrite={canWrite}
               channelOptions={enabledChannelsQuery.data ?? []}
               channelOptionsPending={
                 enabledChannelsQuery.isPending ||

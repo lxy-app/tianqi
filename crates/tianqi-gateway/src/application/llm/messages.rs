@@ -13,10 +13,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 use super::{
-    AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, BlockDelta, ContentBlock,
-    DataPlanePrincipal, FinishMessage, LlmError, MessageCommand, MessageCredentialResolver,
-    MessageEvent, MessageResult, MessageRole, MessageStore, MessageTarget, MessageTerminalStatus,
-    MessagesTimeouts, ProviderError, ProviderErrorKind, is_valid_base64_image,
+    AnthropicProvider, AnthropicRequest, AnthropicResponse, BeginMessage, BegunMessage, BlockDelta,
+    ContentBlock, DataPlanePrincipal, FinishMessage, LlmError, MessageCommand,
+    MessageCredentialResolver, MessageEvent, MessageResult, MessageRole, MessageStore,
+    MessageTarget, MessageTerminalStatus, MessagesTimeouts, ProviderError, ProviderErrorKind,
+    is_valid_base64_image,
 };
 use crate::{
     application::asset::{AssetSnapshotService, SnapshotUseError},
@@ -96,13 +97,14 @@ impl MessagesService {
             .pricing
             .reservation(command.max_tokens, model.max_context_tokens, request_bytes)
             .map_err(|_| LlmError::InvalidRequest)?;
-        let call_id = self
+        let begun = self
             .store
             .begin_message(BeginMessage {
                 request_id,
                 user_id: principal.user.id,
                 auth_method: principal.method,
                 api_key_id: principal.api_key_id,
+                api_key_route_group_id: principal.api_key_route_group_id,
                 model_id: model.id,
                 logical_model: command.logical_model.clone(),
                 max_tokens: i64::from(command.max_tokens),
@@ -111,13 +113,22 @@ impl MessagesService {
                 created_at: OffsetDateTime::now_utc(),
             })
             .await?;
+        let call_id = begun.call_id;
         let started = Instant::now();
-        let prepared = self.prepare(&snapshot, &command, model, call_id).await;
+        let prepared = self
+            .prepare(
+                &snapshot,
+                &command,
+                model,
+                &begun,
+                principal.api_key_route_group_id,
+            )
+            .await;
         let (target, credential) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.finish(
-                    call_id,
+                    begun.call_id,
                     MessageTerminalStatus::Failed,
                     Some(error.as_str()),
                     TokenUsage::default(),
@@ -226,12 +237,19 @@ impl MessagesService {
         snapshot: &crate::domain::snapshot::AssetSnapshot,
         command: &MessageCommand,
         model: ModelTarget,
-        call_id: Uuid,
+        begun: &BegunMessage,
+        api_key_group_id: Option<Uuid>,
     ) -> Result<(RouteSelection, super::ResolvedMessageCredential), LlmError> {
         let ticket = self.route_counter.fetch_add(1, Ordering::Relaxed);
         let required_modalities = required_input_modalities(command);
         let target = snapshot
-            .select_route_with_modalities(&command.logical_model, ticket, &required_modalities)
+            .select_route_for_groups(
+                &command.logical_model,
+                ticket,
+                &required_modalities,
+                &begun.authorized_group_ids,
+                api_key_group_id,
+            )
             .map_err(|error| match error {
                 SnapshotResolveError::InputModalityUnavailable => {
                     LlmError::UnsupportedInputModality
@@ -240,6 +258,9 @@ impl MessagesService {
                     LlmError::RouteUnavailable
                 }
             })?;
+        if target.model_id != model.id {
+            return Err(LlmError::RouteUnavailable);
+        }
         if command.max_tokens > target.max_output_tokens
             || command.max_tokens >= target.max_context_tokens
             || command.max_tokens >= model.max_context_tokens
@@ -249,13 +270,16 @@ impl MessagesService {
         let credential = self.credentials.resolve_message(&target).await?;
         self.store
             .attach_message_target(MessageTarget {
-                call_id,
+                call_id: begun.call_id,
                 route_id: target.route_id,
                 snapshot_revision: snapshot.revision(),
                 channel_id: target.channel_id,
                 channel_model_id: target.channel_model_id,
                 credential_id: credential.credential_id,
                 upstream_started_at: OffsetDateTime::now_utc(),
+                matched_group_id: target.matched_group_id,
+                route_selection: target.selection,
+                route_priority: target.route_priority,
             })
             .await?;
         Ok((target, credential))
@@ -539,7 +563,7 @@ mod tests {
             },
             identity::{User, UserStatus},
             pricing::{Currency, ModelPricing},
-            snapshot::{McpSnapshotData, SnapshotAsset, SnapshotData},
+            snapshot::{McpSnapshotData, RouteSelectionKind, SnapshotAsset, SnapshotData},
         },
     };
 
@@ -564,6 +588,7 @@ mod tests {
     struct FakeMessageStore {
         call_id: Uuid,
         begin_error: Option<LlmError>,
+        authorized_group_ids: Mutex<BTreeSet<Uuid>>,
         begins: Mutex<Vec<BeginMessage>>,
         targets: Mutex<Vec<MessageTarget>>,
         finishes: Mutex<Vec<FinishMessage>>,
@@ -576,6 +601,7 @@ mod tests {
             Self {
                 call_id: Uuid::new_v4(),
                 begin_error,
+                authorized_group_ids: Mutex::new(BTreeSet::new()),
                 begins: Mutex::new(Vec::new()),
                 targets: Mutex::new(Vec::new()),
                 finishes: Mutex::new(Vec::new()),
@@ -587,12 +613,24 @@ mod tests {
 
     #[async_trait]
     impl MessageStore for FakeMessageStore {
-        async fn begin_message(&self, begin: BeginMessage) -> Result<Uuid, LlmError> {
+        async fn begin_message(&self, begin: BeginMessage) -> Result<BegunMessage, LlmError> {
+            let current_group_ids = self.authorized_group_ids.lock().expect("authorized groups");
+            let authorized_group_ids = match begin.api_key_route_group_id {
+                Some(group_id) if !current_group_ids.contains(&group_id) => {
+                    return Err(LlmError::Forbidden);
+                }
+                Some(group_id) => BTreeSet::from([group_id]),
+                None => current_group_ids.clone(),
+            };
+            drop(current_group_ids);
             self.begins.lock().expect("begins").push(begin);
             if let Some(error) = self.begin_error {
                 return Err(error);
             }
-            Ok(self.call_id)
+            Ok(BegunMessage {
+                call_id: self.call_id,
+                authorized_group_ids,
+            })
         }
 
         async fn attach_message_target(&self, target: MessageTarget) -> Result<(), LlmError> {
@@ -744,6 +782,26 @@ mod tests {
         snapshot_data_with_modalities(with_route, BTreeSet::from([InputModality::Text]))
     }
 
+    fn snapshot_data_with_group_route(group_id: Uuid) -> (SnapshotData, Uuid) {
+        let mut data = snapshot_data(true);
+        let mut route = data
+            .assets
+            .iter()
+            .find(|asset| asset.kind == AssetKind::Route)
+            .expect("default route")
+            .clone();
+        route.id = Uuid::new_v4();
+        route.name = "group-route".to_owned();
+        let AssetDefinition::Route(definition) = &mut route.definition else {
+            unreachable!()
+        };
+        definition.group_id = Some(group_id);
+        definition.priority = Some(10);
+        let route_id = route.id;
+        data.assets.push(route);
+        (data, route_id)
+    }
+
     fn snapshot_data_with_modalities(
         with_route: bool,
         input_modalities: BTreeSet<InputModality>,
@@ -817,6 +875,8 @@ mod tests {
                 "route",
                 AssetDefinition::Route(RouteDefinition {
                     model_id,
+                    group_id: None,
+                    priority: None,
                     candidates: vec![RouteCandidate {
                         channel_id,
                         channel_model_id: Some(channel_model_id),
@@ -862,6 +922,7 @@ mod tests {
             },
             method: DataPlaneAuthMethod::Oidc,
             api_key_id: None,
+            api_key_route_group_id: None,
         }
     }
 
@@ -912,6 +973,42 @@ mod tests {
                 cache_read_input: Some(1),
             },
         })
+    }
+
+    #[tokio::test]
+    async fn authorized_and_api_key_groups_persist_route_attribution() {
+        let group_id = Uuid::new_v4();
+        for (api_key_bound, expected_selection) in [
+            (false, RouteSelectionKind::GroupPriority),
+            (true, RouteSelectionKind::ApiKeyGroup),
+        ] {
+            let (data, group_route_id) = snapshot_data_with_group_route(group_id);
+            let fixture = fixture(data, None, None, complete_reply()).await;
+            fixture
+                .store
+                .authorized_group_ids
+                .lock()
+                .expect("authorized groups")
+                .insert(group_id);
+            let mut principal = principal();
+            if api_key_bound {
+                principal.method = DataPlaneAuthMethod::ApiKey;
+                principal.api_key_id = Some(Uuid::new_v4());
+                principal.api_key_route_group_id = Some(group_id);
+            }
+            let invocation = fixture
+                .service
+                .invoke(principal, "request-group".to_owned(), command(false))
+                .await
+                .expect("group-routed invocation");
+            assert!(matches!(invocation, MessageInvocation::Complete(_)));
+            let targets = fixture.store.targets.lock().expect("targets");
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].route_id, group_route_id);
+            assert_eq!(targets[0].matched_group_id, Some(group_id));
+            assert_eq!(targets[0].route_priority, Some(10));
+            assert_eq!(targets[0].route_selection, expected_selection);
+        }
     }
 
     fn stream_reply(events: Vec<MessageEvent>) -> ProviderReply {

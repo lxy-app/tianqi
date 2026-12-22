@@ -178,7 +178,7 @@ flowchart TB
 | ModelAsset | 逻辑模型、能力、模态、上下文限制、启用状态 |
 | ProviderAsset | Provider 类型、唯一协议、固定端点和供应商模型目录 |
 | ChannelAsset | Provider 引用、账号/套餐标签、渠道模型映射、加密存储的渠道凭证或引用 |
-| RoutePolicy | 模型到 Channel/ChannelModel 的路由、权重、降级和启用状态 |
+| RoutePolicy | 模型到 Channel/ChannelModel 的默认或用户组路由、组优先级、权重、降级和启用状态 |
 | RestApiAsset | 上游系统、OpenAPI 版本、固定 Base URL、凭证引用 |
 | McpToolAsset | 稳定工具 ID、名称、描述、输入输出 Schema、风险等级 |
 | ToolBinding | 工具版本到固定 REST operation 的参数和响应映射 |

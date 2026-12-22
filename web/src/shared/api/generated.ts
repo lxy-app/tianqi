@@ -741,6 +741,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/v1/api-key-route-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_api_key_route_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/v1/api-keys": {
         parameters: {
             query?: never;
@@ -990,7 +1006,11 @@ export interface components {
             total: number;
         };
         AdminUsageResponse: {
+            /** Format: uuid */
+            api_key_id?: string | null;
             auth_method: string;
+            /** Format: uuid */
+            channel_id?: string | null;
             charge_basis?: string | null;
             /** Format: int64 */
             charged_micros?: number | null;
@@ -1004,12 +1024,20 @@ export interface components {
             /** Format: uuid */
             id: string;
             logical_model: string;
+            /** Format: uuid */
+            matched_group_id?: string | null;
+            matched_group_name?: string | null;
             /** Format: int64 */
             max_tokens: number;
             pricing: components["schemas"]["PricingDto"];
             request_id: string;
             /** Format: int64 */
             reserved_micros: number;
+            /** Format: uuid */
+            route_id?: string | null;
+            /** Format: int32 */
+            route_priority?: number | null;
+            route_selection?: string | null;
             status: string;
             /** Format: int64 */
             ttft_ms?: number | null;
@@ -1056,7 +1084,21 @@ export interface components {
             last_used_at?: string | null;
             prefix: string;
             revoked_at?: string | null;
+            /** Format: uuid */
+            route_group_id?: string | null;
+            route_group_name?: string | null;
+            route_group_status?: components["schemas"]["ApiKeyRouteGroupStatusDto"] | null;
         };
+        ApiKeyRouteGroupListResponse: {
+            items: components["schemas"]["ApiKeyRouteGroupResponse"][];
+        };
+        ApiKeyRouteGroupResponse: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        /** @enum {string} */
+        ApiKeyRouteGroupStatusDto: "active" | "membership_revoked" | "no_model_grants";
         AssetDefinitionResponse: components["schemas"]["ModelDefinitionResponse"] | components["schemas"]["ProviderDefinitionResponse"] | components["schemas"]["ChannelDefinitionResponse"] | components["schemas"]["RouteDefinitionResponse"];
         /** @enum {string} */
         AssetKindDto: "model" | "provider" | "channel" | "route";
@@ -1081,6 +1123,7 @@ export interface components {
             id: string;
             kind: components["schemas"]["AssetKindDto"];
             name: string;
+            route_group_name?: string | null;
             tenant: string;
             updated_at: string;
         };
@@ -1100,9 +1143,16 @@ export interface components {
             disabled_at?: string | null;
             display_name?: string | null;
             /** Format: uuid */
+            group_id?: string | null;
+            /** Format: uuid */
             id: string;
             kind: components["schemas"]["AssetKindDto"];
+            /** Format: uuid */
+            model_id?: string | null;
             name: string;
+            route_group_name?: string | null;
+            /** Format: int32 */
+            route_priority?: number | null;
             status: components["schemas"]["AssetStatusDto"];
             updated_at: string;
         };
@@ -1185,6 +1235,8 @@ export interface components {
         CreateApiKeyRequest: {
             expires_at?: string | null;
             label: string;
+            /** Format: uuid */
+            route_group_id?: string | null;
         };
         CreateApiKeyResponse: {
             api_key: components["schemas"]["ApiKeyResponse"];
@@ -1231,8 +1283,12 @@ export interface components {
         CreateRouteRequest: {
             candidates: components["schemas"]["RouteCandidateRequest"][];
             /** Format: uuid */
+            group_id?: string | null;
+            /** Format: uuid */
             model_id: string;
             name: string;
+            /** Format: int32 */
+            priority?: number | null;
         };
         CreateServiceRequest: {
             name: string;
@@ -1521,7 +1577,11 @@ export interface components {
         RouteDefinitionResponse: {
             candidates: components["schemas"]["RouteCandidateResponse"][];
             /** Format: uuid */
+            group_id?: string | null;
+            /** Format: uuid */
             model_id: string;
+            /** Format: int32 */
+            priority?: number | null;
         };
         ServiceListResponse: {
             items: components["schemas"]["ServiceResponse"][];
@@ -1670,7 +1730,11 @@ export interface components {
         UpdateRouteRequest: {
             candidates: components["schemas"]["RouteCandidateRequest"][];
             /** Format: uuid */
+            group_id?: string | null;
+            /** Format: uuid */
             model_id: string;
+            /** Format: int32 */
+            priority?: number | null;
         };
         UpdateStatusRequest: {
             status: components["schemas"]["UserStatusDto"];
@@ -1853,6 +1917,8 @@ export interface operations {
                 page_size?: number;
                 query?: string;
                 status?: components["schemas"]["AssetStatusDto"];
+                model_id?: string;
+                group_id?: string;
             };
             header?: never;
             path?: never;
@@ -3920,6 +3986,8 @@ export interface operations {
                 page_size?: number;
                 query?: string;
                 status?: components["schemas"]["AssetStatusDto"];
+                model_id?: string;
+                group_id?: string;
             };
             header?: never;
             path?: never;
@@ -4314,6 +4382,8 @@ export interface operations {
                 page_size?: number;
                 query?: string;
                 status?: components["schemas"]["AssetStatusDto"];
+                model_id?: string;
+                group_id?: string;
             };
             header?: never;
             path?: never;
@@ -4661,6 +4731,8 @@ export interface operations {
                 page_size?: number;
                 query?: string;
                 status?: components["schemas"]["AssetStatusDto"];
+                model_id?: string;
+                group_id?: string;
             };
             header?: never;
             path?: never;
@@ -5617,6 +5689,44 @@ export interface operations {
             };
         };
     };
+    list_api_key_route_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current user's groups available for API key route binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyRouteGroupListResponse"];
+                };
+            };
+            /** @description No valid active session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_api_keys: {
         parameters: {
             query?: never;
@@ -5695,7 +5805,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Self-service API keys disabled or origin rejected */
+            /** @description Self-service API keys disabled, origin rejected, or route group is not a current group of the user */
             403: {
                 headers: {
                     [name: string]: unknown;

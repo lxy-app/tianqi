@@ -1,5 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { getTenantApiKeyPolicy, listGroups } from './api';
+import { assetListQueryKey } from '../assets/queries';
+import {
+  getTenantApiKeyPolicy,
+  listGroups,
+  listRouteSummaries,
+  routeCoverageListQuery,
+} from './api';
 
 export const tenantApiKeyPolicyQueryKey = [
   'admin',
@@ -20,6 +26,19 @@ export function useGroupsQuery(enabled = true) {
   return useQuery({
     queryKey: groupsQueryKey,
     queryFn: ({ signal }) => listGroups(signal),
+    enabled,
+  });
+}
+
+export const routeCoverageQueryKey = assetListQueryKey(
+  'route',
+  routeCoverageListQuery,
+);
+
+export function useRouteCoverageQuery(enabled = true) {
+  return useQuery({
+    queryKey: routeCoverageQueryKey,
+    queryFn: ({ signal }) => listRouteSummaries(signal),
     enabled,
   });
 }

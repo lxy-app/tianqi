@@ -32,6 +32,7 @@ use crate::{
 #[derive(Clone, Default)]
 struct MemoryAssetState {
     assets: BTreeMap<Uuid, Asset>,
+    groups: BTreeMap<Uuid, String>,
     credentials: BTreeMap<(Uuid, Uuid), StoredChannelCredential>,
     revision: u64,
 }
@@ -131,6 +132,15 @@ impl DiscoveryAuditStore for TestDiscoveryAudit {
 pub async fn authenticated_asset_state(roles: &[&str]) -> (AppState, String) {
     let (state, token) = super::authenticated_state(roles);
     let store = Arc::new(MemoryAssetStore::default());
+    store
+        .state
+        .lock()
+        .expect("memory asset groups")
+        .groups
+        .extend([
+            (super::MCP_TEST_GROUP_ID, "mcp-test".to_owned()),
+            (super::ROUTE_TEST_GROUP_ID, "route-test".to_owned()),
+        ]);
     let snapshot = Arc::new(AssetSnapshotService::new(
         store.clone(),
         Arc::new(AcceptTargets),
@@ -191,6 +201,19 @@ fn page_usize(value: u64) -> Result<usize, AssetApplicationError> {
 
 #[async_trait]
 impl AssetStore for MemoryAssetStore {
+    async fn route_group_name(
+        &self,
+        group_id: Uuid,
+    ) -> Result<Option<String>, AssetApplicationError> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| memory_error())?
+            .groups
+            .get(&group_id)
+            .cloned())
+    }
+
     async fn list_assets(
         &self,
         kind: AssetKind,
@@ -215,6 +238,16 @@ impl AssetStore for MemoryAssetStore {
                     AssetStatusFilter::Enabled => asset.disabled_at.is_none(),
                 })
             })
+            .filter(|asset| {
+                query.model_id.is_none_or(|model_id| {
+                    matches!(&asset.definition, AssetDefinition::Route(route) if route.model_id == model_id)
+                })
+            })
+            .filter(|asset| {
+                query.group_id.is_none_or(|group_id| {
+                    matches!(&asset.definition, AssetDefinition::Route(route) if route.group_id == Some(group_id))
+                })
+            })
             .map(|asset| AssetSummary {
                 id: asset.id,
                 kind: asset.kind,
@@ -223,6 +256,24 @@ impl AssetStore for MemoryAssetStore {
                     AssetDefinition::Model(model) => model.display_name.clone(),
                     AssetDefinition::Provider(provider) => provider.display_name.clone(),
                     AssetDefinition::Channel(channel) => channel.account_label.clone(),
+                    _ => None,
+                },
+                model_id: match &asset.definition {
+                    AssetDefinition::Route(route) => Some(route.model_id),
+                    _ => None,
+                },
+                group_id: match &asset.definition {
+                    AssetDefinition::Route(route) => route.group_id,
+                    _ => None,
+                },
+                route_group_name: match &asset.definition {
+                    AssetDefinition::Route(route) => route
+                        .group_id
+                        .and_then(|group_id| state.groups.get(&group_id).cloned()),
+                    _ => None,
+                },
+                route_priority: match &asset.definition {
+                    AssetDefinition::Route(route) => route.priority,
                     _ => None,
                 },
                 disabled_at: asset.disabled_at,
@@ -456,6 +507,7 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
     async fn another_enabled_route_exists(
         &mut self,
         model_id: Uuid,
+        group_id: Option<Uuid>,
         excluded_route_id: Uuid,
     ) -> Result<bool, AssetApplicationError> {
         Ok(self.working.assets.values().any(|asset| {
@@ -464,9 +516,30 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
                 && asset.disabled_at.is_none()
                 && matches!(
                     &asset.definition,
-                    AssetDefinition::Route(route) if route.model_id == model_id
+                    AssetDefinition::Route(route) if route.model_id == model_id && route.group_id == group_id
                 )
         }))
+    }
+
+    async fn another_enabled_route_priority_exists(
+        &mut self,
+        model_id: Uuid,
+        priority: u32,
+        excluded_route_id: Uuid,
+    ) -> Result<bool, AssetApplicationError> {
+        Ok(self.working.assets.values().any(|asset| {
+            asset.kind == AssetKind::Route
+                && asset.id != excluded_route_id
+                && asset.disabled_at.is_none()
+                && matches!(
+                    &asset.definition,
+                    AssetDefinition::Route(route) if route.model_id == model_id && route.priority == Some(priority)
+                )
+        }))
+    }
+
+    async fn user_group_exists(&mut self, group_id: Uuid) -> Result<bool, AssetApplicationError> {
+        Ok(self.working.groups.contains_key(&group_id))
     }
 
     async fn provider_models_in_use(

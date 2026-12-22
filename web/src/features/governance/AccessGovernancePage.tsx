@@ -27,6 +27,7 @@ import {
 } from './queries';
 import type { Group, GroupListResponse } from './types';
 import { apiKeyPolicyRule } from './policy';
+import { GroupRouteCoverage } from './GroupRouteCoverage';
 
 interface GroupDraft {
   base: Group;
@@ -181,7 +182,7 @@ export function AccessGovernancePage() {
             type="info"
             showIcon
             title="当前角色不能查看用户组模型授权"
-            description="该目录仅向 platform_admin 开放；当前页面只提供租户策略的只读状态，不会发起用户组或模型目录请求。"
+            description="该目录仅向 platform_admin 开放；当前页面只提供租户策略的只读状态，不会发起用户组、模型目录或路由列表请求。"
           />
         ) : groups.isPending || models.isPending ? (
           <Card loading />
@@ -236,6 +237,13 @@ export function AccessGovernancePage() {
                         ? group.model_ids.map(currentModelLabel).join('、')
                         : '无（默认拒绝）'}
                     </Typography.Text>
+                    <GroupRouteCoverage
+                      groupId={group.id}
+                      groupName={group.name}
+                      modelIds={group.model_ids}
+                      resolveModelLabel={currentModelLabel}
+                      enabled={canWrite}
+                    />
                     {unknownModelIds.length > 0 ? (
                       <Alert
                         type="warning"

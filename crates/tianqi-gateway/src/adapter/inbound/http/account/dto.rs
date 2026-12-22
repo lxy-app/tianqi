@@ -6,7 +6,8 @@ use uuid::Uuid;
 use super::super::control::dto::{BalanceResponse, CurrencyDto, PricingDto, format_timestamp};
 use crate::{
     application::llm::{
-        AccountModelView, ApiKeyView, BalanceView, CreatedApiKey, LlmError, UsagePage, UsageView,
+        AccountModelView, ApiKeyRouteGroupStatus, ApiKeyRouteGroupView, ApiKeyView, BalanceView,
+        CreatedApiKey, LlmError, UsagePage, UsageView,
     },
     domain::quota::TokenUsage,
 };
@@ -50,10 +51,13 @@ impl From<Vec<AccountModelView>> for AccountModelListResponse {
 pub(crate) struct CreateApiKeyRequest {
     label: String,
     expires_at: Option<String>,
+    route_group_id: Option<Uuid>,
 }
 
 impl CreateApiKeyRequest {
-    pub(crate) fn into_parts(self) -> Result<(String, Option<OffsetDateTime>), LlmError> {
+    pub(crate) fn into_parts(
+        self,
+    ) -> Result<(String, Option<OffsetDateTime>, Option<Uuid>), LlmError> {
         let expires_at = self
             .expires_at
             .as_deref()
@@ -61,7 +65,7 @@ impl CreateApiKeyRequest {
                 OffsetDateTime::parse(value, &Rfc3339).map_err(|_| LlmError::InvalidRequest)
             })
             .transpose()?;
-        Ok((self.label, expires_at))
+        Ok((self.label, expires_at, self.route_group_id))
     }
 }
 
@@ -75,6 +79,27 @@ pub(crate) struct ApiKeyResponse {
     expires_at: Option<String>,
     last_used_at: Option<String>,
     revoked_at: Option<String>,
+    route_group_id: Option<Uuid>,
+    route_group_name: Option<String>,
+    route_group_status: Option<ApiKeyRouteGroupStatusDto>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ApiKeyRouteGroupStatusDto {
+    Active,
+    MembershipRevoked,
+    NoModelGrants,
+}
+
+impl From<ApiKeyRouteGroupStatus> for ApiKeyRouteGroupStatusDto {
+    fn from(status: ApiKeyRouteGroupStatus) -> Self {
+        match status {
+            ApiKeyRouteGroupStatus::Active => Self::Active,
+            ApiKeyRouteGroupStatus::MembershipRevoked => Self::MembershipRevoked,
+            ApiKeyRouteGroupStatus::NoModelGrants => Self::NoModelGrants,
+        }
+    }
 }
 
 impl From<ApiKeyView> for ApiKeyResponse {
@@ -87,6 +112,9 @@ impl From<ApiKeyView> for ApiKeyResponse {
             expires_at: key.expires_at.map(format_timestamp),
             last_used_at: key.last_used_at.map(format_timestamp),
             revoked_at: key.revoked_at.map(format_timestamp),
+            route_group_id: key.route_group.as_ref().map(|group| group.id),
+            route_group_name: key.route_group.as_ref().map(|group| group.name.clone()),
+            route_group_status: key.route_group_status.map(Into::into),
         }
     }
 }
@@ -101,6 +129,34 @@ impl From<Vec<ApiKeyView>> for ApiKeyListResponse {
     fn from(keys: Vec<ApiKeyView>) -> Self {
         Self {
             items: keys.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ApiKeyRouteGroupResponse {
+    id: Uuid,
+    name: String,
+}
+
+impl From<ApiKeyRouteGroupView> for ApiKeyRouteGroupResponse {
+    fn from(group: ApiKeyRouteGroupView) -> Self {
+        Self {
+            id: group.id,
+            name: group.name,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ApiKeyRouteGroupListResponse {
+    items: Vec<ApiKeyRouteGroupResponse>,
+}
+
+impl From<Vec<ApiKeyRouteGroupView>> for ApiKeyRouteGroupListResponse {
+    fn from(groups: Vec<ApiKeyRouteGroupView>) -> Self {
+        Self {
+            items: groups.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -260,7 +316,7 @@ impl From<UsagePage> for UsagePageResponse {
 mod tests {
     use super::*;
     use crate::{
-        application::llm::DataPlaneAuthMethod,
+        application::llm::{ApiKeyRouteGroupStatus, DataPlaneAuthMethod},
         domain::pricing::{Currency, ModelPricing},
     };
 
@@ -277,6 +333,8 @@ mod tests {
             expires_at: Some(timestamp("2027-01-01T00:00:00Z")),
             last_used_at: None,
             revoked_at: None,
+            route_group: None,
+            route_group_status: None,
         }
     }
 
@@ -285,9 +343,10 @@ mod tests {
         let request: CreateApiKeyRequest =
             serde_json::from_str(r#"{"label":"work","expires_at":"2027-01-01T00:00:00Z"}"#)
                 .expect("valid request");
-        let (label, expires_at) = request.into_parts().expect("valid expiry");
+        let (label, expires_at, route_group_id) = request.into_parts().expect("valid expiry");
         assert_eq!(label, "work");
         assert_eq!(expires_at, Some(timestamp("2027-01-01T00:00:00Z")));
+        assert_eq!(route_group_id, None);
 
         let request: CreateApiKeyRequest =
             serde_json::from_str(r#"{"label":"work","expires_at":"tomorrow"}"#)
@@ -301,6 +360,63 @@ mod tests {
                 r#"{"label":"work","user_id":"00000000-0000-0000-0000-000000000000"}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn create_request_parses_optional_route_group_and_rejects_unknown_fields() {
+        let group_id = Uuid::from_u128(0x5100);
+        let request: CreateApiKeyRequest = serde_json::from_str(&format!(
+            r#"{{"label":"work","route_group_id":"{group_id}"}}"#
+        ))
+        .expect("valid route_group_id request");
+        let (label, expires_at, route_group_id) =
+            request.into_parts().expect("valid route group request");
+        assert_eq!(label, "work");
+        assert_eq!(expires_at, None);
+        assert_eq!(route_group_id, Some(group_id));
+
+        let request: CreateApiKeyRequest =
+            serde_json::from_str(r#"{"label":"work","route_group_id":null}"#)
+                .expect("explicit null route_group_id");
+        assert_eq!(request.into_parts().expect("null group is allowed").2, None);
+
+        assert!(
+            serde_json::from_str::<CreateApiKeyRequest>(
+                r#"{"label":"work","route_group_id":"not-a-uuid"}"#
+            )
+            .is_err()
+        );
+        for extra in [
+            r#""group_id":"00000000-0000-0000-0000-000000005100""#,
+            r#""route_group":{"id":"00000000-0000-0000-0000-000000005100"}"#,
+            r#""channel_id":"00000000-0000-0000-0000-000000005100""#,
+            r#""secret":"client-chosen""#,
+            r#""token_hash":"client-hash""#,
+        ] {
+            let body = format!(r#"{{"label":"work",{extra}}}"#);
+            assert!(
+                serde_json::from_str::<CreateApiKeyRequest>(&body).is_err(),
+                "unexpected field accepted: {extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_group_list_serializes_only_group_id_and_name() {
+        let group_id = Uuid::from_u128(0x5200);
+        let response = serde_json::to_value(ApiKeyRouteGroupListResponse::from(vec![
+            ApiKeyRouteGroupView {
+                id: group_id,
+                name: "研发一组".to_owned(),
+            },
+        ]))
+        .expect("serialize route group list");
+        assert_eq!(
+            response,
+            serde_json::json!({
+                "items": [{"id": group_id.to_string(), "name": "研发一组"}]
+            })
         );
     }
 
@@ -370,21 +486,63 @@ mod tests {
         let metadata = serde_json::to_value(ApiKeyListResponse::from(vec![api_key()]))
             .expect("serialize API key list");
         let item = &metadata["items"][0];
+        assert_eq!(item.as_object().expect("api key object").len(), 10);
         assert_eq!(item["created_at"], "2026-12-17T12:34:56Z");
         assert_eq!(item["expires_at"], "2027-01-01T00:00:00Z");
+        assert!(item["route_group_id"].is_null());
+        assert!(item["route_group_name"].is_null());
+        assert!(item["route_group_status"].is_null());
         assert!(item.get("hash").is_none());
         assert!(item.get("token_hash").is_none());
         assert!(item.get("secret").is_none());
 
-        let created = serde_json::to_value(CreateApiKeyResponse::from(CreatedApiKey {
-            metadata: api_key(),
-            secret: "tq_sk_test-only-secret".to_owned(),
-        }))
-        .expect("serialize created API key");
-        assert_eq!(created["secret"], "tq_sk_test-only-secret");
-        assert!(created["api_key"].get("hash").is_none());
-        assert!(created["api_key"].get("token_hash").is_none());
-        assert!(created["api_key"].get("secret").is_none());
+        let group_id = Uuid::from_u128(0x5300);
+        for (status, expected) in [
+            (ApiKeyRouteGroupStatus::Active, "active"),
+            (
+                ApiKeyRouteGroupStatus::MembershipRevoked,
+                "membership_revoked",
+            ),
+            (ApiKeyRouteGroupStatus::NoModelGrants, "no_model_grants"),
+        ] {
+            let mut bound = api_key();
+            bound.route_group = Some(ApiKeyRouteGroupView {
+                id: group_id,
+                name: "路由 A 组".to_owned(),
+            });
+            bound.route_group_status = Some(status);
+            let value =
+                serde_json::to_value(ApiKeyResponse::from(bound)).expect("serialize bound API key");
+            assert_eq!(value["route_group_id"], group_id.to_string());
+            assert_eq!(value["route_group_name"], "路由 A 组");
+            assert_eq!(value["route_group_status"], expected);
+            assert!(value.get("secret").is_none());
+            assert!(value.get("token_hash").is_none());
+            assert!(value.get("hash").is_none());
+        }
+
+        let unbound = api_key();
+        let mut bound = api_key();
+        bound.route_group = Some(ApiKeyRouteGroupView {
+            id: group_id,
+            name: "路由 A 组".to_owned(),
+        });
+        bound.route_group_status = Some(ApiKeyRouteGroupStatus::NoModelGrants);
+        for key in [unbound, bound] {
+            let secret = "tq_sk_test-only-secret-9f8e7d6c";
+            let created = serde_json::to_value(CreateApiKeyResponse::from(CreatedApiKey {
+                metadata: key,
+                secret: secret.to_owned(),
+            }))
+            .expect("serialize created API key");
+            assert_eq!(created.as_object().expect("create object").len(), 2);
+            assert_eq!(created["secret"], secret);
+            assert!(created["api_key"].get("hash").is_none());
+            assert!(created["api_key"].get("token_hash").is_none());
+            assert!(created["api_key"].get("secret").is_none());
+            let serialized = serde_json::to_string(&created).expect("serialize JSON");
+            assert_eq!(serialized.matches(secret).count(), 1);
+        }
     }
 
     #[test]
@@ -393,7 +551,14 @@ mod tests {
             id: Uuid::nil(),
             request_id: "request-1".to_owned(),
             auth_method: DataPlaneAuthMethod::ApiKey,
+            api_key_id: None,
             logical_model: "model-a".to_owned(),
+            route_id: None,
+            channel_id: None,
+            matched_group_id: None,
+            matched_group_name: None,
+            route_selection: None,
+            route_priority: None,
             status: "succeeded".to_owned(),
             error_code: None,
             max_tokens: 25,

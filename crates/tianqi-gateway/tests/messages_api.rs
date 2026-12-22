@@ -187,6 +187,25 @@ async fn model_discovery_returns_only_authorized_models_and_paginates_by_logical
 }
 
 #[tokio::test]
+async fn bound_api_key_model_discovery_does_not_fall_back_to_other_user_groups() {
+    let (state, _) = authenticated_data_plane_state();
+    let app = build_router(state);
+    let bound_key = format!("tq_sk_{}", "b".repeat(43));
+    let response = app
+        .oneshot(model_request(
+            "/v1/models?limit=1000",
+            Some(&bound_key),
+            Some("2023-06-01"),
+        ))
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = json_body(response).await;
+    assert_eq!(value["data"].as_array().map(Vec::len), Some(0));
+    assert_eq!(value["has_more"], false);
+}
+
+#[tokio::test]
 async fn messages_requires_a_data_plane_credential_and_uses_anthropic_errors() {
     let response = build_router(AppState::new())
         .oneshot(

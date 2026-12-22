@@ -1,5 +1,14 @@
 import { apiFetch } from '../../shared/api/client';
+import { listAssets } from '../assets/api';
+import type { AssetListQuery } from '../assets/types';
 import type { ApiKeyPolicy, Group, GroupListResponse } from './types';
+
+export const ROUTE_COVERAGE_PAGE_SIZE = 100;
+
+export const routeCoverageListQuery: AssetListQuery = {
+  page: 1,
+  page_size: ROUTE_COVERAGE_PAGE_SIZE,
+};
 
 export function getTenantApiKeyPolicy(signal?: AbortSignal) {
   return apiFetch<ApiKeyPolicy>('/tenant/api-key-policy', { signal });
@@ -15,6 +24,10 @@ export function setTenantApiKeyPolicy(enabled: boolean) {
 
 export function listGroups(signal?: AbortSignal) {
   return apiFetch<GroupListResponse>('/groups', { signal });
+}
+
+export function listRouteSummaries(signal?: AbortSignal) {
+  return listAssets('route', routeCoverageListQuery, signal);
 }
 
 export function replaceGroupModels(groupId: string, modelIds: string[]) {

@@ -3,6 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../shared/api/errors';
 import { renderWithProviders } from '../../test/render';
+import { SessionContext } from '../auth/session-context';
+import type { Role, Session } from '../auth/types';
+import { listGroups } from '../governance/api';
 import { AssetFormModal } from './AssetFormModal';
 import type { AssetFormModalProps } from './AssetFormModal';
 import {
@@ -24,6 +27,7 @@ import type {
   ModelDiscoveryItem,
   ModelDiscoveryResponse,
   ProviderModel,
+  RouteDefinition,
 } from './types';
 
 vi.mock('./api', () => ({
@@ -35,6 +39,11 @@ vi.mock('./api', () => ({
   getAssetSnapshot: vi.fn(),
 }));
 
+vi.mock('../governance/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../governance/api')>()),
+  listGroups: vi.fn(),
+}));
+
 vi.setConfig({ testTimeout: 30_000 });
 
 const createAssetMock = vi.mocked(createAsset);
@@ -42,6 +51,22 @@ const updateAssetMock = vi.mocked(updateAsset);
 const discoverChannelModelsMock = vi.mocked(discoverChannelModels);
 const listAssetsMock = vi.mocked(listAssets);
 const getAssetMock = vi.mocked(getAsset);
+const listGroupsMock = vi.mocked(listGroups);
+
+function sessionWithRoles(roles: Role[]): Session {
+  return {
+    expires_at: '2026-12-13T00:00:00Z',
+    user: {
+      id: 'user-1',
+      subject: 'subject-1',
+      email: 'admin@example.com',
+      display_name: 'Admin',
+      status: 'active',
+      roles,
+      last_login_at: null,
+    },
+  };
+}
 
 function asset(kind: AssetKind, definition: AssetDefinition): Asset {
   return {
@@ -192,18 +217,23 @@ function discoveryResult(
   };
 }
 
-function renderModal(overrides: Partial<AssetFormModalProps> = {}) {
+function renderModal(
+  overrides: Partial<AssetFormModalProps> = {},
+  roles: Role[] = ['platform_admin'],
+) {
   const onClose = vi.fn();
   const onSuccess = vi.fn();
   const result = renderWithProviders(
-    <AssetFormModal
-      kind="model"
-      open
-      mode="create"
-      onClose={onClose}
-      onSuccess={onSuccess}
-      {...overrides}
-    />,
+    <SessionContext.Provider value={sessionWithRoles(roles)}>
+      <AssetFormModal
+        kind="model"
+        open
+        mode="create"
+        onClose={onClose}
+        onSuccess={onSuccess}
+        {...overrides}
+      />
+    </SessionContext.Provider>,
   );
   return { ...result, onClose, onSuccess };
 }
@@ -367,6 +397,8 @@ describe('AssetFormModal', () => {
       }
       throw new Error(`Unexpected getAsset ${kind}/${id}`);
     });
+    listGroupsMock.mockReset();
+    listGroupsMock.mockResolvedValue({ items: [] });
   });
 
   it('validates positive integer context tokens before creating a model', async () => {
@@ -1328,6 +1360,8 @@ describe('AssetFormModal', () => {
     expect(createAssetMock).toHaveBeenCalledWith('route', {
       name: 'route-a',
       model_id: 'model-a',
+      group_id: null,
+      priority: null,
       candidates: [
         {
           channel_id: 'channel-b',
@@ -1458,6 +1492,8 @@ describe('AssetFormModal', () => {
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(updateAssetMock).toHaveBeenCalledWith('route', 'route-1', {
       model_id: 'model-a',
+      group_id: null,
+      priority: null,
       candidates: [
         {
           channel_id: 'channel-a',
@@ -1512,4 +1548,294 @@ describe('AssetFormModal', () => {
     expect(createAssetMock).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  async function fillValidRouteCandidate(
+    user: ReturnType<typeof userEvent.setup>,
+    name = 'route-a',
+  ) {
+    if (name) await user.type(screen.getByLabelText('名称'), name);
+    await selectOption(user, '已启用的 Model', 'Model A');
+    await selectOption(user, '候选 Provider 1', 'Provider A');
+    await waitForEnabled('候选渠道 1');
+    await selectOption(user, '候选渠道 1', 'Channel A');
+    await waitForEnabled('候选渠道模型 1');
+    await selectOption(user, '候选渠道模型 1', 'upstream-a');
+    await user.type(screen.getByLabelText('候选权重 1'), '10');
+  }
+
+  function groupRouteAsset(groupId = 'group-a', priority = 25): Asset {
+    const definition: RouteDefinition = {
+      model_id: 'model-a',
+      group_id: groupId,
+      priority,
+      candidates: [
+        {
+          channel_id: 'channel-a',
+          channel_model_id: 'channel-model-a',
+          weight: 10,
+        },
+      ],
+    };
+    return {
+      ...asset('route', definition),
+      id: 'route-group-1',
+      name: 'Group Route A',
+    };
+  }
+
+  it('creates a default route with explicit null scope fields and never requests groups', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    renderModal({ kind: 'route' });
+
+    expect(screen.getByRole('radio', { name: '默认路由' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '用户组路由' })).not.toBeChecked();
+    await fillValidRouteCandidate(user, 'route-default');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    await vi.waitFor(() => expect(createAssetMock).toHaveBeenCalledTimes(1));
+    expect(createAssetMock).toHaveBeenCalledWith('route', {
+      name: 'route-default',
+      model_id: 'model-a',
+      group_id: null,
+      priority: null,
+      candidates: [
+        {
+          channel_id: 'channel-a',
+          channel_model_id: 'channel-model-a',
+          weight: 10,
+        },
+      ],
+    });
+    expect(listGroupsMock).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('creates a group route with explicit group_id and priority and warns on missing model grant', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    listGroupsMock.mockResolvedValue({
+      items: [
+        { id: 'group-a', name: 'Team A', model_ids: ['model-a'] },
+        { id: 'group-b', name: 'Team B', model_ids: [] },
+      ],
+    });
+    renderModal({ kind: 'route' });
+
+    await user.click(screen.getByRole('radio', { name: '用户组路由' }));
+    await vi.waitFor(() => expect(listGroupsMock).toHaveBeenCalledTimes(1));
+    await fillValidRouteCandidate(user, 'route-team-a');
+
+    await selectOption(user, '用户组', 'Team B');
+    expect(
+      await screen.findByText('所选用户组尚未授权该模型，组路由暂不生效'),
+    ).toBeInTheDocument();
+
+    await selectOption(user, '用户组', 'Team A');
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByText('所选用户组尚未授权该模型，组路由暂不生效'),
+      ).not.toBeInTheDocument(),
+    );
+    await user.type(screen.getByLabelText('优先级'), '5');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    await vi.waitFor(() => expect(createAssetMock).toHaveBeenCalledTimes(1));
+    expect(createAssetMock).toHaveBeenCalledWith('route', {
+      name: 'route-team-a',
+      model_id: 'model-a',
+      group_id: 'group-a',
+      priority: 5,
+      candidates: [
+        {
+          channel_id: 'channel-a',
+          channel_model_id: 'channel-model-a',
+          weight: 10,
+        },
+      ],
+    });
+  }, 60_000);
+
+  it('blocks group routes missing a group or with missing, non-integer, or out-of-range priority', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+    });
+    renderModal({ kind: 'route' });
+
+    await user.click(screen.getByRole('radio', { name: '用户组路由' }));
+    await fillValidRouteCandidate(user);
+
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(await screen.findByText('请选择用户组。')).toBeInTheDocument();
+    expect(screen.getByText('请输入优先级。')).toBeInTheDocument();
+    expect(createAssetMock).not.toHaveBeenCalled();
+
+    await selectOption(user, '用户组', 'Team A');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(await screen.findByText('请输入优先级。')).toBeInTheDocument();
+    expect(screen.queryByText('请选择用户组。')).not.toBeInTheDocument();
+    expect(createAssetMock).not.toHaveBeenCalled();
+
+    for (const invalid of ['0', '10001', '1.5']) {
+      await user.clear(screen.getByLabelText('优先级'));
+      await user.type(screen.getByLabelText('优先级'), invalid);
+      await user.click(screen.getByRole('button', { name: '保存并生效' }));
+      expect(
+        await screen.findByText('优先级必须是 1 到 10000 之间的整数。'),
+      ).toBeInTheDocument();
+      expect(createAssetMock).not.toHaveBeenCalled();
+    }
+
+    await user.clear(screen.getByLabelText('优先级'));
+    await user.type(screen.getByLabelText('优先级'), '10000');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    await vi.waitFor(() => expect(createAssetMock).toHaveBeenCalledTimes(1));
+    expect(createAssetMock.mock.calls[0][1]).toMatchObject({
+      group_id: 'group-a',
+      priority: 10_000,
+    });
+  }, 60_000);
+
+  it('clears priority and ignores stale group fields after switching back to default scope', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+    });
+    renderModal({ kind: 'route' });
+
+    await user.click(screen.getByRole('radio', { name: '用户组路由' }));
+    await selectOption(user, '用户组', 'Team A');
+    await user.type(screen.getByLabelText('优先级'), '0');
+    await fillValidRouteCandidate(user, 'route-switch');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      await screen.findByText('优先级必须是 1 到 10000 之间的整数。'),
+    ).toBeInTheDocument();
+    expect(createAssetMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('radio', { name: '默认路由' }));
+    expect(screen.queryByLabelText('用户组')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('优先级')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    await vi.waitFor(() => expect(createAssetMock).toHaveBeenCalledTimes(1));
+    expect(createAssetMock.mock.calls[0][1]).toMatchObject({
+      group_id: null,
+      priority: null,
+    });
+  }, 60_000);
+
+  it('prefills an existing group route scope and updates group and default scopes explicitly', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+    });
+    const existing = groupRouteAsset('group-a', 25);
+    updateAssetMock.mockResolvedValue({ asset: existing, changed: true });
+    const { onSuccess } = renderModal({
+      kind: 'route',
+      mode: 'edit',
+      asset: existing,
+    });
+
+    expect(screen.getByRole('radio', { name: '用户组路由' })).toBeChecked();
+    expect(screen.getByLabelText('优先级')).toHaveDisplayValue('25');
+    await vi.waitFor(() =>
+      expect(
+        screen.getByLabelText('用户组').closest('.ant-select'),
+      ).toHaveTextContent('Team A'),
+    );
+
+    await user.clear(screen.getByLabelText('优先级'));
+    await user.type(screen.getByLabelText('优先级'), '8');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    await vi.waitFor(() => expect(updateAssetMock).toHaveBeenCalledTimes(1));
+    expect(updateAssetMock).toHaveBeenNthCalledWith(1, 'route', 'route-group-1', {
+      model_id: 'model-a',
+      group_id: 'group-a',
+      priority: 8,
+      candidates: [
+        {
+          channel_id: 'channel-a',
+          channel_model_id: 'channel-model-a',
+          weight: 10,
+        },
+      ],
+    });
+    expect(updateAssetMock.mock.calls[0][2]).not.toHaveProperty('name');
+    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('radio', { name: '默认路由' }));
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    await vi.waitFor(() => expect(updateAssetMock).toHaveBeenCalledTimes(2));
+    expect(updateAssetMock).toHaveBeenNthCalledWith(2, 'route', 'route-group-1', {
+      model_id: 'model-a',
+      group_id: null,
+      priority: null,
+      candidates: [
+        {
+          channel_id: 'channel-a',
+          channel_model_id: 'channel-model-a',
+          weight: 10,
+        },
+      ],
+    });
+  }, 60_000);
+
+  it('keeps the group route draft after a 409 conflict without retrying', async () => {
+    const user = userEvent.setup();
+    setupRouteAssetMocks();
+    listGroupsMock.mockResolvedValue({
+      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+    });
+    createAssetMock.mockRejectedValueOnce(
+      new ApiError('优先级已被占用', 409, 'asset_conflict'),
+    );
+    const { onClose, onSuccess } = renderModal({ kind: 'route' });
+
+    await user.click(screen.getByRole('radio', { name: '用户组路由' }));
+    await selectOption(user, '用户组', 'Team A');
+    await user.type(screen.getByLabelText('优先级'), '15');
+    await fillValidRouteCandidate(user, 'route-conflict');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+
+    expect(await screen.findByText('优先级已被占用')).toBeInTheDocument();
+    expect(screen.getByText('保存失败，输入内容已保留')).toBeInTheDocument();
+    expect(screen.getByLabelText('优先级')).toHaveDisplayValue('15');
+    expect(
+      screen.getByLabelText('用户组').closest('.ant-select'),
+    ).toHaveTextContent('Team A');
+    expect(screen.getByLabelText('名称')).toHaveDisplayValue('route-conflict');
+    expect(screen.getByRole('radio', { name: '用户组路由' })).toBeChecked();
+    expect(createAssetMock).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('disables scope fields and never requests groups for a non-admin session', () => {
+    setupRouteAssetMocks();
+    const existing = groupRouteAsset('group-a', 25);
+    renderModal(
+      { kind: 'route', mode: 'edit', asset: existing },
+      ['viewer'],
+    );
+
+    expect(screen.getByText('当前为只读模式')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '用户组路由' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '用户组路由' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '默认路由' })).toBeDisabled();
+    expect(screen.getByLabelText('优先级')).toBeDisabled();
+    expect(screen.getByLabelText('优先级')).toHaveDisplayValue('25');
+    expect(screen.getByLabelText('用户组').closest('.ant-select')).toHaveClass(
+      'ant-select-disabled',
+    );
+    expect(
+      screen.getByRole('button', { name: '保存并生效' }),
+    ).toBeDisabled();
+    expect(listGroupsMock).not.toHaveBeenCalled();
+  }, 30_000);
 });

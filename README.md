@@ -14,9 +14,9 @@
 - React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询 CNY/USD 余额与用量。
 - Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
-- 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
+- 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射；每个逻辑模型支持一条默认路由和多条用户组路由，组路由以显式优先级消歧，候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
-- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 转发（支持 text、image、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic Messages 或 OpenAI Compatible 渠道（后者由出站适配器转换为 OpenAI Chat Completions 请求并映射回 Anthropic 响应与 SSE 事件），不绑定任何单一上游服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
+- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 转发（支持 text、image、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic Messages 或 OpenAI Compatible 渠道（后者由出站适配器转换为 OpenAI Chat Completions 请求并映射回 Anthropic 响应与 SSE 事件），不绑定任何单一上游服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按授权组选择默认/组路由、API Key 可选绑定单个路由组、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。组路由选中后不跨组降级。
 - MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发。管理后台 `/admin/mcp` 提供 REST API、工具、服务与授权策略页签，管理角色可只读访问，写操作仅 `platform_admin`；契约见[MCP 只读 MVP](docs/mcp.md)。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
@@ -66,7 +66,7 @@ curl http://127.0.0.1:9090/readyz
 | `GET /auth/callback` | 校验 state/nonce/PKCE 与 ID Token，创建轮换后的服务端会话 |
 | `GET /auth/session` | 返回当前用户与会话过期时间；匿名返回 401 |
 | `POST /auth/logout` | 撤销服务端会话并清 Cookie；要求已验证的同源 Origin |
-| `GET/POST /api/me/v1/api-keys` 与 `POST /api/me/v1/api-keys/{id}/revoke` | 当前登录用户自助 API Key 列表、创建与撤销；完整秘密只在创建时返回一次 |
+| `GET/POST /api/me/v1/api-keys`、`GET /api/me/v1/api-key-route-groups` 与 `POST /api/me/v1/api-keys/{id}/revoke` | 当前登录用户自助 API Key 列表、可选单组绑定创建、本人路由组目录与撤销；完整秘密只在创建时返回一次，绑定不产生额外权限 |
 | `GET /api/me/v1/models` 与 `GET /api/me/v1/api-key-policy` | 当前用户已授权逻辑模型、有效自助 API Key 策略；不要求管理角色 |
 | `GET /api/me/v1/quota` 与 `GET /api/me/v1/usage` | 当前用户 CNY/USD 余额与用量查询，不要求管理角色；金额为 micro 整数（10⁻⁶ 主单位） |
 | `GET /api/admin/v1/overview` | 管理后台只读概览，要求任一管理角色 |
@@ -83,7 +83,7 @@ curl http://127.0.0.1:9090/readyz
 | `GET/POST /api/admin/v1/providers` 及 `/{id}/...` | Provider 的协议、固定 Base URL、显示名称与供应商模型目录操作；原 Provider 模型发现路径已移除 |
 | `GET/POST /api/admin/v1/channels` 及 `/{id}/...` | 渠道的 Provider 引用、账号/套餐标签与渠道模型操作；`POST /{id}/model-discovery` 执行受控模型发现 |
 | `GET/POST /api/admin/v1/channels/{id}/credentials` 及 `/{credential_id}/...` | 渠道凭证列表/创建、轮换与禁用；`api_key` 只写，凭证列表不回显秘密 |
-| `GET/POST /api/admin/v1/routes` 及 `/{id}/...` | 路由策略的同类操作；候选绑定渠道与渠道模型，保存时校验同域引用、启用状态和权重 |
+| `GET/POST /api/admin/v1/routes` 及 `/{id}/...` | 默认/用户组路由策略的同类操作；候选绑定渠道与渠道模型，保存时校验组引用、作用域/优先级冲突、同域引用、启用状态和权重 |
 | `GET/POST /api/admin/v1/mcp/rest-apis`、`/{id}/operations` 与 `/{id}/disable`、`/{id}/enable` | MCP REST API 与固定 GET Operation 的登记、列表、禁用和显式重新启用 |
 | `GET/POST /api/admin/v1/mcp/tools`、`/{id}/versions`、`/{id}/versions/{version}/publish` 与 `/{id}/disable`、`/{id}/enable` | MCP 工具、不可变版本发布、全局禁用和显式重新启用 |
 | `GET/POST /api/admin/v1/mcp/services`、`/{id}/versions`、`/{id}/versions/{version}/publish` 与 `/{id}/disable`、`/{id}/enable` | MCP 服务、工具暴露、不可变 Release、当前 Release 切换、禁用和显式重新启用 |
@@ -95,7 +95,7 @@ curl http://127.0.0.1:9090/readyz
 
 示例配置会开启文档，可访问 `http://127.0.0.1:9090/docs/`。`docs.enabled` 缺省为 `false`，关闭时上述文档路径均返回 404。当前文档覆盖认证、管理、自助账户、数据面模型目录与 Messages API，以及 MCP 管理 API；不包含探针、服务信息和 MCP 协议端点。
 
-资产定义、直接保存语义、目标安全、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
+资产定义、直接保存语义、目标安全、禁用路由规则和快照故障策略见[资产与快照契约](docs/assets.md)；默认/用户组路由、API Key 可选绑组与禁止跨组降级设计见[用户组模型路由与 API Key 绑组设计](docs/group-routing.md)。当前通知只加速单进程刷新，跨实例依靠周期全量校准；快照状态 API 不是多节点集中注册表。
 
 `/v1/chat/completions` 等未登记路径统一返回 404，当前不存在任意 URL 或隐式模型转发入口；`/mcp/{service}` 只执行登记资产中的固定 GET Operation，不接受调用方覆盖目标、方法、Header 或 Body。`/api/admin/v1/**` 和启用后的文档路由先统一认证，匿名返回带 `error.code=unauthenticated` 的 JSON 401；已认证但没有管理角色返回 403，已授权但未注册的管理路由返回 JSON 404。`/api/me/v1/**` 要求 active 用户会话但不要求管理角色；数据面模型目录与 Messages 使用独立数据面凭证与 Anthropic 错误协议，MCP 使用独立数据面凭证与 MCP 协议错误。`/healthz`、`/readyz` 保持匿名。
 

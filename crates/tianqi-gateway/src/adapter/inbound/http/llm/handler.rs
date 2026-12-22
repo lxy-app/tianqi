@@ -63,7 +63,11 @@ pub(crate) async fn list_data_plane_models(
     let page = state
         .llm()?
         .governance
-        .own_model_page(principal.user.id, query.into())
+        .own_model_page(
+            principal.user.id,
+            query.into(),
+            principal.api_key_route_group_id,
+        )
         .await
         .map_err(|error| match error {
             LlmError::InvalidRequest => MessagesError::invalid_model_query(),
@@ -414,11 +418,14 @@ mod tests {
             async fn begin_message(
                 &self,
                 _: crate::application::llm::BeginMessage,
-            ) -> Result<Uuid, LlmError> {
+            ) -> Result<crate::application::llm::BegunMessage, LlmError> {
                 if self.fail_begin {
                     Err(LlmError::StoreUnavailable)
                 } else {
-                    Ok(Uuid::new_v4())
+                    Ok(crate::application::llm::BegunMessage {
+                        call_id: Uuid::new_v4(),
+                        authorized_group_ids: Default::default(),
+                    })
                 }
             }
 
@@ -540,6 +547,8 @@ mod tests {
                         "chat-route",
                         AssetDefinition::Route(RouteDefinition {
                             model_id,
+                            group_id: None,
+                            priority: None,
                             candidates: vec![RouteCandidate {
                                 channel_id,
                                 channel_model_id: Some(channel_model_id),

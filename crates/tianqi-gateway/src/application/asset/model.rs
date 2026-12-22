@@ -17,6 +17,19 @@ pub(crate) struct AssetListQuery {
     pub(crate) page_size: u64,
     pub(crate) query: Option<String>,
     pub(crate) status: Option<AssetStatusFilter>,
+    pub(crate) model_id: Option<Uuid>,
+    pub(crate) group_id: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RouteScopeUpdate {
+    Unspecified {
+        priority: Option<u32>,
+    },
+    Explicit {
+        group_id: Option<Uuid>,
+        priority: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +38,10 @@ pub(crate) struct AssetSummary {
     pub(crate) kind: AssetKind,
     pub(crate) name: String,
     pub(crate) display_name: Option<String>,
+    pub(crate) model_id: Option<Uuid>,
+    pub(crate) group_id: Option<Uuid>,
+    pub(crate) route_group_name: Option<String>,
+    pub(crate) route_priority: Option<u32>,
     pub(crate) disabled_at: Option<OffsetDateTime>,
     pub(crate) created_at: OffsetDateTime,
     pub(crate) updated_at: OffsetDateTime,

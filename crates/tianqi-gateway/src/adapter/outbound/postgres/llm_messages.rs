@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -5,7 +7,8 @@ use uuid::Uuid;
 use super::PostgresStore;
 use crate::{
     application::llm::{
-        BeginMessage, FinishMessage, LlmError, MessageStore, MessageTarget, MessageTerminalStatus,
+        BeginMessage, BegunMessage, FinishMessage, LlmError, MessageStore, MessageTarget,
+        MessageTerminalStatus,
     },
     domain::{
         identity::UserStatus,
@@ -29,27 +32,30 @@ struct CallSettlementRow {
 
 #[async_trait]
 impl MessageStore for PostgresStore {
-    async fn begin_message(&self, begin: BeginMessage) -> Result<Uuid, LlmError> {
+    async fn begin_message(&self, begin: BeginMessage) -> Result<BegunMessage, LlmError> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
-        let authorized = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
-                SELECT 1 FROM user_group_memberships membership
+        let authorized_group_ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT DISTINCT membership.group_id
+                FROM user_group_memberships membership
                 JOIN group_model_grants model_grant ON model_grant.group_id = membership.group_id
                 WHERE membership.user_id = $1 AND model_grant.model_asset_id = $2
-             )",
+                  AND ($3::uuid IS NULL OR membership.group_id = $3)
+                ORDER BY membership.group_id",
         )
         .bind(begin.user_id)
         .bind(begin.model_id)
-        .fetch_one(&mut *transaction)
+        .bind(begin.api_key_route_group_id)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
-        if !authorized {
+        if authorized_group_ids.is_empty() {
             return Err(LlmError::Forbidden);
         }
+        let authorized_group_ids = authorized_group_ids.into_iter().collect::<BTreeSet<_>>();
         let status = sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
             .bind(begin.user_id)
             .fetch_optional(&mut *transaction)
@@ -68,11 +74,13 @@ impl MessageStore for PostgresStore {
                     WHERE key.id = $1 AND key.user_id = $2
                       AND key.revoked_at IS NULL
                       AND (key.expires_at IS NULL OR key.expires_at > now())
+                      AND key.route_group_id IS NOT DISTINCT FROM $3
                       AND (u.api_keys_enabled OR tenant.api_keys_enabled)
                  )",
             )
             .bind(key_id)
             .bind(begin.user_id)
+            .bind(begin.api_key_route_group_id)
             .fetch_one(&mut *transaction)
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
@@ -174,7 +182,10 @@ impl MessageStore for PostgresStore {
             .commit()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
-        Ok(call_id)
+        Ok(BegunMessage {
+            call_id,
+            authorized_group_ids,
+        })
     }
 
     async fn attach_message_target(&self, target: MessageTarget) -> Result<(), LlmError> {
@@ -182,7 +193,8 @@ impl MessageStore for PostgresStore {
             "UPDATE message_calls
              SET route_id = $2, snapshot_revision = $3, channel_id = $4,
                  channel_model_id = $5, credential_id = $6,
-                 upstream_started_at = $7, status = 'unknown'
+                 upstream_started_at = $7, matched_group_id = $8,
+                 route_selection = $9, route_priority = $10, status = 'unknown'
              WHERE id = $1 AND status = 'pending'",
         )
         .bind(target.call_id)
@@ -192,6 +204,14 @@ impl MessageStore for PostgresStore {
         .bind(target.channel_model_id)
         .bind(target.credential_id)
         .bind(target.upstream_started_at)
+        .bind(target.matched_group_id)
+        .bind(target.route_selection.as_str())
+        .bind(
+            target
+                .route_priority
+                .map(|priority| i32::try_from(priority).map_err(|_| LlmError::StoreUnavailable))
+                .transpose()?,
+        )
         .execute(&self.pool)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?
@@ -575,6 +595,7 @@ mod tests {
             user_id: fixture.user_id,
             auth_method: DataPlaneAuthMethod::Oidc,
             api_key_id: None,
+            api_key_route_group_id: None,
             model_id: fixture.model_id,
             logical_model: "test-chat".to_owned(),
             max_tokens: 1000,
@@ -693,7 +714,7 @@ mod tests {
         let (first, second) = tokio::join!(first, second);
         let call_id = match (first, second) {
             (Ok(call_id), Err(LlmError::QuotaExceeded))
-            | (Err(LlmError::QuotaExceeded), Ok(call_id)) => call_id,
+            | (Err(LlmError::QuotaExceeded), Ok(call_id)) => call_id.call_id,
             (first, second) => {
                 panic!("expected one reservation and one quota error: {first:?}, {second:?}")
             }
@@ -771,7 +792,8 @@ mod tests {
             .store
             .begin_message(begin(&fixture, "req-overdraw", 200_000))
             .await
-            .expect("reserve within remaining balance");
+            .expect("reserve within remaining balance")
+            .call_id;
         for _ in 0..2 {
             database
                 .store
@@ -824,7 +846,8 @@ mod tests {
             .store
             .begin_message(begin(&fixture, "req-missing-usage", 600_000))
             .await
-            .expect("reserve");
+            .expect("reserve")
+            .call_id;
         database
             .store
             .finish_message(finish(
@@ -911,7 +934,8 @@ mod tests {
                 .store
                 .begin_message(begin(&fixture, "req-missing-usage", 600_000))
                 .await
-                .expect("reserve");
+                .expect("reserve")
+                .call_id;
             let mut finish = finish(
                 call_id,
                 status,
@@ -942,6 +966,136 @@ mod tests {
                 "{status:?} delivered={delivered}"
             );
         }
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn api_key_route_group_limits_authorization_and_fails_closed_on_revocation() {
+        let database = TestDatabase::new().await;
+        let fixture = database.fixture(1_000_000).await;
+        let bound_group = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO \"groups\" (tenant_id, name, created_at)
+             SELECT id, 'bound-group', NOW() FROM tenants WHERE slug = 'default'
+             RETURNING id",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("insert bound group");
+        sqlx::query(
+            "INSERT INTO user_group_memberships (user_id, group_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(fixture.user_id)
+        .bind(bound_group)
+        .execute(&database.store.pool)
+        .await
+        .expect("bind second group");
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(bound_group)
+        .bind(fixture.model_id)
+        .execute(&database.store.pool)
+        .await
+        .expect("grant bound group");
+        sqlx::query("UPDATE users SET api_keys_enabled = true WHERE id = $1")
+            .bind(fixture.user_id)
+            .execute(&database.store.pool)
+            .await
+            .expect("enable user keys");
+        let key_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO user_api_keys (
+                user_id, label, prefix, token_hash, route_group_id, created_at
+             ) VALUES ($1, 'bound-key', 'tq_sk_test', $2, $3, NOW())
+             RETURNING id",
+        )
+        .bind(fixture.user_id)
+        .bind([9_u8; 32].as_slice())
+        .bind(bound_group)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("insert bound key");
+
+        let mut bound = begin(&fixture, "req-bound-group", 1000);
+        bound.auth_method = DataPlaneAuthMethod::ApiKey;
+        bound.api_key_id = Some(key_id);
+        bound.api_key_route_group_id = Some(bound_group);
+        let begun = database
+            .store
+            .begin_message(bound.clone())
+            .await
+            .expect("bound group is authorized");
+        assert_eq!(begun.authorized_group_ids, BTreeSet::from([bound_group]));
+
+        sqlx::query(
+            "UPDATE message_calls
+             SET matched_group_id = $1, route_selection = 'api_key_group', route_priority = 10
+             WHERE id = $2",
+        )
+        .bind(bound_group)
+        .bind(begun.call_id)
+        .execute(&database.store.pool)
+        .await
+        .expect("attach route attribution");
+        let usage = database
+            .store
+            .usage(fixture.user_id, 1, 20)
+            .await
+            .expect("query route attribution");
+        assert_eq!(usage.items.len(), 1);
+        assert_eq!(usage.items[0].matched_group_id, Some(bound_group));
+        assert_eq!(
+            usage.items[0].matched_group_name.as_deref(),
+            Some("bound-group")
+        );
+        assert_eq!(
+            usage.items[0].route_selection.as_deref(),
+            Some("api_key_group")
+        );
+        assert_eq!(usage.items[0].route_priority, Some(10));
+
+        let mut mismatched = bound.clone();
+        mismatched.request_id = "req-mismatched-group".to_owned();
+        mismatched.api_key_route_group_id = Some(fixture.group_id);
+        assert!(matches!(
+            database.store.begin_message(mismatched).await,
+            Err(LlmError::Unauthenticated)
+        ));
+
+        sqlx::query("DELETE FROM group_model_grants WHERE group_id = $1")
+            .bind(bound_group)
+            .execute(&database.store.pool)
+            .await
+            .expect("revoke bound grant");
+        let mut revoked_grant = bound.clone();
+        revoked_grant.request_id = "req-revoked-bound-grant".to_owned();
+        assert!(matches!(
+            database.store.begin_message(revoked_grant).await,
+            Err(LlmError::Forbidden)
+        ));
+
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(bound_group)
+        .bind(fixture.model_id)
+        .execute(&database.store.pool)
+        .await
+        .expect("restore bound grant");
+        sqlx::query("DELETE FROM user_group_memberships WHERE group_id = $1")
+            .bind(bound_group)
+            .execute(&database.store.pool)
+            .await
+            .expect("revoke bound membership");
+        let mut revoked_membership = bound;
+        revoked_membership.request_id = "req-revoked-bound-membership".to_owned();
+        assert!(matches!(
+            database.store.begin_message(revoked_membership).await,
+            Err(LlmError::Forbidden)
+        ));
         database.cleanup().await;
     }
 

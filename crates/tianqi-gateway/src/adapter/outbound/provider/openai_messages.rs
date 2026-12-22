@@ -952,6 +952,9 @@ mod tests {
             upstream_model: "upstream-openai-model".to_owned(),
             max_output_tokens: 8192,
             max_context_tokens: 128_000,
+            matched_group_id: None,
+            route_priority: None,
+            selection: crate::domain::snapshot::RouteSelectionKind::Default,
         }
     }
 
