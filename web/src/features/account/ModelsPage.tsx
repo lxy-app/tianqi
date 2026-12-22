@@ -6,19 +6,6 @@ import { buildMessagesCurl } from './modelsCurl';
 import { useAccountModelsQuery } from './queries';
 import type { AccountModel } from './types';
 
-function formatBytes(value: number) {
-  const units = ['B', 'KiB', 'MiB', 'GiB'];
-  let size = value;
-  let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024;
-    unit += 1;
-  }
-  return `${new Intl.NumberFormat('zh-CN', {
-    maximumFractionDigits: 1,
-  }).format(size)} ${units[unit]}`;
-}
-
 function ModelCard({ model }: { model: AccountModel }) {
   const curl = buildMessagesCurl(model.name, window.location.origin);
   return (
@@ -40,11 +27,6 @@ function ModelCard({ model }: { model: AccountModel }) {
               key: 'context',
               label: '上下文',
               children: `${model.max_context_tokens.toLocaleString('zh-CN')} Token`,
-            },
-            {
-              key: 'request-size',
-              label: '请求大小',
-              children: `最大 ${formatBytes(model.max_request_bytes)}`,
             },
             {
               key: 'pricing-currency',

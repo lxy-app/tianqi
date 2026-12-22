@@ -179,11 +179,6 @@ function DefinitionContent({ definition }: { definition: AssetDefinition }) {
             children: definition.max_context_tokens,
           },
           {
-            key: 'max_request_bytes',
-            label: '最大请求字节数',
-            children: definition.max_request_bytes,
-          },
-          {
             key: 'pricing_currency',
             label: '计价币种',
             children: definition.pricing.currency,

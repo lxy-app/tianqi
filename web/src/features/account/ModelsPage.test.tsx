@@ -53,7 +53,8 @@ describe('ModelsPage', () => {
     expect(screen.getByText('已授权模型')).toBeInTheDocument();
     expect(screen.getByText(/不代表上游连通性或实际可调用性已经验证/)).toBeInTheDocument();
     expect(screen.getByText('128,000 Token')).toBeInTheDocument();
-    expect(screen.getByText('最大 2 MiB')).toBeInTheDocument();
+    expect(screen.queryByText('请求大小')).not.toBeInTheDocument();
+    expect(screen.queryByText('最大 2 MiB')).not.toBeInTheDocument();
 
     const expectedCurl = buildMessagesCurl('demo-model', window.location.origin);
     const example = screen.getByLabelText('demo-model 的 curl 示例');

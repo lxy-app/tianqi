@@ -210,6 +210,7 @@ describe('AssetDetailPage', () => {
     expect(await screen.findByText('模型：support-chat')).toBeInTheDocument();
     expect(screen.getByText('8192')).toBeInTheDocument();
     expect(screen.getByText('Support Chat')).toBeInTheDocument();
+    expect(screen.queryByText('最大请求字节数')).not.toBeInTheDocument();
     expect(screen.queryByText('能力')).not.toBeInTheDocument();
     expect(screen.queryByText(/全部版本/)).not.toBeInTheDocument();
 

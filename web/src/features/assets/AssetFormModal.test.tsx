@@ -256,7 +256,6 @@ async function fillValidModel(
 ) {
   await user.type(screen.getByLabelText('模型 ID'), name);
   await user.type(screen.getByLabelText('最大上下文 Token 数'), '8192');
-  await user.type(screen.getByLabelText('最大请求字节数'), '1024');
   await user.type(screen.getByLabelText('输入单价（每百万 Token）'), '2');
   await user.type(screen.getByLabelText('输出单价（每百万 Token）'), '8');
 }
@@ -370,27 +369,21 @@ describe('AssetFormModal', () => {
     });
   });
 
-  it('validates positive integers and the 4 MiB request limit before creating a model', async () => {
+  it('validates positive integer context tokens before creating a model', async () => {
     const user = userEvent.setup();
     renderModal();
     await user.type(screen.getByLabelText('模型 ID'), 'invalid-model');
     await user.type(screen.getByLabelText('最大上下文 Token 数'), '0');
-    await user.type(screen.getByLabelText('最大请求字节数'), '4194305');
 
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     expect(
       await screen.findByText('最大上下文 Token 数必须为正整数。'),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('最大请求字节数不能超过 4194304。'),
-    ).toBeInTheDocument();
     expect(createAssetMock).not.toHaveBeenCalled();
 
     await user.clear(screen.getByLabelText('最大上下文 Token 数'));
     await user.type(screen.getByLabelText('最大上下文 Token 数'), '1.5');
-    await user.clear(screen.getByLabelText('最大请求字节数'));
-    await user.type(screen.getByLabelText('最大请求字节数'), '1024');
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     expect(
@@ -402,6 +395,7 @@ describe('AssetFormModal', () => {
   it('creates a model with its ID, display name, and exact numeric request body', async () => {
     const user = userEvent.setup();
     const { onClose, onSuccess } = renderModal();
+    expect(screen.queryByLabelText('最大请求字节数')).not.toBeInTheDocument();
     await fillValidModel(user, '  deep-model  ');
     await user.type(screen.getByLabelText('模型名称'), '  Deep Model  ');
 
@@ -412,7 +406,7 @@ describe('AssetFormModal', () => {
       name: 'deep-model',
       display_name: 'Deep Model',
       max_context_tokens: 8192,
-      max_request_bytes: 1024,
+      max_request_bytes: 4_194_304,
       pricing: defaultPricing,
     });
     expect(updateAssetMock).not.toHaveBeenCalled();
@@ -455,7 +449,7 @@ describe('AssetFormModal', () => {
     expect(screen.getByLabelText('最大上下文 Token 数')).toHaveDisplayValue(
       '32768',
     );
-    expect(screen.getByLabelText('最大请求字节数')).toHaveDisplayValue('65536');
+    expect(screen.queryByLabelText('最大请求字节数')).not.toBeInTheDocument();
     expect(screen.getByLabelText('输入单价（每百万 Token）')).toHaveDisplayValue(
       '2',
     );
@@ -469,7 +463,7 @@ describe('AssetFormModal', () => {
       name: 'existing-model',
       display_name: 'Existing Model',
       max_context_tokens: 32_768,
-      max_request_bytes: 65_536,
+      max_request_bytes: 4_194_304,
       pricing: defaultPricing,
     });
     const body = updateAssetMock.mock.calls[0][2];
@@ -514,7 +508,7 @@ describe('AssetFormModal', () => {
       name: 'renamed-model',
       display_name: 'Renamed Model',
       max_context_tokens: 32_768,
-      max_request_bytes: 65_536,
+      max_request_bytes: 4_194_304,
       pricing: defaultPricing,
     });
   });
@@ -1490,7 +1484,7 @@ describe('AssetFormModal', () => {
     expect(screen.getByLabelText('最大上下文 Token 数')).toHaveDisplayValue(
       '8192',
     );
-    expect(screen.getByLabelText('最大请求字节数')).toHaveDisplayValue('1024');
+    expect(screen.queryByLabelText('最大请求字节数')).not.toBeInTheDocument();
     expect(onSuccess).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });

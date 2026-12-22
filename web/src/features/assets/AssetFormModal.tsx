@@ -76,7 +76,9 @@ import {
   isRouteDefinition,
 } from './types';
 
-const MAX_REQUEST_BYTES = 4_194_304;
+// Transport limits are not model capabilities. Keep the legacy API field
+// pinned to the gateway ceiling instead of exposing it in model forms.
+const MODEL_REQUEST_BYTES = 4_194_304;
 const MAX_ROUTE_CANDIDATES = 32;
 
 export interface AssetFormModalProps {
@@ -100,7 +102,6 @@ interface AssetFormValues {
   name: string;
   display_name: string;
   max_context_tokens: number | null;
-  max_request_bytes: number | null;
   pricing: ModelPricingFormValue;
   provider_id: string;
   protocol: ProviderProtocol;
@@ -125,7 +126,6 @@ interface AssetFormErrors {
   name?: string;
   display_name?: string;
   max_context_tokens?: string;
-  max_request_bytes?: string;
   pricing: ModelPricingFormErrors;
   provider_id?: string;
   base_url?: string;
@@ -163,7 +163,6 @@ function emptyValues(): AssetFormValues {
     name: '',
     display_name: '',
     max_context_tokens: null,
-    max_request_bytes: null,
     pricing: emptyModelPricing(),
     provider_id: '',
     protocol: 'openai_compatible',
@@ -193,7 +192,6 @@ function initialFormState(
   if (kind === 'model' && isModelDefinition(definition)) {
     values.display_name = definition.display_name ?? '';
     values.max_context_tokens = definition.max_context_tokens;
-    values.max_request_bytes = definition.max_request_bytes;
     values.pricing = modelPricingFromDefinition(definition.pricing);
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
     values.display_name = definition.display_name ?? '';
@@ -280,16 +278,6 @@ function validateForm(
       values.max_context_tokens,
       '最大上下文 Token 数',
     );
-    errors.max_request_bytes = positiveIntegerError(
-      values.max_request_bytes,
-      '最大请求字节数',
-    );
-    if (
-      values.max_request_bytes !== null &&
-      values.max_request_bytes > MAX_REQUEST_BYTES
-    ) {
-      errors.max_request_bytes = '最大请求字节数不能超过 4194304。';
-    }
     errors.pricing = validateModelPricing(values.pricing);
   }
 
@@ -982,7 +970,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             name: values.name.trim(),
             display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
-            max_request_bytes: values.max_request_bytes as number,
+            max_request_bytes: MODEL_REQUEST_BYTES,
             pricing: modelPricingToRequest(values.pricing),
           };
         } else if (kind === 'provider') {
@@ -1020,7 +1008,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             name: values.name.trim(),
             display_name: values.display_name.trim() || null,
             max_context_tokens: values.max_context_tokens as number,
-            max_request_bytes: values.max_request_bytes as number,
+            max_request_bytes: MODEL_REQUEST_BYTES,
             pricing: modelPricingToRequest(values.pricing),
           };
         } else if (kind === 'provider') {
@@ -1190,21 +1178,6 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   value={values.max_context_tokens}
                   onChange={(max_context_tokens) =>
                     updateValues({ ...values, max_context_tokens })
-                  }
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-              <Form.Item
-                label="最大请求字节数"
-                required
-                validateStatus={errors.max_request_bytes ? 'error' : undefined}
-                help={errors.max_request_bytes}
-              >
-                <InputNumber
-                  aria-label="最大请求字节数"
-                  value={values.max_request_bytes}
-                  onChange={(max_request_bytes) =>
-                    updateValues({ ...values, max_request_bytes })
                   }
                   style={{ width: '100%' }}
                 />

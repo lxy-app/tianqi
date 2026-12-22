@@ -51,7 +51,7 @@ DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例�
 
 图片块只接受 user 消息顶层的 `{"type":"image","source":{"type":"base64","media_type":"...","data":"..."}}`。`media_type` 仅允许 `image/jpeg`、`image/png`、`image/gif`、`image/webp`，`data` 必须是非空标准 base64；URL 图片、assistant 图片和 tool_result 内图片仍明确拒绝。
 
-base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计入逻辑模型 `max_request_bytes` 和全局入口上限。超过所选逻辑模型上限时返回 413 `invalid_request_error`，不会创建调用流水或调用上游。DSH 若首轮工具调用成功、工具结果回填后超限，应在管理后台提高模型“最大请求字节数”（最高 4194304），而不是修改上游模型名。
+base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计入逻辑模型 `max_request_bytes` 和全局入口上限。超过所选逻辑模型上限时返回 413 `invalid_request_error`，不会创建调用流水或调用上游。该传输层字段不属于模型能力，管理前端的模型创建、编辑、详情和用户控制台均不展示它；前端保存模型时统一提交 4194304（4 MiB），包括将既有模型遗留的更低值规范化。直接调用管理 API 的高级客户端仍可设置更低的模型级限制。
 
 路由按请求实际需要的输入模态过滤候选：文本、系统提示和工具要求 `text`，图片要求 `image`，图文混合请求要求同一 ChannelModel 对应的 ProviderModel 同时声明两者。过滤后在剩余候选内按权重选择；没有支持所需模态组合的路由时返回 400 `invalid_request_error`，不调用上游。请在 Provider 的供应商模型目录中准确配置 `input_modalities`，只修改逻辑模型名称或 ChannelModel 映射不会授予图片能力。所属 Provider 协议为 `anthropic_messages` 或 `openai_compatible` 的启用渠道均可参与本接口（见第 5 节）。
 
