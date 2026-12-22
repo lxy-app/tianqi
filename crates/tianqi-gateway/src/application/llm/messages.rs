@@ -21,7 +21,7 @@ use super::{
 use crate::{
     application::asset::{AssetSnapshotService, SnapshotUseError},
     domain::{
-        asset::{InputModality, ProviderProtocol},
+        asset::InputModality,
         quota::TokenUsage,
         snapshot::{ModelTarget, RouteSelection, SnapshotResolveError},
     },
@@ -240,9 +240,6 @@ impl MessagesService {
                     LlmError::RouteUnavailable
                 }
             })?;
-        if target.protocol != ProviderProtocol::AnthropicMessages {
-            return Err(LlmError::UnsupportedProtocol);
-        }
         if command.max_tokens > target.max_output_tokens
             || command.max_tokens >= target.max_context_tokens
             || command.max_tokens >= model.max_context_tokens
@@ -1020,6 +1017,24 @@ mod tests {
         assert_eq!(finishes.len(), 1);
         assert_eq!(finishes[0].status, MessageTerminalStatus::Failed);
         assert_eq!(finishes[0].error_code, Some("unsupported_input_modality"));
+    }
+
+    #[tokio::test]
+    async fn openai_compatible_channel_reaches_the_provider_port() {
+        let mut data = snapshot_data(true);
+        for asset in &mut data.assets {
+            if let AssetDefinition::Provider(provider) = &mut asset.definition {
+                provider.protocol = ProviderProtocol::OpenAiCompatible;
+            }
+        }
+        let fixture = fixture(data, None, None, complete_reply()).await;
+        let invocation = fixture
+            .invoke(false)
+            .await
+            .expect("openai-compatible route invocation");
+        assert!(matches!(invocation, MessageInvocation::Complete(_)));
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.store.targets.lock().expect("targets").len(), 1);
     }
 
     #[tokio::test]

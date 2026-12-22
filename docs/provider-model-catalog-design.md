@@ -600,7 +600,7 @@ PUT /channels/{id}
 
 ### 尚未落地
 
-- OpenAI Compatible 上游到 Anthropic Messages 的请求参数翻译、多 Key 运行时调度与冷却。
+- 多 Key 运行时调度与冷却（OpenAI Compatible 上游到 Anthropic Messages 的请求/响应/SSE 转换已实现，见 `docs/messages.md` 第 5 节）。
 - 多凭证运行时轮询、并发上限、认证失败隔离、冷却、重试/降级和凭证级席位状态。
 - KMS/Vault 托管主密钥、自动轮换和跨实例协调。
 - Gemini 协议、自动创建逻辑模型/路由、批量参数模板。

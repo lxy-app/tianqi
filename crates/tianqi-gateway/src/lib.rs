@@ -2,8 +2,8 @@
 //!
 //! This crate provides the management control plane, current model assets,
 //! local asset snapshots, the Anthropic-compatible Messages data plane, and the
-//! controlled read-only MCP data plane. OpenAI upstream Messages conversion
-//! remains a separate capability.
+//! controlled read-only MCP data plane. The Messages data plane forwards to both
+//! Anthropic Messages and OpenAI Compatible (Chat Completions) upstreams.
 
 mod adapter;
 mod application;

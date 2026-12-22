@@ -22,8 +22,6 @@ pub(crate) enum LlmError {
     SnapshotUnavailable,
     #[error("the logical model has no usable route")]
     RouteUnavailable,
-    #[error("the selected channel protocol is unsupported")]
-    UnsupportedProtocol,
     #[error("the selected channel credential is unavailable")]
     CredentialUnavailable,
     #[error("the upstream rejected the channel credential")]
@@ -58,7 +56,6 @@ impl LlmError {
             Self::RateLimited => "rate_limit_error",
             Self::SnapshotUnavailable => "snapshot_unavailable",
             Self::RouteUnavailable => "route_unavailable",
-            Self::UnsupportedProtocol => "unsupported_channel_protocol",
             Self::CredentialUnavailable => "credential_unavailable",
             Self::UpstreamUnauthorized => "upstream_unauthorized",
             Self::UpstreamRateLimited => "upstream_rate_limited",

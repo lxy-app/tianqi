@@ -546,7 +546,7 @@ describe('AssetFormModal', () => {
     await selectOption(
       user,
       '协议',
-      'Anthropic Messages（支持文本调用）',
+      'Anthropic Messages（原生协议调用）',
     );
     await user.type(
       screen.getByLabelText('固定 Base URL'),
@@ -604,7 +604,7 @@ describe('AssetFormModal', () => {
     await selectOption(
       user,
       '协议',
-      'OpenAI Compatible（当前仅模型发现）',
+      'OpenAI Compatible（支持 Messages 转换）',
     );
     await user.clear(screen.getByLabelText('固定 Base URL'));
     await user.type(

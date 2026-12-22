@@ -407,7 +407,6 @@ impl From<LlmError> for ApiError {
             ),
             LlmError::SnapshotUnavailable
             | LlmError::RouteUnavailable
-            | LlmError::UnsupportedProtocol
             | LlmError::CredentialUnavailable
             | LlmError::UpstreamUnauthorized
             | LlmError::UpstreamRateLimited

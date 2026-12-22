@@ -18,12 +18,25 @@ use crate::{
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const RESPONSE_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const RESPONSE_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Shared client policy for model providers: no proxy, no unreviewed redirects,
+/// validated DNS at connect time and a bounded connect timeout. There is
+/// deliberately no whole-request timeout so healthy streams can last.
+pub(super) fn build_shared_client() -> Result<reqwest::Client, ProviderError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .dns_resolver2(ValidatedDnsResolver)
+        .build()
+        .map_err(|_| ProviderError::before_send(ProviderErrorKind::Unavailable))
+}
 
 /// One client is constructed by the composition root and shared by invocations.
 /// There is deliberately no whole-request timeout on the client: response-header
@@ -33,15 +46,15 @@ pub(crate) struct HttpAnthropicProvider {
 }
 
 impl HttpAnthropicProvider {
+    #[cfg(test)]
     pub(crate) fn new() -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .dns_resolver2(ValidatedDnsResolver)
-            .build()
-            .map_err(|_| ProviderError::before_send(ProviderErrorKind::Unavailable))?;
-        Ok(Self { client })
+        Ok(Self {
+            client: build_shared_client()?,
+        })
+    }
+
+    pub(crate) fn with_client(client: reqwest::Client) -> Self {
+        Self { client }
     }
 
     fn build_request(
@@ -92,7 +105,7 @@ impl AnthropicProvider for HttpAnthropicProvider {
     }
 }
 
-fn validate_response_content_type(
+pub(super) fn validate_response_content_type(
     response: &reqwest::Response,
     stream: bool,
 ) -> Result<(), ProviderError> {
@@ -256,7 +269,7 @@ fn messages_url(target: &RouteSelection) -> Result<Url, ProviderError> {
     Ok(url)
 }
 
-fn map_status(status: StatusCode) -> ProviderError {
+pub(super) fn map_status(status: StatusCode) -> ProviderError {
     let kind = match status.as_u16() {
         401 | 403 => ProviderErrorKind::Unauthorized,
         429 => ProviderErrorKind::RateLimited,
@@ -266,7 +279,7 @@ fn map_status(status: StatusCode) -> ProviderError {
     ProviderError::after_send(kind)
 }
 
-fn map_reqwest_error(error: reqwest::Error) -> ProviderError {
+pub(super) fn map_reqwest_error(error: reqwest::Error) -> ProviderError {
     ProviderError::after_send(if error.is_timeout() {
         ProviderErrorKind::Timeout
     } else {
@@ -274,15 +287,17 @@ fn map_reqwest_error(error: reqwest::Error) -> ProviderError {
     })
 }
 
-const fn invalid_response() -> ProviderError {
+pub(super) const fn invalid_response() -> ProviderError {
     ProviderError::after_send(ProviderErrorKind::InvalidResponse)
 }
 
-const fn stream_timeout() -> ProviderError {
+pub(super) const fn stream_timeout() -> ProviderError {
     ProviderError::after_send(ProviderErrorKind::Timeout)
 }
 
-async fn read_complete_body(mut response: reqwest::Response) -> Result<Vec<u8>, ProviderError> {
+pub(super) async fn read_complete_body(
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, ProviderError> {
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
@@ -361,7 +376,7 @@ fn parse_complete_message(
     })
 }
 
-fn validate_tool_call(id: &str, name: &str, input: &Value) -> Result<(), ProviderError> {
+pub(super) fn validate_tool_call(id: &str, name: &str, input: &Value) -> Result<(), ProviderError> {
     if id.is_empty()
         || name.is_empty()
         || id.chars().any(char::is_control)
@@ -429,7 +444,7 @@ fn usage_number(value: &Value) -> Result<i64, ProviderError> {
 /// retained; complete lines in a network chunk are processed without copying the
 /// whole chunk or queueing an unbounded number of decoded events.
 #[derive(Default)]
-struct SseParser {
+pub(super) struct SseParser {
     line: Vec<u8>,
     event_type: Option<String>,
     data: Vec<u8>,
@@ -439,7 +454,7 @@ struct SseParser {
 }
 
 impl SseParser {
-    fn push_segment(
+    pub(super) fn push_segment(
         &mut self,
         segment: &[u8],
         terminated: bool,
@@ -530,7 +545,7 @@ impl SseParser {
         }))
     }
 
-    fn finish(&mut self) -> Result<Option<RawSseEvent>, ProviderError> {
+    pub(super) fn finish(&mut self) -> Result<Option<RawSseEvent>, ProviderError> {
         if !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
             if let Some(event) = self.process_line(&line)? {
@@ -541,9 +556,9 @@ impl SseParser {
     }
 }
 
-struct RawSseEvent {
-    event_type: String,
-    data: Vec<u8>,
+pub(super) struct RawSseEvent {
+    pub(super) event_type: String,
+    pub(super) data: Vec<u8>,
 }
 
 #[derive(Default)]

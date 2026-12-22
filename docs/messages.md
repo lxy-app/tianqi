@@ -3,7 +3,7 @@
 > 文档状态：当前实现说明
 > 日期：2026-12-22
 
-本文描述 `GET /v1/models`、`POST /v1/messages`、Anthropic 兼容上游转发、数据面双认证、用户组模型授权、按模型定价币种（CNY/USD）扣减的货币余额和用量流水。这里的“真实转发”指真实执行 Anthropic Messages 协议的 HTTP 请求与响应处理，**不是硬编码连接 Anthropic 官方服务**。上游地址、协议、渠道凭证和实际上游模型名只来自当前路由选中的已启用资产。
+本文描述 `GET /v1/models`、`POST /v1/messages`、Anthropic Messages 与 OpenAI Compatible 上游转发、数据面双认证、用户组模型授权、按模型定价币种（CNY/USD）扣减的货币余额和用量流水。这里的“真实转发”指真实执行上游 HTTP 请求与响应/SSE 处理（Anthropic Messages 原生转发，或 OpenAI Chat Completions 双向协议转换），**不是硬编码连接 Anthropic 或 DeepSeek 官方服务**。上游地址、协议、渠道凭证和实际上游模型名只来自当前路由选中的已启用资产。
 
 ## 1. 公开数据面协议
 
@@ -49,13 +49,29 @@ x-api-key: <gateway-api-key>
 
 DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例如 `http://127.0.0.1:5173`），由 SDK 自行追加 `/v1/messages`；把 `/v1` 写进 baseURL 会请求不存在的 `/v1/v1/messages`。网关的 Provider `base_url` 是上游地址，规则相反：可以带 `/v1`。
 
-图片块只接受 user 消息顶层的 `{"type":"image","source":{"type":"base64","media_type":"...","data":"..."}}`。`media_type` 仅允许 `image/jpeg`、`image/png`、`image/gif`、`image/webp`，`data` 必须是非空标准 base64；URL 图片、assistant 图片和 tool_result 内图片仍明确拒绝。base64 后的完整 JSON 请求体继续受逻辑模型 `max_request_bytes` 和全局入口上限约束。
+图片块只接受 user 消息顶层的 `{"type":"image","source":{"type":"base64","media_type":"...","data":"..."}}`。`media_type` 仅允许 `image/jpeg`、`image/png`、`image/gif`、`image/webp`，`data` 必须是非空标准 base64；URL 图片、assistant 图片和 tool_result 内图片仍明确拒绝。
 
-路由按请求实际需要的输入模态过滤候选：文本、系统提示和工具要求 `text`，图片要求 `image`，图文混合请求要求同一 ChannelModel 对应的 ProviderModel 同时声明两者。过滤后在剩余候选内按权重选择；没有支持所需模态组合的路由时返回 400 `invalid_request_error`，不调用上游。请在 Provider 的供应商模型目录中准确配置 `input_modalities`，只修改逻辑模型名称或 ChannelModel 映射不会授予图片能力。
+base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计入逻辑模型 `max_request_bytes` 和全局入口上限。超过所选逻辑模型上限时返回 413 `invalid_request_error`，不会创建调用流水或调用上游。DSH 若首轮工具调用成功、工具结果回填后超限，应在管理后台提高模型“最大请求字节数”（最高 4194304），而不是修改上游模型名。
 
-为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。URL 图片、Extended Thinking、Batch、Files、温度、`tool_choice`、`metadata` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。上游请求固定显式携带 `thinking: {"type":"disabled"}`，避免默认开启思考的 Anthropic 兼容 Provider 返回网关尚不支持的 thinking 内容块；这不表示调用方可以启用 Extended Thinking。`/v1/chat/completions` 仍未注册。
+路由按请求实际需要的输入模态过滤候选：文本、系统提示和工具要求 `text`，图片要求 `image`，图文混合请求要求同一 ChannelModel 对应的 ProviderModel 同时声明两者。过滤后在剩余候选内按权重选择；没有支持所需模态组合的路由时返回 400 `invalid_request_error`，不调用上游。请在 Provider 的供应商模型目录中准确配置 `input_modalities`，只修改逻辑模型名称或 ChannelModel 映射不会授予图片能力。所属 Provider 协议为 `anthropic_messages` 或 `openai_compatible` 的启用渠道均可参与本接口（见第 5 节）。
 
-非流式响应和 SSE `message_start.message.model` 均恢复为请求的逻辑模型名，不暴露实际上游模型名。响应内容块支持 `text` 与 `tool_use`；`stop_reason` 可为 `tool_use`。错误使用 Anthropic 风格 `{"type":"error","error":{"type":"...","message":"..."}}`，不复用管理 API 错误信封，也不透传上游错误正文。
+为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。URL 图片、Extended Thinking、Batch、Files、温度、`tool_choice`、`metadata` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。`anthropic_messages` 上游请求固定显式携带 `thinking: {"type":"disabled"}`，避免默认开启思考的 Anthropic 兼容 Provider 返回网关尚不支持的 thinking 内容块；`openai_compatible` 上游请求不发送 `thinking` 字段，上游响应中的 `reasoning_content` 等推理增量字段也不会转发给下游。这不表示调用方可以启用 Extended Thinking。`/v1/chat/completions` 仍未注册。
+
+非流式响应和 SSE `message_start.message.model` 均恢复为请求的逻辑模型名，不暴露实际上游模型名。响应内容块支持 `text` 与 `tool_use`；`stop_reason` 可为 `end_turn`、`max_tokens` 或 `tool_use`（Anthropic 上游也可能返回 `stop_sequence` 及透传的合法 `stop_sequence` 文本）。错误使用 Anthropic 风格 `{"type":"error","error":{"type":"...","message":"..."}}`，不复用管理 API 错误信封，也不透传上游错误正文。主要错误映射：
+
+| 场景 | HTTP 状态与 `error.type` | 说明 |
+|---|---|---|
+| 请求体/版本/模态不匹配或输出上限非法 | `400 invalid_request_error` | 不调用上游；已产生预留时按失败释放 |
+| 请求字节数超过逻辑模型 `max_request_bytes`（`request_body_too_large`） | `413 invalid_request_error` | 预留前拒绝，不调用上游 |
+| 未认证 / 无组模型授权 / 逻辑模型不存在 | `401 authentication_error` / `403 permission_error` / `404 not_found_error` | 按数据面认证与授权边界返回 |
+| 余额不足或实例并发超限（含上游 429） | `429 rate_limit_error` | 上游 429 记录 `upstream_rate_limited` 并释放预留 |
+| 快照不可用或陈旧、路由无可用候选 | `503 overloaded_error`（`The model route is temporarily unavailable.`） | 仅真正的快照/路由不可用使用 `overloaded_error` |
+| 渠道凭证不可用（`credential_unavailable`） | `503 api_error`（`The selected channel credential is unavailable.`） | 不再伪装成模型路由过载 |
+| 网关存储不可用（`store_unavailable`） | `503 api_error`（`The model gateway storage is temporarily unavailable.`） | 不再伪装成模型路由过载 |
+| 上游请求超时 | `504 api_error` | 已发出请求的 `unknown` 结果保留预留、不自动重放 |
+| 上游凭证拒绝、上游明确拒绝、上游不可用或响应协议非法 | `502 api_error` | `error.message` 固定为 `The upstream model request did not complete successfully.`，具体分类写入 `message_calls.error_code` |
+
+历史 `message_calls` 中已存在的 `error_code = 'unsupported_channel_protocol'` 记录仅表示旧版本在开放 OpenAI 上游前拒绝过该请求；`error_code` 是无 CHECK 约束的 `text` 列，新版本不再产生该错误分类。
 
 ## 2. 数据面认证
 
@@ -117,7 +133,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 ```text
 双认证 → 快照查找逻辑模型（含定价） → 用户组授权 + 按定价币种原子预留
 → 参数和有效上限复核 → 按所需输入模态过滤并权重选择 ChannelModel → 解密所选 ChannelCredential
-→ 固定 Anthropic Messages operation → 非流式/SSE → 同事务结束流水与结算
+→ 按协议分发固定 Anthropic Messages 或 OpenAI Chat Completions operation（OpenAI 经协议转换）→ 非流式/SSE → 同事务结束流水与结算
 ```
 
 - 预留金额 `reserve = ceil((max_tokens × output + input_bound × input_price) / 1_000_000)`，其中 `input_bound = min(request_bytes, model.max_context_tokens − max_tokens)`，`input_price = max(input, cache_creation_input, cache_read_input)`。`money_accounts.balance_micros - reserved_micros` 必须足以覆盖预留；`(user_id, currency)` 账户行锁保证多实例并发预留不会超额预留。
@@ -131,14 +147,65 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 ## 5. 上游与 SSE 工程边界
 
-- 仅所属 Provider 为 `anthropic_messages` 的渠道可参与本接口；`openai_compatible` Provider 下的渠道保留模型发现，但尚未实现 Messages 转换。
-- Base URL 以 `/v1` 结尾时固定追加 `/messages`，否则追加 `/v1/messages`。不执行调用方提供的 URL、方法、路径或 Header。
-- 上游请求强制写入 ChannelModel 的 `upstream_model`，并只注入所选凭证的 `x-api-key` 与固定 `anthropic-version`。下游凭证绝不透传。
-- 复用组合根 Client，禁代理、禁未审核重定向，并在连接时复用 DNS/IP 校验。连接超时 3 秒、响应头超时 30 秒、chunk 空闲超时 60 秒；Application 另有 60 秒流空闲与 15 分钟全流上限。
-- 上游请求转发 `tools`、text、base64 image、tool_use 和 tool_result 内容块；不转发调用方提供的 `cache_control`、`eager_input_streaming` 或 `strict`。
-- 非流式响应上限 2 MiB；SSE 单行 64 KiB、单事件 1 MiB，逐 chunk 解析 CRLF/LF、多行 data、注释和 ping，支持的事件为 `message_start`、text 与 tool_use 内容块的 start/delta/stop（含 `input_json_delta`）、`message_delta`、`message_stop` 和 `ping`。tool_use 块 start 的初始 `input` 必须为空对象或缺省；文本块只接受 `text_delta`，tool_use 块只接受 `input_json_delta`。
-- 下游队列上限 16 个事件；每实例最多 64 个并发 Messages 调用。客户端断连会取消读取上游；开始输出后不切渠道、不换 Key、不拼接降级。
-- 当前只选择渠道内首个启用凭证，尚无多 Key 轮询、凭证冷却、认证失败隔离或自动跨渠道降级。
+### 5.1 共同边界
+
+- 所属 Provider 协议为 `anthropic_messages` 或 `openai_compatible` 的启用渠道均可参与本接口，由 Application 使用的出站端口按快照选中目标的协议分发到对应 Outbound Adapter（`adapter::outbound/provider/dispatch.rs`）。Application 不感知 OpenAI JSON 或 SSE 细节；Handler 只做 Anthropic DTO/SSE 编码，绝不把上游原始 OpenAI SSE 直接透传给调用方。
+- 不执行调用方提供的 URL、方法、路径或 Header；两种上游都强制写入路由目标的 `upstream_model`（对调用方隐藏并恢复为逻辑模型名）。下游凭证（`x-api-key`、下游 `Authorization`）绝不透传。
+- 组合根创建一个共享的 `reqwest::Client` 供两种上游适配器复用：禁代理、禁重定向，连接时执行 DNS/IP 校验，连接超时 3 秒、响应头超时 30 秒、chunk 空闲超时 60 秒；Application 另有 60 秒流空闲与 15 分钟全流上限。
+- 非流式响应体上限 2 MiB；SSE 单行 64 KiB、单事件 1 MiB，逐字节增量处理 CRLF/LF、多行 `data` 和注释行，跨 chunk 截断的多字节 UTF-8 字符不会被拆坏。
+- 非 2xx 上游响应不读取、不记录也不透传响应体，统一按状态码映射：401/403 → 上游凭证拒绝（`UpstreamUnauthorized` → 502 `api_error`，流水记 `failed`）；429 → 上游限流（`UpstreamRateLimited` → 429 `rate_limit_error`，记 `failed`）；其余 4xx → 上游拒绝（`UpstreamRejected` → 502 `api_error`，记 `failed`）；5xx → 上游不可用（`UpstreamUnavailable` → 502 `api_error`，请求已发出故记 `unknown` 并保留预留，不自动重放）。
+- 上游请求不转发调用方提供的 `cache_control`、`eager_input_streaming` 或 `strict`。上游响应支持 `text` 与 `tool_use` 内容块；图片输出、thinking 块或其他未知内容块在 Anthropic 上游适配器中判为非法响应，在 OpenAI 上游适配器中忽略非 `content`/`tool_calls` 的增量字段（如 `reasoning_content`），均不写入下游内容块。
+- 下游队列上限 16 个事件；每实例最多 64 个并发 Messages 调用。客户端断连会取消读取上游；开始输出后不切渠道、不换 Key、不拼接降级。当前只选择渠道内首个启用凭证，尚无多 Key 轮询、凭证冷却、认证失败隔离或自动跨渠道降级。
+
+### 5.2 `anthropic_messages` 上游（原生转发）
+
+- URL：Base URL 以 `/v1` 结尾时固定追加 `messages`，否则追加 `/v1/messages`。例如 `https://api.deepseek.com/anthropic` 会请求 `https://api.deepseek.com/anthropic/v1/messages`。
+- 凭证与 Header：只注入所选渠道凭证的 `x-api-key` 和固定 `anthropic-version: 2023-06-01`，以及 `Content-Type: application/json`。
+- 请求：发送 `model`、`messages`（`text`、`image` base64 source、`tool_use`、`tool_result`）、可选 `system`、`max_tokens`、`stream`、固定 `thinking: {"type":"disabled"}` 和 `tools`（`input_schema`）。
+- 非流式响应与 SSE：校验 `type=message`、`role=assistant`、非空 `id`/`model`、usage 必填字段；SSE 支持 `message_start`、text 与 tool_use 块的 start/delta/stop（`text_delta` 与 `input_json_delta`）、`message_delta`、`message_stop` 和 `ping`。tool_use 块 start 的初始 `input` 必须为空对象或缺省。EOF 前未收到 `message_stop` 判为不完整流并失败处理，不伪造成功。
+
+### 5.3 `openai_compatible` 上游（Chat Completions 转换）
+
+`HttpOpenAiMessagesProvider` 把内部 Messages Command/Result/Event 与 OpenAI Chat Completions 协议双向转换。
+
+#### 请求映射（Anthropic → OpenAI）
+
+- **URL**：固定取 `<Provider base_url>/chat/completions`（保留 Base URL 已有路径前缀并去掉末尾空段后追加 `chat/completions`，与模型发现追加 `models` 的规则一致；例如 `https://api.deepseek.com/v1` → `https://api.deepseek.com/v1/chat/completions`）。`ProviderBaseUrl` 已拒绝 query、fragment 和 userinfo。
+- **Header**：固定 `Content-Type: application/json` 与 `Authorization: Bearer <渠道上游 Key>`；不发送 `anthropic-version` 或 `x-api-key`。
+- **顶层字段**：`model = upstream_model`、`max_tokens`、`stream`；`stream=true` 时附带 `stream_options: {"include_usage": true}` 以获取尾包 usage。`tools` 非空时发送，空数组时不发送 `tools` 字段。不发送 `thinking`、推理强度参数或 `tool_choice`。
+
+| Anthropic 输入 | OpenAI Chat Completions 表示 |
+|---|---|
+| `system` | 消息列表首条 `{"role":"system","content":"..."}` |
+| user 仅一个 text 块 | `{"role":"user","content":"..."}`（字符串 content） |
+| user 多个 text 块或含 base64 image | `{"role":"user","content":[{"type":"text","text":"..."},{"type":"image_url","image_url":{"url":"data:<media_type>;base64,<data>"}}]}`，保持 text/image 相对顺序 |
+| user 的 `tool_result` 块 | 每个块生成独立 `{"role":"tool","tool_call_id":<tool_use_id>,"content":<字符串>}`；在该 user 消息的所有 text/image 块之前发送。`is_error` 无 OpenAI 标准字段，不伪造字段，`content` 原样转发 |
+| assistant 的 `text` 块 | 多个文本直接拼接为字符串 `content`；无文本但有工具调用时发送 `"content": null` |
+| assistant 的 `tool_use` 块 | `tool_calls: [{"id":...,"type":"function","function":{"name":...,"arguments":"<JSON 字符串>"}}]` |
+| `tools` | `tools: [{"type":"function","function":{"name":...,"description":...(可选省略),"parameters":input_schema}}]` |
+
+#### 非流式响应转换（OpenAI → Anthropic）
+
+- 校验 `object == "chat.completion"`、`id` 与上游 `model` 非空、`choices` 恰好 1 项且 `index == 0`、`message.role == "assistant"`。`id` 作为下游消息 `id`，`model` 替换为请求的逻辑模型名。
+- `content`（非空字符串时）先转为 `text` 块，随后按顺序把 `tool_calls` 转为 `tool_use` 块。
+- `tool_calls` 防腐：`type` 缺省或为 `"function"`，`id`/`name` 非空、无控制字符且长度不超过 256 字节；`function.arguments` 字符串解析后必须为 JSON object。空串或纯空白 `arguments` 归一化为 `{}`；非法 JSON、数组、字符串、数字等非 object 一律判 `InvalidResponse`（502 `api_error`，请求已发出记 `unknown`、保留预留、不重放）。
+- `stop_reason` 映射：`stop` 与 `content_filter` → `end_turn`；`length` → `max_tokens`；`tool_calls` 与 `function_call` → `tool_use`；`stop_sequence` 恒为 `null`。非流式响应的 `finish_reason` 若为 `null`、缺失或未知字符串，判为 `InvalidResponse`——上游未明确结束的响应绝不记为 `succeeded`。
+
+#### 流式 SSE 转换（OpenAI → Anthropic）
+
+- 只接受 `Content-Type: text/event-stream`（可带 charset 参数）与 `object == "chat.completion.chunk"`、非空且全流一致的 `id`、`choices` 长度 ≤1 且 `index == 0`、`delta.role` 若存在须为 `"assistant"`。SSE 注释行与名为 `ping` 的事件被忽略；名为 `error` 的事件或携带非法 JSON 的 `data` 判为流错误。
+- 事件序列：收到首个合法 chunk 立即发出 `message_start`（`id` 取上游流 `id`，Application 内部 usage 保持全 `None`），随后发出内容块事件，最后发出 `message_delta` 与 `message_stop`。block `index` 从 0 连续分配，所有打开的 block 在收到 `finish_reason` 时按 index 升序发出 `content_block_stop`。`delta.reasoning_content` 等非文本/工具字段不产生下游事件。
+- 工具调用流：
+  - 同一 OpenAI `tool_calls[].index` 的片段独立累积 `id`、分片 `name` 与 `arguments`（兼容 `name` 在 `id` 之前分片到达或重复全名）；冲突的重复 `id` 或 `type != "function"` 判为流错误。
+  - 只有在累计到非空 `id` 与非空 `name` 后才发出 `content_block_start`（`tool_use`），已缓冲的 `arguments` 片段立即作为 `input_json_delta` 补发，后续片段直接流式转发。
+  - 零参数工具（没有任何参数字节）在关闭前补发 `partial_json = "{}"`，保证 Anthropic SDK 按序拼接 `partial_json` 后得到可解析的 JSON 对象。
+- 用量与计费一致性：
+  - OpenAI 的 `prompt_tokens` **包含**缓存命中 token，而 Anthropic `input_tokens` **不含** `cache_read_input_tokens`。网关按 `input = prompt_tokens - cached_tokens` 计算非缓存输入（`cached_tokens` 优先取 `prompt_tokens_details.cached_tokens`，缺失时取 DeepSeek 风格的 `prompt_cache_hit_tokens`；若 `cached > prompt_tokens` 或字段为负数/非整数/超出 `i64` 判 `InvalidResponse`），`cache_read_input_tokens = cached_tokens`（未上报则为 `None`），`output_tokens = completion_tokens`。`cache_creation_input_tokens` 恒为缺失（`None`），不按 0 伪报，避免缓存 token 被按普通输入价与缓存价重复扣费。
+  - `message_delta` 携带累计确认的最新 usage（合并规则为按字段覆盖而非累加，兼容上游在多个 chunk 重复发送累计 usage）；`message_start` 内部 usage 为全 `None`，避免伪造 `0` 用量触发 0 元扣费。若上游完全没有上报任何 usage，`succeeded` 流按第 4 节规则使用预留金额兜底结算。
+  - 为满足 Anthropic SDK 对 `message_start.message.usage` 必填整数字段的解析要求，网关向调用方编码 `message_start` 时始终写出整数 `input_tokens` 和 `output_tokens`（流开始尚未知时在线格式中写 `0`，内部 `TokenUsage` 仍为 `None` 不参与计费合并）。
+- 终止与异常边界：只有先收到合法 `finish_reason`（通过上述映射校验、全部工具参数完整可解析为 JSON object 且所有工具均已发出 `content_block_start`、所有 block 已关闭），再以 `data: [DONE]` 结束（允许 `[DONE]` 后无末尾空行直接 EOF），才产出 `message_delta` + `message_stop`。
+  - `[DONE]` 前缺少 `finish_reason`、EOF 前未收到 `[DONE]`、`finish_reason` 重复出现、`finish_reason` 后仍出现新文本或工具增量、工具 `arguments` 在结束时非法 JSON/非 object、或工具直到结束仍缺 `id`/`name`：一律判为协议/不完整流错误。若此前尚未产出内容则按 `MessagesService` 失败语义处理，若已产出 `message_start`/增量则流水记 `incomplete`（按已确认 usage 或规则结算），并向调用方发送 SSE `event: error`（Anthropic 错误信封），绝不发送伪造的 `message_stop`。
+  - 内存有界：流内累计缓存的工具 `arguments` 总量不超过 2 MiB，单个工具 `id`/`name` 不超过 256 字节，单流分配 block 数与 OpenAI 工具索引数均不超过 1024；超出即判协议错误。单 chunk 解析产出的事件数受 SSE 事件大小与 block 数上限共同约束，队列满时通过有界 `mpsc` 自然形成背压，不缓存完整上游响应体。
 
 ## 6. 验证边界
 

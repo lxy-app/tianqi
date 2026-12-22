@@ -1304,11 +1304,11 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   options={[
                     {
                       value: 'anthropic_messages',
-                      label: 'Anthropic Messages（支持文本调用）',
+                      label: 'Anthropic Messages（原生协议调用）',
                     },
                     {
                       value: 'openai_compatible',
-                      label: 'OpenAI Compatible（当前仅模型发现）',
+                      label: 'OpenAI Compatible（支持 Messages 转换）',
                     },
                   ]}
                   onChange={(protocol) =>

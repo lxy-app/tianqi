@@ -5,7 +5,7 @@
 > 范围：Provider/Channel 拆分、上游凭证池、对外模型到上游模型的映射、Anthropic Messages 优先的数据面调用链
 > 基线：[资产与快照契约](assets.md)、[模型供应商目录设计](provider-model-catalog-design.md)、[架构与 AI 编码规范](architecture.md)、[总体设计](../rust-ai-gateway-design.md)
 
-本文最初是渠道拆分与数据面的实施方案。2026-12-17 第一阶段控制面和第二阶段 Messages 最小闭环已经实现：Provider、渠道、渠道模型、多条渠道凭证、渠道模型发现和路由候选绑定已完成领域、PostgreSQL、管理 API、生成契约及测试。当前 Provider 拥有一个协议、一个 Base URL 和供应商模型目录；Channel 只保存 Provider 引用、账号/套餐与渠道模型，并可保存多条独立凭证。历史 `00007` 迁移曾把现有 Provider 连接迁到同名默认渠道并保留 legacy AAD，后续 `00009` 再把唯一连接归位到 Provider；两步均作为迁移历史保留。`/v1/messages`、双认证、组模型授权、按模型定价币种扣减的货币余额、非流式/SSE 和用量流水已落地，当前准确契约以 [Messages 数据面契约](messages.md) 为准。多凭证运行时调度与冷却、OpenAI 上游转换和自动对账仍未实现；下文保留原始设计推演，不能据此把后续能力写成现状。
+本文最初是渠道拆分与数据面的实施方案。2026-12-17 第一阶段控制面和第二阶段 Messages 最小闭环已经实现：Provider、渠道、渠道模型、多条渠道凭证、渠道模型发现和路由候选绑定已完成领域、PostgreSQL、管理 API、生成契约及测试。当前 Provider 拥有一个协议、一个 Base URL 和供应商模型目录；Channel 只保存 Provider 引用、账号/套餐与渠道模型，并可保存多条独立凭证。历史 `00007` 迁移曾把现有 Provider 连接迁到同名默认渠道并保留 legacy AAD，后续 `00009` 再把唯一连接归位到 Provider；两步均作为迁移历史保留。`/v1/messages`、双认证、组模型授权、按模型定价币种扣减的货币余额、非流式/SSE 和用量流水已落地，当前准确契约以 [Messages 数据面契约](messages.md) 为准。OpenAI 上游 Messages 转换已实现（当前精确映射与边界见 [Messages 数据面契约](messages.md) 第 5 节）；多凭证运行时调度与冷却和自动对账仍未实现。下文保留原始设计推演，不能据此把后续能力写成现状。
 
 ## 1. 核心决策
 
@@ -14,7 +14,7 @@
 3. 模型映射采用 **ModelAsset（对外模型）→ RouteCandidate → ChannelModel（渠道上游模型）→ ProviderModel（供应商模型）**，第一阶段已落地存储、保存校验和领域路由目标。
 4. 后续数据面先在 ChannelModel 候选间选择，再在所选渠道内选择 Credential；不能把每个 Key 展开成 RouteCandidate。当前控制面尚无该两级运行时选择。
 5. **对外数据面已优先实现 Anthropic Messages 风格协议**，首个端到端切片为 `POST /v1/messages`，支持非流式和 SSE 流式文本消息。
-6. 后续首期只打通 **Anthropic Messages 入站 → Anthropic Messages 上游**。现有 OpenAI Compatible 资产协议和模型发现继续保留，但其聊天上游接入需要独立完成到 Anthropic Messages 的参数、事件、用量和错误转换，不属于已承诺能力。
+6. 首期只打通 **Anthropic Messages 入站 → Anthropic Messages 上游**（后续版本已完成 OpenAI Compatible 上游转换，见 [Messages 数据面契约](messages.md) 第 5.3 节）。
 7. 用户共享的是网关发布的逻辑模型及调用额度，不直接接触上游账号或 Key。数据面双认证和用户组模型授权已先于真实转发执行。
 
 ## 2. 实施状态与演进边界
@@ -34,7 +34,7 @@
 后续阶段尚未解决：
 
 - 尚无多凭证轮询、冷却、认证失败隔离、凭证级可用性状态和跨实例协调；
-- 尚无 unknown 结果自动对账、多实例调度、OpenAI 上游 Messages 转换和完整 OTel；
+- 尚无 unknown 结果自动对账、多实例调度和完整 OTel（OpenAI 上游 Messages 转换已实现）；
 - Messages 的当前认证、配额、流水和 SSE 实现以 [Messages 数据面契约](messages.md) 为准。
 
 ## 3. 领域概念与职责
@@ -291,9 +291,9 @@ Application 统一编排“授权 → 配额 → 路由 → 调用”，不能�
 - 对明确响应的 `401/403/429` 是否允许换 Key 或换 Channel，后续按上游执行和计费语义单独评审，不在首期默认开启。
 - 调用方手动重试是新的请求，不能被描述成原请求安全重放。
 
-### 6.6 OpenAI Compatible 上游的后续边界
+### 6.6 OpenAI Compatible 上游转换（已实现，原设计约束）
 
-保留现有 `openai_compatible` 资产协议和模型发现能力；其聊天上游调用尚未实现，首期不宣称其可参与真实 Messages 调用。后续接入时必须单独完成：
+`openai_compatible` 资产协议同时支持模型发现和 `/v1/messages` 聊天上游转换（后者在出站适配器 `openai_messages.rs` 中实现，并通过协议分发器与 Anthropic Messages 上游共用应用用例）。当前精确字段映射、usage、stop_reason 与流式边界以 [Messages 数据面契约](messages.md) 第 5 节为准。以下转换要求已落地：
 
 - Anthropic Messages 参数到 OpenAI Chat Completions 参数的闭集映射；
 - OpenAI 流式 chunk 到 Anthropic 内容块和消息事件的转换；
@@ -506,8 +506,9 @@ domain::asset / domain::snapshot
   复用已实现的 Provider/Channel/ChannelModel/RouteCandidate invariant 与快照目标
 
 adapter::outbound::provider
-  Anthropic Messages 上游适配器、请求/响应防腐、SSE 解码、超时与取消
-  后续 OpenAI Compatible → Anthropic Messages 独立转换适配器
+  Anthropic Messages 上游适配器、协议分发器（dispatch.rs）与
+  OpenAI Compatible → Anthropic Messages 独立转换适配器（openai_messages.rs）
+  请求/响应防腐、SSE 解码、超时与取消
 
 adapter::outbound::postgres（扩展）
   后续 Messages 用量流水与执行记录持久化
@@ -581,6 +582,7 @@ make verify-all
 
 - 已明确 OIDC UserInfo 与受控自助 API Key 双认证、用户组模型授权和按模型定价币种（CNY/USD）扣减的货币余额契约。
 - 已实现 Anthropic 入站 → Anthropic 兼容上游的文本 Messages 非流式和 SSE 流式转发。
+- 后续已补齐 Anthropic 入站 → OpenAI Compatible 上游（Chat Completions）的文本/图片/工具 Messages 非流式与 SSE 转换，契约见 [Messages 数据面契约](messages.md) 第 5.3 节。
 - 已实现固定协议映射、目标校验、超时、取消和调用流水。
 - 请求已发送后的自动重试和跨渠道降级默认不启用。
 

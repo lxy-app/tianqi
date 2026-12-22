@@ -112,4 +112,4 @@ Provider Base URL 只接受 HTTP(S)，禁止用户信息、Query 和 Fragment。
 
 ## 当前限制
 
-OpenAI Compatible 上游到 Anthropic Messages 的请求参数翻译、调用重试与降级、多凭证轮询调度和运行冷却尚未实现。Messages 文本转发、数据面身份/组授权、SSE、用量流水和每实例并发上限见[Messages 数据面契约](messages.md)。KMS/Vault 托管密钥、企业级集中撤权和自动轮换仍未实现；集中式多节点状态上报仍由后续 Issue 完成。
+OpenAI Compatible 上游已支持 Anthropic Messages 的非流式与 SSE 转换（映射规则见 [Messages 数据面契约](messages.md) 第 5 节）；调用重试与降级、多凭证轮询调度和运行冷却尚未实现。Messages 文本/图片/工具转发、数据面身份/组授权、SSE、用量流水和每实例并发上限见[Messages 数据面契约](messages.md)。KMS/Vault 托管密钥、企业级集中撤权和自动轮换仍未实现；集中式多节点状态上报仍由后续 Issue 完成。

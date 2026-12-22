@@ -110,7 +110,7 @@ export function OverviewPage() {
         type="info"
         showIcon
         title="Messages 数据面已接入"
-        description="模型、Provider、Channel 和路由资产支持创建、编辑、禁用及快照校准；/v1/models 返回当前身份已授权的模型目录，/v1/messages 支持 Anthropic 兼容上游的文本、用户 base64 图片与工具调用非流式与 SSE 调用，并执行用户组模型授权和按模型计价币种（CNY/USD）余额结算。URL 图片、Extended Thinking、OpenAI 上游转换与 Casbin 策略仍未开放。"
+        description="模型、Provider、Channel 和路由资产支持创建、编辑、禁用及快照校准；/v1/models 返回当前身份已授权的模型目录，/v1/messages 支持 Anthropic Messages 与 OpenAI Compatible 上游（后者自动转换为 Chat Completions 调用）的文本、用户 base64 图片与工具调用非流式与 SSE 调用，并执行用户组模型授权和按模型计价币种（CNY/USD）余额结算。URL 图片、Extended Thinking 与 Casbin 策略仍未开放。"
       />
     </div>
   );

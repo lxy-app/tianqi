@@ -120,14 +120,20 @@ impl From<LlmError> for MessagesError {
                 "rate_limit_error",
                 "The request rate or concurrency limit was exceeded.",
             ),
-            LlmError::SnapshotUnavailable
-            | LlmError::RouteUnavailable
-            | LlmError::UnsupportedProtocol
-            | LlmError::CredentialUnavailable
-            | LlmError::StoreUnavailable => Self::new(
+            LlmError::SnapshotUnavailable | LlmError::RouteUnavailable => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "overloaded_error",
                 "The model route is temporarily unavailable.",
+            ),
+            LlmError::CredentialUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                "The selected channel credential is unavailable.",
+            ),
+            LlmError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                "The model gateway storage is temporarily unavailable.",
             ),
             LlmError::UpstreamTimeout => Self::new(
                 StatusCode::GATEWAY_TIMEOUT,
@@ -188,4 +194,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unavailable_errors_are_not_reported_as_model_overload() {
+        for (error, expected_kind, expected_message) in [
+            (
+                LlmError::SnapshotUnavailable,
+                "overloaded_error",
+                "The model route is temporarily unavailable.",
+            ),
+            (
+                LlmError::RouteUnavailable,
+                "overloaded_error",
+                "The model route is temporarily unavailable.",
+            ),
+            (
+                LlmError::CredentialUnavailable,
+                "api_error",
+                "The selected channel credential is unavailable.",
+            ),
+            (
+                LlmError::StoreUnavailable,
+                "api_error",
+                "The model gateway storage is temporarily unavailable.",
+            ),
+        ] {
+            let mapped = MessagesError::from(error);
+            assert_eq!(mapped.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(mapped.kind(), expected_kind);
+            assert_eq!(mapped.message(), expected_message);
+        }
+    }
 }

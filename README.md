@@ -16,12 +16,12 @@
 - 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
 - 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射，路由候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
-- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 转发（支持 text、image、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic 兼容 Channel，不绑定 Anthropic 官方服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
+- `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 转发（支持 text、image、tool_use、tool_result 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic Messages 或 OpenAI Compatible 渠道（后者由出站适配器转换为 OpenAI Chat Completions 请求并映射回 Anthropic 响应与 SSE 事件），不绑定任何单一上游服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。
 - MCP 只读 MVP：管理 REST API/固定 GET Operation、工具与不可变版本、服务与不可变 Release，发布完整组级策略 Release；`POST /mcp/{service}` 通过 `rmcp 3.16.0` 提供 Streamable HTTP 的 `initialize`、`tools/list`、`tools/call`。每条请求重新认证，每次调用重新授权，默认拒绝，显式拒绝优先；工具版本授权不自动继承新版本。当前只支持无凭证的上游 GET Operation、JSON Schema 安全子集和固定映射，不提供任意 URL/Method/Header/Body 转发。管理后台 `/admin/mcp` 提供 REST API、工具、服务与授权策略页签，管理角色可只读访问，写操作仅 `platform_admin`；契约见[MCP 只读 MVP](docs/mcp.md)。
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
-当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含 OpenAI Compatible 上游到 Anthropic Messages 的转换、多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；元数据完整的新发现项可随渠道保存在同一事务中追加到 Provider 目录，元数据不足的项明确跳过；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
+当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；元数据完整的新发现项可随渠道保存在同一事务中追加到 Provider 目录，元数据不足的项明确跳过；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
 
 ## 环境要求
 
@@ -60,7 +60,7 @@ curl http://127.0.0.1:9090/readyz
 | `GET /healthz` | 进程存活检查 |
 | `GET /readyz` | 服务就绪检查；停机、无可用资产快照或快照超过陈旧阈值时返回 503 |
 | `GET /v1/models` | Anthropic 兼容数据面模型目录；要求 OIDC Access Token 或受控网关 API Key，只返回当前身份已授权的逻辑模型，支持 `limit`、`before_id`、`after_id` |
-| `POST /v1/messages` | Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 数据面；要求 OIDC Access Token 或受控网关 API Key、组模型授权和模型计价币种（CNY/USD）的可用余额 |
+| `POST /v1/messages` | Anthropic Messages 文本、用户 base64 图片与工具调用非流式/SSE 数据面（支持 Anthropic Messages 与 OpenAI Compatible 上游）；要求 OIDC Access Token 或受控网关 API Key、组模型授权和模型计价币种（CNY/USD）的可用余额 |
 | `POST /mcp/{service}` | MCP Streamable HTTP 只读数据面；要求 OIDC Access Token 或受控网关 API Key、当前用户组的服务与工具版本级策略，提供 `initialize`、`tools/list`、`tools/call` |
 | `GET /auth/login` | 创建一次性 OIDC 登录事务并跳转 Dex；`return_to` 只允许 `/`、站内管理路径和用户控制台路径 |
 | `GET /auth/callback` | 校验 state/nonce/PKCE 与 ID Token，创建轮换后的服务端会话 |
@@ -284,7 +284,7 @@ crates/
 │   │           ├── oidc.rs         # Dex Discovery、PKCE 与 ID Token 验证
 │   │           ├── provider_target.rs # Provider 保存/渠道引用/校准时的 DNS/IP 目标校验
 │   │           ├── credential.rs   # 渠道凭证 v2 AEAD 与数据库解析，兼容 v1
-│   │           ├── provider/       # 固定协议模型发现与 Anthropic Messages 转发
+│   │           ├── provider/       # 固定协议模型发现、Anthropic Messages 转发与 OpenAI Chat Completions 转换
 │   │           ├── rest/           # 固定只读 REST 执行器（受控 DNS、禁用重定向/代理、有界响应）
 │   │           └── postgres/       # SQL、Row 映射、事务与迁移执行
 │   ├── migrations/                 # 身份、审计、资产、渠道凭证、API Key、货币账户、MCP 与调用流水表

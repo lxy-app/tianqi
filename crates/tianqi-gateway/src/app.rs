@@ -10,7 +10,7 @@ use crate::{
             credential::{DatabaseCredentialResolver, MasterKeyCipher},
             oidc::{DexOidcClient, DexOidcConfig},
             postgres::PostgresStore,
-            provider::{HttpAnthropicProvider, HttpChannelModelDiscovery},
+            provider::{HttpChannelModelDiscovery, HttpMessagesProvider},
             provider_target::DnsChannelTargetValidator,
             rest::HttpMcpRestExecutor,
         },
@@ -109,9 +109,9 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     let mcp_data_plane =
         McpDataPlaneService::new(asset_snapshot.clone(), mcp_execution_store, mcp_executor);
     let assets = AssetService::new(asset_store, notifier, target_validator, credential_cipher);
-    let anthropic: Arc<dyn AnthropicProvider> = Arc::new(
-        HttpAnthropicProvider::new()
-            .map_err(|_| io::Error::other("failed to initialize Anthropic Messages provider"))?,
+    let messages_provider: Arc<dyn AnthropicProvider> = Arc::new(
+        HttpMessagesProvider::new()
+            .map_err(|_| io::Error::other("failed to initialize Messages provider"))?,
     );
     let access_tokens: Arc<dyn AccessTokenVerifier> = oidc;
     let data_plane_identities: Arc<dyn DataPlaneIdentityStore> = store.clone();
@@ -125,7 +125,7 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
             asset_snapshot.clone(),
             message_store,
             message_credentials,
-            anthropic,
+            messages_provider,
             64,
             MessagesTimeouts {
                 idle: Duration::from_secs(60),
