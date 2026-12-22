@@ -884,6 +884,316 @@ async fn channel_model_and_provider_model_removal_respect_enabled_routes() {
 }
 
 #[tokio::test]
+async fn empty_channel_can_add_a_provider_model_from_discovery() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+    let provider = create_provider(&app, &token, "deepseek").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID");
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/channels",
+        &token,
+        json!({
+            "name": "my",
+            "provider_id": provider_id,
+            "account_label": null,
+            "plan_label": null,
+            "models": []
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let channel = json_body(response).await;
+    let channel_id = channel["asset"]["id"].as_str().expect("channel ID");
+
+    let response = call(
+        app,
+        "PUT",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        Some(json!({
+            "provider_id": provider_id,
+            "account_label": null,
+            "plan_label": null,
+            "models": [{
+                "provider_model_id": provider_model_id,
+                "upstream_model": "upstream-chat",
+                "disabled": false
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = json_body(response).await;
+    assert_eq!(updated["changed"], true);
+    assert_eq!(
+        updated["asset"]["definition"]["models"][0]["provider_model_id"],
+        provider_model_id
+    );
+    assert!(
+        updated["asset"]["definition"]["models"][0]["channel_model_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    refresh_asset_snapshot(&state).await;
+}
+
+#[tokio::test]
+async fn channel_update_atomically_registers_discovered_provider_models() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+    let provider = create_provider(&app, &token, "deepseek").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let flash_provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("flash Provider model ID");
+    let channel = create_channel(&app, &token, provider_id, flash_provider_model_id, "my").await;
+    let channel_id = channel["asset"]["id"].as_str().expect("channel ID");
+    let flash_channel_model_id = channel["asset"]["definition"]["models"][0]["channel_model_id"]
+        .as_str()
+        .expect("flash Channel model ID");
+    let pro_provider_model_id = "0198f5d0-7d1a-7a59-9d1e-5e8e7f4a1002";
+
+    let update = json!({
+        "provider_id": provider_id,
+        "account_label": "team-a",
+        "plan_label": "coding-plan",
+        "models": [
+            {
+                "channel_model_id": flash_channel_model_id,
+                "provider_model_id": flash_provider_model_id,
+                "upstream_model": "deepseek-flash",
+                "disabled": false
+            },
+            {
+                "provider_model_id": pro_provider_model_id,
+                "upstream_model": "deepseek-v4-pro",
+                "disabled": false
+            }
+        ],
+        "provider_model_additions": [{
+            "provider_model_id": pro_provider_model_id,
+            "upstream_model": "deepseek-v4-pro",
+            "display_name": "DeepSeek-V4-Pro",
+            "max_context_tokens": 1048576,
+            "max_output_tokens": 393216,
+            "input_modalities": ["text"],
+            "reasoning": {
+                "levels": [
+                    {"level": "low", "api_value": "low"},
+                    {"level": "high", "api_value": "high"},
+                    {"level": "max", "api_value": "max"}
+                ]
+            }
+        }]
+    });
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        Some(update.clone()),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated = json_body(response).await;
+    assert_eq!(updated["changed"], true);
+    assert_eq!(
+        updated["asset"]["definition"]["models"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        updated["asset"]["definition"]["models"][1]["provider_model_id"],
+        pro_provider_model_id
+    );
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        Some(update),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let unchanged = json_body(response).await;
+    assert_eq!(unchanged["changed"], false);
+    assert_eq!(
+        unchanged["asset"]["definition"]["models"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+
+    let response = call(
+        app,
+        "GET",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let provider = json_body(response).await;
+    assert_eq!(
+        provider["definition"]["models"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        provider["definition"]["models"][1]["upstream_model"],
+        "deepseek-v4-pro"
+    );
+    assert_eq!(provider["definition"]["models"][1]["position"], 1);
+    refresh_asset_snapshot(&state).await;
+}
+
+#[tokio::test]
+async fn channel_update_rejects_unreferenced_provider_model_additions() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+    let provider = create_provider(&app, &token, "deepseek").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID");
+    let channel = create_channel(&app, &token, provider_id, provider_model_id, "my").await;
+    let channel_id = channel["asset"]["id"].as_str().expect("channel ID");
+    let mut update = channel_request(&channel["asset"]);
+    update["provider_model_additions"] = json!([{
+        "provider_model_id": "0198f5d0-7d1a-7a59-9d1e-5e8e7f4a1004",
+        "upstream_model": "deepseek-v4-pro",
+        "display_name": "DeepSeek-V4-Pro",
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 393216,
+        "input_modalities": ["text"],
+        "reasoning": null
+    }]);
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        Some(update),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_asset");
+
+    let response = call(
+        app,
+        "GET",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let provider = json_body(response).await;
+    assert_eq!(
+        provider["definition"]["models"].as_array().map(Vec::len),
+        Some(1)
+    );
+    refresh_asset_snapshot(&state).await;
+}
+
+#[tokio::test]
+async fn channel_reference_failure_rolls_back_provider_model_additions() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state.clone());
+    let provider = create_provider(&app, &token, "deepseek").await;
+    let provider_id = provider["asset"]["id"].as_str().expect("provider ID");
+    let provider_model_id = provider["asset"]["definition"]["models"][0]["provider_model_id"]
+        .as_str()
+        .expect("provider model ID");
+    let channel = create_channel(&app, &token, provider_id, provider_model_id, "my").await;
+    let channel_id = channel["asset"]["id"].as_str().expect("channel ID");
+    let channel_model_id = channel["asset"]["definition"]["models"][0]["channel_model_id"]
+        .as_str()
+        .expect("channel model ID");
+    let model = create_model(&app, &token, "chat", 32768).await;
+    let model_id = model["asset"]["id"].as_str().expect("model ID");
+    create_route(&app, &token, model_id, channel_id, channel_model_id, 100).await;
+    let new_provider_model_id = "0198f5d0-7d1a-7a59-9d1e-5e8e7f4a1003";
+
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        Some(json!({
+            "provider_id": provider_id,
+            "account_label": "team-a",
+            "plan_label": "coding-plan",
+            "models": [{
+                "provider_model_id": new_provider_model_id,
+                "upstream_model": "deepseek-v4-pro",
+                "disabled": false
+            }],
+            "provider_model_additions": [{
+                "provider_model_id": new_provider_model_id,
+                "upstream_model": "deepseek-v4-pro",
+                "display_name": "DeepSeek-V4-Pro",
+                "max_context_tokens": 1048576,
+                "max_output_tokens": 393216,
+                "input_modalities": ["text"],
+                "reasoning": null
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let error = json_body(response).await;
+    assert_eq!(error["error"]["code"], "channel_model_in_use");
+
+    let response = call(
+        app.clone(),
+        "GET",
+        &format!("/api/admin/v1/providers/{provider_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let provider = json_body(response).await;
+    assert_eq!(
+        provider["definition"]["models"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let response = call(
+        app,
+        "GET",
+        &format!("/api/admin/v1/channels/{channel_id}"),
+        Some(&token),
+        None,
+        false,
+    )
+    .await;
+    let channel = json_body(response).await;
+    assert_eq!(
+        channel["definition"]["models"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        channel["definition"]["models"][0]["channel_model_id"],
+        channel_model_id
+    );
+    refresh_asset_snapshot(&state).await;
+}
+
+#[tokio::test]
 async fn invalid_route_inputs_never_report_success() {
     let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
     let app = build_router(state);

@@ -12,8 +12,8 @@ use super::{
 };
 use crate::domain::{
     asset::{
-        Asset, AssetDefinition, AssetError, AssetKind, ProviderBaseUrl, validate_asset_name,
-        validate_channel_definition, validate_route_definition,
+        Asset, AssetDefinition, AssetError, AssetKind, ProviderBaseUrl, ProviderModelDefinition,
+        validate_asset_name, validate_channel_definition, validate_route_definition,
     },
     identity::{ManagementRole, Principal},
 };
@@ -111,7 +111,50 @@ impl AssetService {
         kind: AssetKind,
         id: Uuid,
         name: Option<String>,
+        definition: AssetDefinition,
+        request_id: String,
+    ) -> Result<AssetMutation, AssetApplicationError> {
+        self.update_asset_inner(
+            principal,
+            kind,
+            id,
+            name,
+            definition,
+            Vec::new(),
+            request_id,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_channel(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        definition: AssetDefinition,
+        provider_model_additions: Vec<ProviderModelDefinition>,
+        request_id: String,
+    ) -> Result<AssetMutation, AssetApplicationError> {
+        self.update_asset_inner(
+            principal,
+            AssetKind::Channel,
+            id,
+            None,
+            definition,
+            provider_model_additions,
+            request_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update_asset_inner(
+        &self,
+        principal: &Principal,
+        kind: AssetKind,
+        id: Uuid,
+        name: Option<String>,
         mut definition: AssetDefinition,
+        provider_model_additions: Vec<ProviderModelDefinition>,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
@@ -130,6 +173,37 @@ impl AssetService {
         normalize_provider_model_identities(&mut definition, Some(&preflight_asset))?;
         normalize_channel_model_identities(&mut definition, Some(&preflight_asset))?;
         definition.validate()?;
+        let provider_preflight = if provider_model_additions.is_empty() {
+            None
+        } else {
+            let AssetDefinition::Channel(channel) = &definition else {
+                return Err(AssetError::DefinitionKindMismatch {
+                    expected: AssetKind::Channel,
+                    actual: definition.kind(),
+                }
+                .into());
+            };
+            let provider = self
+                .store
+                .asset_detail(AssetKind::Provider, channel.provider_id)
+                .await?
+                .ok_or(AssetApplicationError::NotFound)?;
+            let (provider_definition, addition_ids) =
+                provider_with_additions(&provider, provider_model_additions)?;
+            if let Some(provider_model_id) = addition_ids.into_iter().find(|provider_model_id| {
+                !channel
+                    .models
+                    .iter()
+                    .any(|model| model.provider_model_id == *provider_model_id)
+            }) {
+                return Err(
+                    AssetError::ProviderModelAdditionNotReferenced { provider_model_id }.into(),
+                );
+            }
+            let mut candidate = provider.clone();
+            let plan = candidate.update(None, provider_definition, OffsetDateTime::now_utc())?;
+            Some((provider, plan))
+        };
         let mut preflight_candidate = preflight_asset.clone();
         let preflight_plan = preflight_candidate.update(
             name.clone(),
@@ -147,8 +221,6 @@ impl AssetService {
         if asset.definition != preflight_asset.definition || asset.name != preflight_asset.name {
             return Err(AssetApplicationError::Conflict);
         }
-        normalize_provider_model_identities(&mut definition, Some(&asset))?;
-        normalize_channel_model_identities(&mut definition, Some(&asset))?;
         let plan = asset.update(name, definition, OffsetDateTime::now_utc())?;
         if plan.definition != preflight_plan.definition {
             return Err(AssetApplicationError::Conflict);
@@ -182,16 +254,52 @@ impl AssetService {
         }
         let context = audit_context(principal, request_id);
         let changed = plan.changed;
+        let mut provider_changed = false;
+        if let Some((preflight_provider, preflight_provider_plan)) = provider_preflight {
+            let mut provider = transaction
+                .asset_by_id(AssetKind::Provider, preflight_provider.id)
+                .await?
+                .ok_or(AssetApplicationError::NotFound)?;
+            if provider.definition != preflight_provider.definition
+                || provider.name != preflight_provider.name
+                || provider.disabled_at != preflight_provider.disabled_at
+            {
+                return Err(AssetApplicationError::Conflict);
+            }
+            if provider.disabled_at.is_some() {
+                return Err(AssetError::DisabledAssetReference {
+                    asset_id: provider.id,
+                }
+                .into());
+            }
+            let provider_plan = provider.update(
+                None,
+                preflight_provider_plan.definition.clone(),
+                OffsetDateTime::now_utc(),
+            )?;
+            if provider_plan.definition != preflight_provider_plan.definition {
+                return Err(AssetApplicationError::Conflict);
+            }
+            provider_changed = provider_plan.changed;
+            if provider_changed {
+                transaction
+                    .apply_update(provider.id, context.clone(), provider_plan)
+                    .await?;
+            }
+        }
         if changed {
-            asset = transaction.apply_update(context, plan).await?;
+            asset = transaction.apply_update(asset.id, context, plan).await?;
         }
         self.validate_references(&mut *transaction, &asset, &targets)
             .await?;
         transaction.commit().await?;
-        if changed {
+        if changed || provider_changed {
             self.notify();
         }
-        Ok(AssetMutation { asset, changed })
+        Ok(AssetMutation {
+            asset,
+            changed: changed || provider_changed,
+        })
     }
 
     pub(crate) async fn disable(
@@ -583,6 +691,55 @@ impl AssetService {
             tracing::warn!("asset change committed but local refresh notification failed");
         }
     }
+}
+
+fn provider_with_additions(
+    provider: &Asset,
+    additions: Vec<ProviderModelDefinition>,
+) -> Result<(AssetDefinition, Vec<Uuid>), AssetApplicationError> {
+    let AssetDefinition::Provider(existing) = &provider.definition else {
+        return Err(AssetApplicationError::StoreUnavailable);
+    };
+    let existing_count = existing.models.len();
+    let mut definition = existing.clone();
+    definition.models.extend(additions);
+    let mut definition = AssetDefinition::Provider(definition);
+    normalize_provider_model_identities(&mut definition, Some(provider))?;
+    let AssetDefinition::Provider(mut normalized) = definition else {
+        return Err(AssetApplicationError::StoreUnavailable);
+    };
+    let requested = normalized.models.split_off(existing_count);
+    let addition_ids = requested
+        .iter()
+        .map(|model| model.provider_model_id)
+        .collect();
+    for addition in requested {
+        if let Some(current) = normalized.models.iter().find(|current| {
+            current.provider_model_id == addition.provider_model_id
+                || current.upstream_model == addition.upstream_model
+        }) {
+            let equivalent = ProviderModelDefinition {
+                position: current.position,
+                ..addition
+            };
+            if current == &equivalent {
+                continue;
+            }
+            return Err(AssetError::ProviderModelIdentityConflict {
+                provider_model_id: equivalent.provider_model_id,
+            }
+            .into());
+        }
+        normalized.models.push(addition);
+    }
+    for (index, model) in normalized.models.iter_mut().enumerate() {
+        model.position = u32::try_from(index).map_err(|_| {
+            AssetApplicationError::InvalidDefinition(AssetError::TooManyProviderModels)
+        })?;
+    }
+    let definition = AssetDefinition::Provider(normalized);
+    definition.validate()?;
+    Ok((definition, addition_ids))
 }
 
 fn channel_provider_id(channel: &Asset) -> Result<Uuid, AssetApplicationError> {

@@ -1630,6 +1630,7 @@ export interface components {
             plan_label?: string | null;
             /** Format: uuid */
             provider_id: string;
+            provider_model_additions?: components["schemas"]["ProviderModelRequest"][];
         };
         UpdateGroupModelsRequest: {
             model_ids: string[];

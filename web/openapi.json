@@ -8413,6 +8413,12 @@
           "provider_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "provider_model_additions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderModelRequest"
+            }
           }
         },
         "additionalProperties": false

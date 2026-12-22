@@ -1111,7 +1111,11 @@ impl PostgresAssetWriteTransaction {
     }
 
     async fn current_asset(&mut self) -> AssetResult<Asset> {
-        fetch_asset(&mut self.transaction, self.kind, self.asset_id, false)
+        self.asset_now(self.kind, self.asset_id).await
+    }
+
+    async fn asset_now(&mut self, kind: AssetKind, asset_id: Uuid) -> AssetResult<Asset> {
+        fetch_asset(&mut self.transaction, kind, asset_id, false)
             .await?
             .ok_or(AssetApplicationError::NotFound)
     }
@@ -1334,12 +1338,13 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
 
     async fn apply_update(
         &mut self,
+        asset_id: Uuid,
         context: AuditContext,
         plan: UpdatePlan,
     ) -> AssetResult<Asset> {
-        self.target_matches(&plan.definition)?;
+        let kind = plan.definition.kind();
         if !plan.changed {
-            return self.current_asset().await;
+            return self.asset_now(kind, asset_id).await;
         }
         let now = OffsetDateTime::now_utc();
         let previous_name = match &plan.name {
@@ -1347,22 +1352,22 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
                 sqlx::query_scalar::<_, String>(
                     "SELECT name FROM assets WHERE id = $1 AND kind = $2",
                 )
-                .bind(self.asset_id)
-                .bind(self.kind.as_str())
+                .bind(asset_id)
+                .bind(kind.as_str())
                 .fetch_one(&mut *self.transaction)
                 .await
                 .map_err(|_| AssetApplicationError::StoreUnavailable)?,
             ),
             None => None,
         };
-        let previous_pricing = if self.kind == AssetKind::Model {
+        let previous_pricing = if kind == AssetKind::Model {
             sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
                 "SELECT pricing_currency, price_input_micros, price_output_micros,
                         price_cache_creation_input_micros, price_cache_read_input_micros
                  FROM model_assets
                  WHERE asset_id = $1",
             )
-            .bind(self.asset_id)
+            .bind(asset_id)
             .fetch_optional(&mut *self.transaction)
             .await
             .map_err(|_| AssetApplicationError::StoreUnavailable)?
@@ -1388,8 +1393,8 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
                  SET name = COALESCE($3, name), disabled_at = NULL, updated_at = $4
                  WHERE id = $1 AND kind = $2",
             )
-            .bind(self.asset_id)
-            .bind(self.kind.as_str())
+            .bind(asset_id)
+            .bind(kind.as_str())
             .bind(plan.name.as_deref())
             .bind(now)
             .execute(&mut *self.transaction)
@@ -1403,9 +1408,9 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             })?
             .rows_affected(),
         )?;
-        update_definition(&mut self.transaction, self.asset_id, &plan.definition).await?;
+        update_definition(&mut self.transaction, asset_id, &plan.definition).await?;
         self.advance_change().await?;
-        let asset = self.current_asset().await?;
+        let asset = self.asset_now(kind, asset_id).await?;
         let mut details = audit_details(&context, &asset, true);
         if let Some(previous_name) = previous_name {
             details.insert("previous_name".to_owned(), previous_name.into());

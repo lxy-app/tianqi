@@ -108,6 +108,7 @@ interface AssetFormValues {
   account_label: string;
   plan_label: string;
   providerModels: ProviderModelFormValue[];
+  providerModelAdditions: ProviderModel[];
   channelModels: ChannelModelFormValue[];
   model_id: string;
   candidates: CandidateFormValue[];
@@ -170,6 +171,7 @@ function emptyValues(): AssetFormValues {
     account_label: '',
     plan_label: '',
     providerModels: [],
+    providerModelAdditions: [],
     channelModels: [],
     model_id: '',
     candidates: [emptyCandidate()],
@@ -774,7 +776,18 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     providerDetail && isProviderDefinition(providerDetail.definition)
       ? providerDetail.definition
       : undefined;
-  const channelProviderModels = channelProviderDefinition?.models;
+  const channelProviderModels = channelProviderDefinition
+    ? [
+        ...channelProviderDefinition.models,
+        ...values.providerModelAdditions.filter(
+          (addition) =>
+            !channelProviderDefinition.models.some(
+              (model) =>
+                model.provider_model_id === addition.provider_model_id,
+            ),
+        ),
+      ]
+    : undefined;
   const channelProviderLabel = providerDetail
     ? channelProviderDefinition?.display_name ?? providerDetail.name
     : values.provider_id;
@@ -909,11 +922,27 @@ function AssetFormModalSession(props: AssetFormModalProps) {
       selected,
       channelProviderModels,
     );
-    updateValues({ ...values, channelModels: merged.models });
+    const providerModelAdditions = [
+      ...values.providerModelAdditions.filter((addition) =>
+        merged.models.some(
+          (model) => model.provider_model_id === addition.provider_model_id,
+        ),
+      ),
+      ...merged.providerModelAdditions,
+    ];
+    updateValues({
+      ...values,
+      channelModels: merged.models,
+      providerModelAdditions,
+    });
     setCatalogSummary({
       message: `目录已更新：新增 ${merged.added} 个、保留 ${merged.retained} 个、移除 ${merged.removed} 个。${
+        merged.providerModelAdditions.length > 0
+          ? `其中 ${merged.providerModelAdditions.length} 个新模型将在保存时登记到 Provider 目录。`
+          : ''
+      }${
         merged.skipped > 0
-          ? `有 ${merged.skipped} 个发现项未加入：Provider 目录中没有匹配的模型或已绑定同一 Provider 模型，请先在 Provider 目录登记后再手动添加。`
+          ? `有 ${merged.skipped} 个发现项未加入：已绑定同一 Provider 模型、目录已达上限，或发现结果缺少合法的上下文、输出及输入类型元数据。`
           : ''
       }请点击“保存并生效”保存到渠道。`,
       warning: merged.skipped > 0,
@@ -1002,11 +1031,25 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             models: providerModelsToRequest(values.providerModels),
           };
         } else if (kind === 'channel') {
+          const providerModelAdditions = values.providerModelAdditions.filter(
+            (addition) =>
+              values.channelModels.some(
+                (model) =>
+                  model.provider_model_id === addition.provider_model_id,
+              ),
+          );
           body = {
             provider_id: values.provider_id,
             account_label: values.account_label.trim() || null,
             plan_label: values.plan_label.trim() || null,
             models: channelModelsToRequest(values.channelModels),
+            ...(providerModelAdditions.length > 0
+              ? {
+                  provider_model_additions: providerModelsToRequest(
+                    providerModelsFromDefinition(providerModelAdditions),
+                  ),
+                }
+              : {}),
           };
         } else {
           body = {
@@ -1330,6 +1373,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                     updateValues({
                       ...values,
                       provider_id,
+                      providerModelAdditions: [],
                       channelModels: values.channelModels.map((model) => ({
                         ...model,
                         provider_model_id: '',
@@ -1465,7 +1509,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                     <Tooltip
                       title={
                         discoveryDisabledReason ??
-                        '从当前已保存渠道发现模型；选择后只更新本地渠道模型。'
+                        '从当前已保存渠道发现模型；选择后只更新本地表单，保存时同步登记所需的 Provider 模型。'
                       }
                     >
                       <Button
@@ -1481,7 +1525,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   </Space>
                 </Flex>
                 <Typography.Text type="secondary">
-                  渠道模型只能绑定当前 Provider 目录中的 Provider 模型；实际上游模型填写在每行。模型发现使用已保存且启用的 Channel、其当前 Provider 的协议/Base URL，以及与当前 Origin 匹配的启用凭证，不会发送未保存的 Provider 切换或 API Key；结果只更新本表单，保存后才生效。
+                  渠道模型只能绑定 Provider 目录中的模型；发现的新模型若元数据完整，会在保存渠道时同事务登记到当前 Provider。实际上游模型填写在每行。模型发现使用已保存且启用的 Channel、其当前 Provider 的协议/Base URL，以及与当前 Origin 匹配的启用凭证，不会发送未保存的 Provider 切换或 API Key；更新目录只修改本表单，保存后才生效。
                 </Typography.Text>
                 {values.channelModels.length === 0 ? (
                   <Alert

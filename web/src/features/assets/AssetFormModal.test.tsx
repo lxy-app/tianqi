@@ -1009,7 +1009,7 @@ describe('AssetFormModal', () => {
     expect(discoverChannelModelsMock).not.toHaveBeenCalled();
   });
 
-  it('discovers models through the saved channel, uses discovered upstream names, and skips unknown Provider models', async () => {
+  it('discovers models through the saved channel and skips incomplete Provider metadata', async () => {
     const user = userEvent.setup();
     const providerModels = [
       providerModel({
@@ -1033,7 +1033,10 @@ describe('AssetFormModal', () => {
     discoverChannelModelsMock.mockResolvedValue(
       discoveryResult(channel.id, [
         discovered('discovered-chat', { display_name: 'Discovered Chat' }),
-        discovered('uncataloged-model', { display_name: 'Uncataloged' }),
+        discovered('uncataloged-model', {
+          display_name: 'Uncataloged',
+          max_context_tokens: null,
+        }),
       ]),
     );
     const { onSuccess } = renderExistingChannel(channel);
@@ -1090,6 +1093,123 @@ describe('AssetFormModal', () => {
         },
       ],
     });
+  }, 30_000);
+
+  it('adds a newly discovered Provider model together with the retained channel model', async () => {
+    const user = userEvent.setup();
+    const flash = providerModel({
+      provider_model_id: 'provider-flash',
+      upstream_model: 'deepseek-flash',
+      display_name: 'DeepSeek Flash',
+      max_context_tokens: 1_048_576,
+      max_output_tokens: 393_216,
+      input_modalities: ['text', 'image'],
+    });
+    getAssetMock.mockImplementation(async (kind, id) => {
+      if (kind === 'provider' && id === 'provider-a') {
+        return providerAsset('provider-a', 'DeepSeek', [flash]);
+      }
+      throw new Error(`Unexpected getAsset ${kind}/${id}`);
+    });
+    const channel = channelAsset('channel-1', 'my', 'provider-a', [
+      channelModel({
+        channel_model_id: 'channel-flash',
+        provider_model_id: flash.provider_model_id,
+        upstream_model: flash.upstream_model,
+        position: 0,
+      }),
+    ]);
+    discoverChannelModelsMock.mockResolvedValue(
+      discoveryResult(channel.id, [
+        discovered('deepseek-flash', {
+          display_name: 'DeepSeek-V4.1-Flash',
+          max_context_tokens: 1_048_576,
+          max_output_tokens: 393_216,
+          input_modalities: ['text', 'image'],
+        }),
+        discovered('deepseek-v4-pro', {
+          display_name: 'DeepSeek-V4-Pro',
+          max_context_tokens: 1_048_576,
+          max_output_tokens: 393_216,
+          reasoning_levels: [
+            { level: 'low', api_value: 'low' },
+            { level: 'high', api_value: 'high' },
+            { level: 'max', api_value: 'max' },
+          ],
+        }),
+      ]),
+    );
+    const { onSuccess } = renderExistingChannel(channel);
+
+    const discoverButton = screen.getByRole('button', { name: '获取可用模型' });
+    await vi.waitFor(() => expect(discoverButton).toBeEnabled());
+    await user.click(discoverButton);
+    const discoveryDialog = await findDiscoveryDialog();
+    await user.click(
+      within(discoveryDialog).getByRole('checkbox', {
+        name: 'deepseek-v4-pro',
+      }),
+    );
+    expect(
+      within(discoveryDialog).getByText('已选 2 / 当前结果 2'),
+    ).toBeInTheDocument();
+    await user.click(
+      within(discoveryDialog).getByRole('button', { name: '更新目录' }),
+    );
+
+    expect(
+      await screen.findByText(/目录已更新：新增 1 个、保留 1 个、移除 0 个/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 个新模型将在保存时登记到 Provider 目录/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', { name: '渠道模型第 2 行' }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('实际上游模型 2')).toHaveValue(
+      'deepseek-v4-pro',
+    );
+
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    const body = updateAssetMock.mock.calls[0][2];
+    expect(body).toMatchObject({
+      provider_id: 'provider-a',
+      models: [
+        {
+          channel_model_id: 'channel-flash',
+          provider_model_id: 'provider-flash',
+          upstream_model: 'deepseek-flash',
+          disabled: false,
+        },
+        {
+          upstream_model: 'deepseek-v4-pro',
+          disabled: false,
+        },
+      ],
+      provider_model_additions: [
+        {
+          upstream_model: 'deepseek-v4-pro',
+          display_name: 'DeepSeek-V4-Pro',
+          max_context_tokens: 1_048_576,
+          max_output_tokens: 393_216,
+          input_modalities: ['text'],
+          reasoning: {
+            levels: [
+              { level: 'low', api_value: 'low' },
+              { level: 'high', api_value: 'high' },
+              { level: 'max', api_value: 'max' },
+            ],
+          },
+        },
+      ],
+    });
+    if (!('models' in body) || !('provider_model_additions' in body)) {
+      throw new Error('Expected a channel update with Provider additions');
+    }
+    expect(body.models[1].provider_model_id).toBe(
+      body.provider_model_additions?.[0].provider_model_id,
+    );
   }, 30_000);
 
   it('disables discovery after the Provider changes until the channel is saved', async () => {

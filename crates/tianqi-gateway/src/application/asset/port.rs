@@ -62,6 +62,7 @@ pub(crate) trait AssetWriteTransaction: Send {
 
     async fn apply_update(
         &mut self,
+        asset_id: Uuid,
         context: AuditContext,
         plan: UpdatePlan,
     ) -> Result<Asset, AssetApplicationError>;

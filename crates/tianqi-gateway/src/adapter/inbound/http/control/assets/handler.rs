@@ -451,7 +451,20 @@ pub(crate) async fn update_channel(
     id: Result<Path<Uuid>, PathRejection>,
     request: Result<Json<UpdateChannelRequest>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
-    update_asset(state, principal, headers, AssetKind::Channel, id, request).await
+    let Path(id) = id.map_err(|_| ApiError::invalid_path())?;
+    let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
+    let (definition, provider_model_additions) = request.into_update()?;
+    let mutation = state
+        .assets()?
+        .update_channel(
+            &principal,
+            id,
+            definition,
+            provider_model_additions,
+            request_id(&headers),
+        )
+        .await?;
+    Ok(Json(mutation.into()))
 }
 
 #[utoipa::path(

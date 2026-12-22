@@ -108,7 +108,7 @@ COLA 对本工程的价值是**业务与技术分离、依赖倒置、用例编�
 ```text
 启动：main → AppConfig::load → telemetry::init → app::run → PostgreSQL migrate + 初始完整快照 → 有界刷新 worker + build_router_with_docs → axum::serve
 概览：认证/管理角色中间件 → HTTP Handler → application::control::get_overview(ServiceMetadata, ready) → OverviewView → OverviewResponse
-资产保存：认证/同源中间件 → AssetService → Provider 目标 DNS 预检 → AssetWriteTransaction 锁内复核 Domain/引用/启用状态/权重与 Origin 凭证约束 → 当前定义/生命周期 + 审计单事务提交并递增快照修订号 → 有界通知
+资产保存：认证/同源中间件 → AssetService → Provider 目标 DNS 预检 → AssetWriteTransaction 锁内复核 Domain/引用/启用状态/权重与 Origin 凭证约束 → 当前定义/生命周期 + 审计单事务提交并递增快照修订号（Channel 发现新增项可选同事务追加 Provider 目录）→ 有界通知
 渠道模型发现：认证/同源中间件 → DiscoverChannelModels → 当前已启用渠道、Provider 与限流检查 → 目标复核 + 数据库 CredentialResolver（首个启用凭证）→ 固定协议 ChannelModelDiscovery → 渠道和 Provider 定义复核 + PostgreSQL `channel.model_discovery` 审计
 凭证操作：认证/同源中间件 → AssetService → 标签/密钥与当前 Provider Origin 校验 → v2 AEAD 加密 → 锁内复核渠道和 Provider 未变化 → 凭证写入/轮换/禁用 + `channel.credential.*` 审计 + 快照修订号递增事务提交 → 有界通知
 快照刷新：通知或周期 tick → AssetSnapshotStore::load_snapshot（只读 Repeatable Read）→ DNS/IP + Domain 完整校验 → 原子替换上一良好快照；失败保留并计算陈旧时间

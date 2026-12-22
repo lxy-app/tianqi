@@ -21,6 +21,7 @@ export interface ChannelModelFieldErrors {
 export type ChannelModelFormErrors = Record<string, ChannelModelFieldErrors>;
 
 export const MAX_CHANNEL_MODELS = 500;
+const MAX_PROVIDER_MODELS = 500;
 
 function formKey() {
   const suffix =
@@ -28,6 +29,21 @@ function formKey() {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   return `channel-model-${suffix}`;
+}
+
+function providerModelId() {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  // This is an asset identity, not a secret; older browsers still get a UUID-shaped ID.
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (token) => {
+    const random = Math.floor(Math.random() * 16);
+    const value = token === 'x' ? random : (random & 0x3) | 0x8;
+    return value.toString(16);
+  });
 }
 
 function containsControlCharacter(value: string) {
@@ -152,6 +168,7 @@ export function validateChannelModels(
 
 export interface ChannelModelMergeResult {
   models: ChannelModelFormValue[];
+  providerModelAdditions: ProviderModel[];
   added: number;
   retained: number;
   removed: number;
@@ -181,6 +198,7 @@ export function mergeDiscoveredChannelModels(
       .filter((providerModelId) => providerModelId.length > 0),
   );
   const seenDiscovered = new Set<string>();
+  const providerModelAdditions: ProviderModel[] = [];
   let added = 0;
   let skipped = 0;
 
@@ -189,11 +207,39 @@ export function mergeDiscoveredChannelModels(
     if (seenDiscovered.has(model.upstream_model)) continue;
     seenDiscovered.add(model.upstream_model);
     if (seenUpstream.has(model.upstream_model)) continue;
-    const providerModel = providerModelByUpstream.get(model.upstream_model);
-    if (
-      !providerModel ||
-      usedProviderModels.has(providerModel.provider_model_id)
-    ) {
+    let providerModel = providerModelByUpstream.get(model.upstream_model);
+    const requiresProviderRegistration = !providerModel;
+    if (!providerModel) {
+      if (
+        model.max_context_tokens == null ||
+        model.max_context_tokens <= 0 ||
+        model.max_output_tokens == null ||
+        model.max_output_tokens <= 0 ||
+        model.max_output_tokens > model.max_context_tokens ||
+        model.input_modalities.length === 0 ||
+        providerModels.length + providerModelAdditions.length >=
+          MAX_PROVIDER_MODELS
+      ) {
+        skipped += 1;
+        continue;
+      }
+      providerModel = {
+        provider_model_id: providerModelId(),
+        upstream_model: model.upstream_model,
+        display_name: model.display_name,
+        max_context_tokens: model.max_context_tokens,
+        max_output_tokens: model.max_output_tokens,
+        input_modalities: [...model.input_modalities],
+        reasoning:
+          model.reasoning_levels.length > 0
+            ? {
+                levels: model.reasoning_levels.map((level) => ({ ...level })),
+              }
+            : null,
+        position: providerModels.length + providerModelAdditions.length,
+      };
+    }
+    if (usedProviderModels.has(providerModel.provider_model_id)) {
       skipped += 1;
       continue;
     }
@@ -207,10 +253,13 @@ export function mergeDiscoveredChannelModels(
       upstream_model: model.upstream_model,
       disabled: false,
     });
+    if (requiresProviderRegistration) {
+      providerModelAdditions.push(providerModel);
+    }
     usedProviderModels.add(providerModel.provider_model_id);
     seenUpstream.add(model.upstream_model);
     added += 1;
   }
 
-  return { models, added, retained, removed, skipped };
+  return { models, providerModelAdditions, added, retained, removed, skipped };
 }

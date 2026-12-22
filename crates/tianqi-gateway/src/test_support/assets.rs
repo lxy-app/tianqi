@@ -332,11 +332,15 @@ impl AssetStore for MemoryAssetStore {
 }
 
 impl MemoryAssetTransaction {
-    fn asset_mut(&mut self) -> Result<&mut Asset, AssetApplicationError> {
+    fn asset_mut(
+        &mut self,
+        asset_id: Uuid,
+        kind: AssetKind,
+    ) -> Result<&mut Asset, AssetApplicationError> {
         self.working
             .assets
-            .get_mut(&self.id)
-            .filter(|asset| asset.kind == self.kind)
+            .get_mut(&asset_id)
+            .filter(|asset| asset.kind == kind)
             .ok_or(AssetApplicationError::NotFound)
     }
 
@@ -410,23 +414,30 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
 
     async fn apply_update(
         &mut self,
+        asset_id: Uuid,
         _: AuditContext,
         plan: UpdatePlan,
     ) -> Result<Asset, AssetApplicationError> {
         let now = OffsetDateTime::now_utc();
+        let kind = plan.definition.kind();
         if let Some(name) = &plan.name
             && self
                 .working
                 .assets
                 .values()
-                .any(|asset| asset.id != self.id && asset.kind == self.kind && asset.name == *name)
+                .any(|asset| asset.id != asset_id && asset.kind == kind && asset.name == *name)
         {
             return Err(AssetApplicationError::NameConflict);
         }
-        let asset = self.asset_mut()?;
+        let asset = self.asset_mut(asset_id, kind)?;
         asset.update(plan.name, plan.definition, now)?;
         self.advance_change();
-        self.current_asset()
+        self.working
+            .assets
+            .get(&asset_id)
+            .filter(|asset| asset.kind == kind)
+            .cloned()
+            .ok_or(AssetApplicationError::NotFound)
     }
 
     async fn asset_by_id(
@@ -620,7 +631,7 @@ impl AssetWriteTransaction for MemoryAssetTransaction {
         _: AuditContext,
         plan: DisablePlan,
     ) -> Result<Asset, AssetApplicationError> {
-        let asset = self.asset_mut()?;
+        let asset = self.asset_mut(self.id, self.kind)?;
         asset.disabled_at = Some(plan.disabled_at);
         asset.updated_at = plan.disabled_at;
         self.advance_change();

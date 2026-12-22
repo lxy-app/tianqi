@@ -195,7 +195,7 @@ describe('channelModelForm', () => {
     );
   });
 
-  it('merges discovered models only through existing Provider catalog entries', () => {
+  it('merges existing catalog entries and skips incomplete discoveries', () => {
     const current = [
       formModel({
         key: 'saved-keep',
@@ -227,7 +227,10 @@ describe('channelModelForm', () => {
         discovered('keep'),
         discovered('new-model'),
         discovered('new-model'),
-        discovered('not-in-provider-catalog'),
+        {
+          ...discovered('not-in-provider-catalog'),
+          max_context_tokens: null,
+        },
       ],
       new Set(['keep', 'new-model', 'not-in-provider-catalog']),
       providerModels,
@@ -276,5 +279,64 @@ describe('channelModelForm', () => {
       provider_model_id: 'provider-model-1',
       upstream_model: 'custom-upstream',
     });
+  });
+
+  it('registers a newly discovered catalog model and retains the existing channel model', () => {
+    const merged = mergeDiscoveredChannelModels(
+      [
+        formModel({
+          key: 'saved-flash',
+          channel_model_id: 'channel-model-flash',
+          provider_model_id: 'provider-model-flash',
+          upstream_model: 'deepseek-flash',
+        }),
+      ],
+      [discovered('deepseek-flash'), discovered('deepseek-v4-pro')],
+      new Set(['deepseek-flash', 'deepseek-v4-pro']),
+      [
+        providerModel({
+          provider_model_id: 'provider-model-flash',
+          upstream_model: 'deepseek-flash',
+        }),
+      ],
+    );
+
+    expect(merged).toMatchObject({
+      added: 1,
+      retained: 1,
+      removed: 0,
+      skipped: 0,
+    });
+    expect(merged.models).toHaveLength(2);
+    expect(merged.providerModelAdditions).toHaveLength(1);
+    const addition = merged.providerModelAdditions[0];
+    expect(addition).toMatchObject({
+      upstream_model: 'deepseek-v4-pro',
+      max_context_tokens: 32_000,
+      max_output_tokens: 4096,
+      input_modalities: ['text'],
+      position: 1,
+    });
+    expect(addition.provider_model_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(merged.models[1]).toMatchObject({
+      provider_model_id: addition.provider_model_id,
+      upstream_model: 'deepseek-v4-pro',
+      disabled: false,
+    });
+  });
+
+  it('does not invent Provider limits for discovered models with incomplete metadata', () => {
+    const merged = mergeDiscoveredChannelModels(
+      [],
+      [{ ...discovered('unknown-limits'), max_context_tokens: null }],
+      new Set(['unknown-limits']),
+      [],
+    );
+
+    expect(merged).toMatchObject({ added: 0, skipped: 1 });
+    expect(merged.models).toEqual([]);
+    expect(merged.providerModelAdditions).toEqual([]);
   });
 });

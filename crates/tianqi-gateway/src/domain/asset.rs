@@ -1005,6 +1005,8 @@ pub(crate) enum AssetError {
     DuplicateUpstreamModel { upstream_model: String },
     #[error("provider model {provider_model_id} conflicts with its current upstream identity")]
     ProviderModelIdentityConflict { provider_model_id: Uuid },
+    #[error("provider model addition {provider_model_id} must be referenced by the channel update")]
+    ProviderModelAdditionNotReferenced { provider_model_id: Uuid },
     #[error("channel model ID must not be nil")]
     InvalidChannelModelId,
     #[error("channel model must reference a provider model")]

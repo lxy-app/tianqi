@@ -245,6 +245,8 @@ pub(crate) struct UpdateChannelRequest {
     account_label: Option<String>,
     plan_label: Option<String>,
     models: Vec<ChannelModelRequest>,
+    #[serde(default)]
+    provider_model_additions: Vec<ProviderModelRequest>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -411,16 +413,24 @@ impl CreateAssetRequest for CreateChannelRequest {
     }
 }
 
-impl UpdateAssetRequest for UpdateChannelRequest {
-    fn into_update(self) -> Result<(Option<String>, AssetDefinition), AssetApplicationError> {
+impl UpdateChannelRequest {
+    pub(crate) fn into_update(
+        self,
+    ) -> Result<(AssetDefinition, Vec<ProviderModelDefinition>), AssetApplicationError> {
+        let provider_model_additions = self
+            .provider_model_additions
+            .into_iter()
+            .enumerate()
+            .map(|(index, model)| provider_model_definition(model, index))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok((
-            None,
             AssetDefinition::Channel(channel_definition(
                 self.provider_id,
                 self.account_label,
                 self.plan_label,
                 self.models,
             )?),
+            provider_model_additions,
         ))
     }
 }

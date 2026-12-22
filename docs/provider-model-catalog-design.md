@@ -516,6 +516,8 @@ PUT /channels/{id}
 → Application 资产用例
 → 当前/目标 Provider 连接目标预检
 → Domain ChannelDefinition 校验（Provider 引用、渠道模型、实际上游名）
+→ 可选 `provider_model_additions` 与现有 Provider 目录合并校验，仅允许追加
+→ 同一事务追加 Provider 目录并记录 Provider 审计，再更新 Channel
 → 事务复核 Provider 模型引用、允许的条件换绑、被启用路由引用的渠道模型和切换目标 Origin/启用凭证约束
 → 当前定义 + 审计 + 快照修订号递增
 ```
