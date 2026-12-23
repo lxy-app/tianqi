@@ -19,6 +19,10 @@ import { NotFoundPage } from '../../shared/components/NotFoundPage';
 import { useSession } from '../auth/session-context';
 import { useGroupsQuery } from '../governance/queries';
 import type { Group } from '../governance/types';
+import {
+  resolveTenantOptionId,
+  useTenantScopeOptionsQuery,
+} from '../tenant-scope/useTenantScope';
 import { disableAsset } from './api';
 import { AssetFormModal } from './AssetFormModal';
 import { ChannelCredentialsCard } from './ChannelCredentialsCard';
@@ -344,7 +348,20 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
   const [disabling, setDisabling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const isAdmin = user.roles.includes('platform_admin');
-  const groupsQuery = useGroupsQuery(kind === 'route' && isAdmin);
+  const tenantsQuery = useTenantScopeOptionsQuery(isAdmin);
+  const assetTenantRef = data?.tenant;
+  const isDefaultTenantAsset = assetTenantRef === 'default';
+  const resolvedAssetTenantId = assetTenantRef
+    ? resolveTenantOptionId(assetTenantRef, tenantsQuery.data ?? [])
+    : undefined;
+  const scopedTenantId = isDefaultTenantAsset
+    ? undefined
+    : resolvedAssetTenantId;
+  const groupsQuery = useGroupsQuery(
+    kind === 'route' && isAdmin &&
+      (isDefaultTenantAsset || Boolean(scopedTenantId)),
+    scopedTenantId,
+  );
 
   const mutation = useMutation({
     mutationFn: () => disableAsset(kind, id),
@@ -418,6 +435,7 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
                 <>
                   <Button
                     size="small"
+                    disabled={!isDefaultTenantAsset && !scopedTenantId}
                     onClick={() => {
                       setNotice(null);
                       setEditing(true);
@@ -537,6 +555,7 @@ function AssetDetailContent({ kind, id }: { kind: AssetKind; id: string }) {
           open
           mode="edit"
           asset={asset}
+          tenantId={scopedTenantId}
           onClose={() => setEditing(false)}
           onSuccess={() => {
             setEditing(false);

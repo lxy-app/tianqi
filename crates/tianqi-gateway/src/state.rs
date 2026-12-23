@@ -16,6 +16,7 @@ use crate::application::{
     identity::{
         AuthService, AuthSettings, AuthStore, DirectoryService, DirectoryStore,
         IdentityApplicationError, OidcProvider,
+        tenant::{TenantApplicationError, TenantService},
     },
     llm::{ApiKeyService, DataPlaneAuthenticator, GovernanceService, LlmError, MessagesService},
     mcp::{McpControlService, McpDataPlaneService, McpError},
@@ -45,6 +46,7 @@ pub struct AppState {
     service_metadata: ServiceMetadata,
     auth: Option<AuthService>,
     directory: Option<DirectoryService>,
+    tenants: Option<TenantService>,
     assets: Option<AssetService>,
     model_discovery: Option<DiscoverChannelModels>,
     asset_snapshot: Option<Arc<AssetSnapshotService>>,
@@ -84,6 +86,12 @@ impl AppState {
     ) -> Self {
         self.assets = Some(assets);
         self.asset_snapshot = Some(asset_snapshot);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_tenant_service(mut self, tenants: TenantService) -> Self {
+        self.tenants = Some(tenants);
         self
     }
 
@@ -132,6 +140,12 @@ impl AppState {
         self.assets
             .as_ref()
             .ok_or(AssetApplicationError::StoreUnavailable)
+    }
+
+    pub(crate) fn tenants(&self) -> Result<&TenantService, TenantApplicationError> {
+        self.tenants
+            .as_ref()
+            .ok_or(TenantApplicationError::StoreUnavailable)
     }
 
     pub(crate) fn model_discovery(&self) -> Result<&DiscoverChannelModels, DiscoveryError> {
@@ -191,6 +205,7 @@ impl Default for AppState {
             ),
             auth: None,
             directory: None,
+            tenants: None,
             assets: None,
             model_discovery: None,
             asset_snapshot: None,

@@ -26,6 +26,7 @@ import type { McpRestApi, McpRestOperation } from './types';
 
 interface RestApisTabProps {
   canWrite: boolean;
+  tenantId?: string;
 }
 
 type RestApiAction = {
@@ -88,10 +89,10 @@ const operationColumns: TableProps<McpRestOperation>['columns'] = [
   },
 ];
 
-export function RestApisTab({ canWrite }: RestApisTabProps) {
+export function RestApisTab({ canWrite, tenantId }: RestApisTabProps) {
   const queryClient = useQueryClient();
   const { data, isPending, isError, error, isFetching, refetch } =
-    useMcpRestApisQuery();
+    useMcpRestApisQuery(tenantId);
   const [createApiOpen, setCreateApiOpen] = useState(false);
   const [operationApi, setOperationApi] = useState<McpRestApi | null>(null);
   const [action, setAction] = useState<RestApiAction | null>(null);
@@ -266,6 +267,7 @@ export function RestApisTab({ canWrite }: RestApisTabProps) {
 
       {createApiOpen ? (
         <CreateRestApiModal
+          tenantId={tenantId}
           onClose={() => setCreateApiOpen(false)}
           onCreated={async () => {
             await invalidateMcpQueries(queryClient);

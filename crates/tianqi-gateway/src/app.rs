@@ -21,7 +21,7 @@ use crate::{
             AssetStore, ChannelCredentialCipher, DiscoverChannelModels, DiscoveryAuditStore,
             LocalAssetChangeNotifier, run_snapshot_worker,
         },
-        identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider},
+        identity::{AuthSettings, AuthStore, DirectoryStore, OidcProvider, tenant::TenantService},
         llm::{
             AccessTokenVerifier, AnthropicProvider, ApiKeyService, ApiKeyStore,
             DataPlaneAuthenticator, DataPlaneIdentityStore, GovernanceService, GovernanceStore,
@@ -108,7 +108,12 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     );
     let mcp_data_plane =
         McpDataPlaneService::new(asset_snapshot.clone(), mcp_execution_store, mcp_executor);
-    let assets = AssetService::new(asset_store, notifier, target_validator, credential_cipher);
+    let assets = AssetService::new(
+        asset_store,
+        notifier.clone(),
+        target_validator,
+        credential_cipher,
+    );
     let messages_provider: Arc<dyn AnthropicProvider> = Arc::new(
         HttpMessagesProvider::new()
             .map_err(|_| io::Error::other("failed to initialize Messages provider"))?,
@@ -118,6 +123,7 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
     let message_store: Arc<dyn MessageStore> = store.clone();
     let message_credentials: Arc<dyn MessageCredentialResolver> = credential_resolver;
     let api_key_store: Arc<dyn ApiKeyStore> = store.clone();
+    let tenants = TenantService::new(store.clone()).with_change_notifier(notifier);
     let governance_store: Arc<dyn GovernanceStore> = store;
     let llm = LlmServices {
         authenticator: DataPlaneAuthenticator::new(access_tokens, data_plane_identities),
@@ -151,6 +157,7 @@ pub async fn run(config: &AppConfig) -> Result<(), Box<dyn Error + Send + Sync>>
             trusted_proxies: identity.trusted_proxies,
         },
     )
+    .with_tenant_service(tenants)
     .with_asset_services(assets, asset_snapshot.clone())
     .with_model_discovery(model_discovery)
     .with_mcp_control(mcp_control)

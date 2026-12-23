@@ -185,4 +185,49 @@ describe('mcp api', () => {
       body: JSON.stringify({ rules }),
     });
   });
+
+  it('sends tenant_id query on scoped lists and policy GET/PUT, and in create bodies', async () => {
+    const fetchMock = stubFetch({ items: [], release: null });
+    const tenantId = 'tenant-b-uuid';
+
+    await listMcpRestApis(undefined, tenantId);
+    expect(lastCall(fetchMock)[0]).toBe(
+      `/api/admin/v1/mcp/rest-apis?tenant_id=${tenantId}`,
+    );
+    await listMcpTools(undefined, tenantId);
+    expect(lastCall(fetchMock)[0]).toBe(
+      `/api/admin/v1/mcp/tools?tenant_id=${tenantId}`,
+    );
+    await listMcpServices(undefined, tenantId);
+    expect(lastCall(fetchMock)[0]).toBe(
+      `/api/admin/v1/mcp/services?tenant_id=${tenantId}`,
+    );
+
+    await getCurrentMcpPolicy(undefined, tenantId);
+    expect(lastCall(fetchMock)[0]).toBe(
+      `/api/admin/v1/mcp/policies/current?tenant_id=${tenantId}`,
+    );
+    const rules = [
+      {
+        group_id: 'group-b',
+        service_id: 'service-b',
+        action: 'service.use' as const,
+        effect: 'allow' as const,
+      },
+    ];
+    await publishMcpPolicy({ rules }, tenantId);
+    expect(lastCall(fetchMock)[0]).toBe(
+      `/api/admin/v1/mcp/policies/current?tenant_id=${tenantId}`,
+    );
+    expect(lastCall(fetchMock)[1]).toMatchObject({
+      method: 'PUT',
+      body: JSON.stringify({ rules }),
+    });
+
+    await createMcpTool({ name: 'tenant.tool', tenant_id: tenantId });
+    expect(JSON.parse(String(lastCall(fetchMock)[1].body))).toEqual({
+      name: 'tenant.tool',
+      tenant_id: tenantId,
+    });
+  });
 });

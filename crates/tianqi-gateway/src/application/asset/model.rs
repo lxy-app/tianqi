@@ -19,6 +19,7 @@ pub(crate) struct AssetListQuery {
     pub(crate) status: Option<AssetStatusFilter>,
     pub(crate) model_id: Option<Uuid>,
     pub(crate) group_id: Option<Uuid>,
+    pub(crate) tenant_id: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +36,7 @@ pub(crate) enum RouteScopeUpdate {
 #[derive(Clone, Debug)]
 pub(crate) struct AssetSummary {
     pub(crate) id: Uuid,
+    pub(crate) tenant: String,
     pub(crate) kind: AssetKind,
     pub(crate) name: String,
     pub(crate) display_name: Option<String>,

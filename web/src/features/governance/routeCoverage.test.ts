@@ -14,6 +14,7 @@ function makeRoute(
     id,
     kind: 'route',
     name: id,
+    tenant: 'default',
     status: 'enabled',
     model_id: null,
     group_id: null,

@@ -147,6 +147,8 @@ impl From<ReasoningLevelKey> for ReasoningLevelKeyDto {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateModelRequest {
     name: String,
+    #[serde(default)]
+    tenant_id: Option<Uuid>,
     display_name: Option<String>,
     #[schema(minimum = 1)]
     max_context_tokens: u32,
@@ -199,6 +201,8 @@ pub(crate) struct ProviderModelRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateProviderRequest {
     name: String,
+    #[serde(default)]
+    tenant_id: Option<Uuid>,
     display_name: Option<String>,
     protocol: ProviderProtocolDto,
     base_url: String,
@@ -231,6 +235,8 @@ pub(crate) struct ChannelModelRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateChannelRequest {
     name: String,
+    #[serde(default)]
+    tenant_id: Option<Uuid>,
     provider_id: Uuid,
     account_label: Option<String>,
     plan_label: Option<String>,
@@ -272,6 +278,8 @@ impl From<RouteCandidateRequest> for RouteCandidate {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateRouteRequest {
     name: String,
+    #[serde(default)]
+    tenant_id: Option<Uuid>,
     model_id: Uuid,
     group_id: Option<Uuid>,
     #[schema(minimum = 1, maximum = 10000)]
@@ -350,7 +358,7 @@ impl From<ChannelDiscoveryResult> for ModelDiscoveryResponse {
 }
 
 pub(crate) trait CreateAssetRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError>;
+    fn into_create(self) -> Result<(String, AssetDefinition, Option<Uuid>), AssetApplicationError>;
 }
 
 pub(crate) trait UpdateAssetRequest {
@@ -359,7 +367,7 @@ pub(crate) trait UpdateAssetRequest {
 }
 
 impl CreateAssetRequest for CreateModelRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition, Option<Uuid>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Model(model_definition(
@@ -368,6 +376,7 @@ impl CreateAssetRequest for CreateModelRequest {
                 self.max_request_bytes,
                 self.pricing,
             )?),
+            self.tenant_id,
         ))
     }
 }
@@ -387,7 +396,7 @@ impl UpdateAssetRequest for UpdateModelRequest {
 }
 
 impl CreateAssetRequest for CreateProviderRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition, Option<Uuid>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Provider(provider_definition(
@@ -396,6 +405,7 @@ impl CreateAssetRequest for CreateProviderRequest {
                 self.base_url,
                 self.models,
             )?),
+            self.tenant_id,
         ))
     }
 }
@@ -415,7 +425,7 @@ impl UpdateAssetRequest for UpdateProviderRequest {
 }
 
 impl CreateAssetRequest for CreateChannelRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition, Option<Uuid>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Channel(channel_definition(
@@ -424,6 +434,7 @@ impl CreateAssetRequest for CreateChannelRequest {
                 self.plan_label,
                 self.models,
             )?),
+            self.tenant_id,
         ))
     }
 }
@@ -451,7 +462,7 @@ impl UpdateChannelRequest {
 }
 
 impl CreateAssetRequest for CreateRouteRequest {
-    fn into_create(self) -> Result<(String, AssetDefinition), AssetApplicationError> {
+    fn into_create(self) -> Result<(String, AssetDefinition, Option<Uuid>), AssetApplicationError> {
         Ok((
             self.name,
             AssetDefinition::Route(route_definition(
@@ -460,6 +471,7 @@ impl CreateAssetRequest for CreateRouteRequest {
                 self.priority,
                 self.candidates,
             )),
+            self.tenant_id,
         ))
     }
 }
@@ -621,6 +633,8 @@ pub(crate) struct ListAssetsParams {
     model_id: Option<Uuid>,
     #[param(required = false)]
     group_id: Option<Uuid>,
+    #[param(required = false)]
+    tenant_id: Option<Uuid>,
 }
 
 impl TryFrom<ListAssetsParams> for AssetListQuery {
@@ -640,6 +654,7 @@ impl TryFrom<ListAssetsParams> for AssetListQuery {
             status: params.status.map(Into::into),
             model_id: params.model_id,
             group_id: params.group_id,
+            tenant_id: params.tenant_id,
         })
     }
 }
@@ -952,6 +967,7 @@ impl From<ChannelCredentialMutation> for ChannelCredentialMutationResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AssetSummaryResponse {
     id: Uuid,
+    tenant: String,
     kind: AssetKindDto,
     name: String,
     display_name: Option<String>,
@@ -975,6 +991,7 @@ impl From<AssetSummary> for AssetSummaryResponse {
         };
         Self {
             id: summary.id,
+            tenant: summary.tenant,
             kind: summary.kind.into(),
             name: summary.name,
             display_name: summary.display_name,

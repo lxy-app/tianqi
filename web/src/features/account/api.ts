@@ -10,6 +10,8 @@ import type {
   UsagePageResponse,
   UsageQuery,
 } from './types';
+import type { AccountUsageSummary } from './types';
+import type { UsageListFilters, UsageRangeValue } from '../usage/types';
 
 const ACCOUNT_API_BASE = '/api/me/v1';
 
@@ -63,6 +65,39 @@ export function listUsage(query: UsageQuery, signal?: AbortSignal) {
   const params = new URLSearchParams({
     page: String(query.page),
     page_size: String(query.page_size),
+  });
+  return sameOriginFetch<UsagePageResponse>(
+    `${ACCOUNT_API_BASE}/usage?${params.toString()}`,
+    { signal },
+  );
+}
+
+export function getUsageSummary(
+  range: UsageRangeValue,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    from: range.from,
+    to: range.to,
+    granularity: range.granularity,
+  });
+  return sameOriginFetch<AccountUsageSummary>(
+    `${ACCOUNT_API_BASE}/usage/summary?${params.toString()}`,
+    { signal },
+  );
+}
+
+export function listFilteredUsage(
+  query: UsageQuery,
+  filters: UsageListFilters,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    page: String(query.page),
+    page_size: String(query.page_size),
+  });
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) params.set(key, value);
   });
   return sameOriginFetch<UsagePageResponse>(
     `${ACCOUNT_API_BASE}/usage?${params.toString()}`,

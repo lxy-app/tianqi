@@ -187,6 +187,28 @@ impl AssetSnapshotService {
         state.snapshot.clone().ok_or(SnapshotUseError::Unavailable)
     }
 
+    /// Returns the active snapshot only when the requested tenant partition is
+    /// present. Unknown tenants never fall back to default's partition.
+    pub(crate) fn current_for_tenant(
+        &self,
+        tenant: &str,
+    ) -> Result<Arc<AssetSnapshot>, SnapshotUseError> {
+        self.current_for_tenant_at(tenant, OffsetDateTime::now_utc())
+    }
+
+    pub(crate) fn current_for_tenant_at(
+        &self,
+        tenant: &str,
+        now: OffsetDateTime,
+    ) -> Result<Arc<AssetSnapshot>, SnapshotUseError> {
+        let snapshot = self.current_at(now)?;
+        if snapshot.has_tenant(tenant) {
+            Ok(snapshot)
+        } else {
+            Err(SnapshotUseError::Unavailable)
+        }
+    }
+
     pub(crate) fn status(&self) -> SnapshotStatusView {
         self.status_at(OffsetDateTime::now_utc())
     }
@@ -356,6 +378,7 @@ mod tests {
 
     fn invalid_data(version: u64) -> SnapshotData {
         SnapshotData {
+            tenants: Vec::new(),
             revision: version,
             assets: vec![SnapshotAsset {
                 id: Uuid::new_v4(),
@@ -384,6 +407,7 @@ mod tests {
     async fn invalid_or_lost_refreshes_preserve_the_last_good_snapshot_until_stale() {
         let started = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("timestamp");
         let (service, store) = service(SnapshotData {
+            tenants: Vec::new(),
             revision: 1,
             assets: Vec::new(),
             mcp: McpSnapshotData::default(),
@@ -406,6 +430,7 @@ mod tests {
         );
 
         store.replace(SnapshotData {
+            tenants: Vec::new(),
             revision: 2,
             assets: Vec::new(),
             mcp: McpSnapshotData::default(),
@@ -454,11 +479,126 @@ mod tests {
     #[tokio::test]
     async fn no_successful_load_means_no_available_snapshot() {
         let (service, _) = service(SnapshotData {
+            tenants: Vec::new(),
             revision: 0,
             assets: Vec::new(),
             mcp: McpSnapshotData::default(),
         });
         assert_eq!(service.current().err(), Some(SnapshotUseError::Unavailable));
         assert_eq!(service.status().health, SnapshotHealth::Unavailable);
+    }
+
+    fn model_asset(id: Uuid, tenant: &str, name: &str) -> SnapshotAsset {
+        SnapshotAsset {
+            id,
+            tenant: tenant.to_owned(),
+            kind: AssetKind::Model,
+            name: name.to_owned(),
+            disabled: false,
+            definition: AssetDefinition::Model(ModelDefinition {
+                display_name: None,
+                max_context_tokens: 32_000,
+                max_request_bytes: 4096,
+                pricing: ModelPricing {
+                    currency: Currency::Cny,
+                    input: 1_000_000,
+                    output: 2_000_000,
+                    cache_creation_input: 0,
+                    cache_read_input: 0,
+                },
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn current_for_tenant_partitions_by_slug_and_never_falls_back() {
+        let started = OffsetDateTime::now_utc();
+        let default_model_id = Uuid::from_u128(0x101);
+        let tenant_b_model_id = Uuid::from_u128(0x202);
+        let (service, store) = service(SnapshotData {
+            tenants: vec!["tenant-empty".to_owned()],
+            revision: 1,
+            assets: vec![
+                model_asset(default_model_id, "default", "chat-default"),
+                model_asset(tenant_b_model_id, "tenant-b", "chat-default"),
+            ],
+            mcp: McpSnapshotData::default(),
+        });
+
+        assert_eq!(
+            service.current_for_tenant("tenant-b").err(),
+            Some(SnapshotUseError::Unavailable)
+        );
+        service.refresh_at(started).await.expect("initial refresh");
+
+        let default_snapshot = service
+            .current_for_tenant("default")
+            .expect("default snapshot");
+        assert!(Arc::ptr_eq(
+            &default_snapshot,
+            &service.current_at(started).expect("current")
+        ));
+        assert_eq!(
+            default_snapshot
+                .model_target_for_tenant("default", "chat-default")
+                .map(|model| model.id),
+            Some(default_model_id)
+        );
+
+        let tenant_b_snapshot = service
+            .current_for_tenant_at("tenant-b", started)
+            .expect("tenant-b snapshot");
+        assert_eq!(
+            tenant_b_snapshot
+                .model_target_for_tenant("tenant-b", "chat-default")
+                .map(|model| model.id),
+            Some(tenant_b_model_id)
+        );
+        assert_eq!(
+            service.current_for_tenant("unknown-tenant").err(),
+            Some(SnapshotUseError::Unavailable)
+        );
+        assert_eq!(
+            service.current_for_tenant("").err(),
+            Some(SnapshotUseError::Unavailable)
+        );
+        assert!(service.is_ready());
+        assert_eq!(service.status_at(started).health, SnapshotHealth::Ready);
+        let empty_partition = service
+            .current_for_tenant_at("tenant-empty", started)
+            .expect("declared empty tenant has a materialized partition");
+        assert!(empty_partition.has_tenant("tenant-empty"));
+        assert!(
+            empty_partition
+                .model_target_for_tenant("tenant-empty", "chat-default")
+                .is_none()
+        );
+
+        // A failed refresh keeps LKG for the tenant until the shared staleness limit.
+        store.replace(invalid_data(2));
+        assert_eq!(
+            service
+                .refresh_at(started + time::Duration::seconds(30))
+                .await
+                .err(),
+            Some(SnapshotRefreshError::Validation)
+        );
+        assert!(
+            service
+                .current_for_tenant_at("tenant-b", started + time::Duration::seconds(30))
+                .is_ok()
+        );
+        assert_eq!(
+            service
+                .current_for_tenant_at("tenant-b", started + time::Duration::seconds(61))
+                .err(),
+            Some(SnapshotUseError::Stale)
+        );
+        assert_eq!(
+            service
+                .current_for_tenant_at("default", started + time::Duration::seconds(61))
+                .err(),
+            Some(SnapshotUseError::Stale)
+        );
     }
 }

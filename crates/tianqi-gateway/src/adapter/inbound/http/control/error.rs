@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 
 use crate::application::{
     asset::{AssetApplicationError, DiscoveryError},
-    identity::IdentityApplicationError,
+    identity::{IdentityApplicationError, tenant::TenantApplicationError},
     llm::LlmError,
     mcp::McpError,
 };
@@ -127,6 +127,50 @@ impl From<IdentityApplicationError> for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_provider_unavailable",
                 "The identity provider is temporarily unavailable.",
+            ),
+        }
+    }
+}
+
+impl From<TenantApplicationError> for ApiError {
+    fn from(error: TenantApplicationError) -> Self {
+        match error {
+            TenantApplicationError::Forbidden => Self::forbidden(),
+            TenantApplicationError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "tenant_not_found",
+                "The requested tenant does not exist.",
+            ),
+            TenantApplicationError::SlugConflict => Self::new(
+                StatusCode::CONFLICT,
+                "tenant_slug_conflict",
+                "The tenant slug is already registered.",
+            ),
+            TenantApplicationError::IdentityBindingConflict => Self::new(
+                StatusCode::CONFLICT,
+                "identity_binding_conflict",
+                "The identity is already bound or the existing user belongs to another tenant.",
+            ),
+            TenantApplicationError::LastPlatformAdministrator => Self::new(
+                StatusCode::CONFLICT,
+                "last_platform_admin",
+                "Disabling this tenant would leave the platform without an active administrator.",
+            ),
+            TenantApplicationError::InvalidIdentityBinding => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_identity_binding",
+                "The issuer or subject is invalid.",
+            ),
+            TenantApplicationError::InvalidQuery => Self::invalid_query(),
+            TenantApplicationError::InvalidDefinition(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_tenant",
+                "The supplied tenant definition is invalid.",
+            ),
+            TenantApplicationError::StoreUnavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tenant_unavailable",
+                "Tenant storage is temporarily unavailable.",
             ),
         }
     }

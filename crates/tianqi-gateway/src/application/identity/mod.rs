@@ -3,6 +3,7 @@ mod directory;
 mod error;
 mod model;
 mod port;
+pub(crate) mod tenant;
 
 pub(crate) use authn::{AuthService, AuthSettings, SessionToken};
 pub(crate) use directory::DirectoryService;

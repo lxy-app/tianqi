@@ -6,3 +6,6 @@ pub(crate) mod governance_dto;
 pub(crate) mod handler;
 pub(crate) mod mcp;
 pub mod router;
+pub(crate) mod tenant_dto;
+pub(crate) mod tenants;
+pub(crate) mod usage_dto;

@@ -51,10 +51,17 @@ async fn create_asset<R: CreateAssetRequest>(
     request: Result<Json<R>, JsonRejection>,
 ) -> Result<Json<AssetMutationResponse>, ApiError> {
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
-    let (name, definition) = request.into_create()?;
+    let (name, definition, tenant_id) = request.into_create()?;
     let mutation = state
         .assets()?
-        .create_asset(&principal, kind, name, definition, request_id(&headers))
+        .create_asset(
+            &principal,
+            kind,
+            name,
+            definition,
+            tenant_id,
+            request_id(&headers),
+        )
         .await?;
     Ok(Json(mutation.into()))
 }
@@ -134,6 +141,7 @@ pub(crate) async fn list_models(
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or model definition", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or not active", body = ErrorResponse),
         (status = 409, description = "Model name conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
@@ -249,6 +257,7 @@ pub(crate) async fn list_providers(
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or provider definition", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or not active", body = ErrorResponse),
         (status = 409, description = "Provider name conflict or unsafe target", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
@@ -396,6 +405,7 @@ pub(crate) async fn list_channels(
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or channel definition", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or not active", body = ErrorResponse),
         (status = 409, description = "Channel name, provider, or target conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )
@@ -653,6 +663,7 @@ pub(crate) async fn list_routes(
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
         (status = 400, description = "Invalid body or route definition", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or not active", body = ErrorResponse),
         (status = 409, description = "Route name or reference conflict", body = ErrorResponse),
         (status = 503, description = "Asset storage unavailable", body = ErrorResponse)
     )

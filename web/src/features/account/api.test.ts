@@ -4,9 +4,11 @@ import {
   createApiKey,
   getApiKeyPolicy,
   getQuota,
+  getUsageSummary,
   listAccountModels,
   listApiKeys,
   listApiKeyRouteGroups,
+  listFilteredUsage,
   listUsage,
   revokeApiKey,
 } from './api';
@@ -51,6 +53,22 @@ describe('account API', () => {
       '/api/me/v1/api-keys/key%2F1/revoke',
       { method: 'POST' },
     );
+  });
+
+  it('encodes usage analytics ranges and filters', async () => {
+    await getUsageSummary({
+      from: '2026-12-01T00:00:00+08:00',
+      to: '2026-12-08T00:00:00+08:00',
+      granularity: 'day',
+    });
+    await listFilteredUsage(
+      { page: 1, page_size: 20 },
+      { logical_model: 'chat default', status: 'succeeded', charge_basis: 'usage' },
+    );
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/me/v1/usage/summary?from=2026-12-01T00%3A00%3A00%2B08%3A00&to=2026-12-08T00%3A00%3A00%2B08%3A00&granularity=day',
+      '/api/me/v1/usage?page=1&page_size=20&logical_model=chat+default&status=succeeded&charge_basis=usage',
+    ]);
   });
 
   it('lists API key route groups and submits optional route_group_id', async () => {

@@ -11,7 +11,6 @@ use crate::{
         MessageTerminalStatus,
     },
     domain::{
-        identity::UserStatus,
         pricing::{ChargeBasis, Currency, ModelPricing},
         quota::{MoneyAccount, TokenUsage},
     },
@@ -19,6 +18,7 @@ use crate::{
 
 #[derive(sqlx::FromRow)]
 struct CallSettlementRow {
+    tenant_id: Uuid,
     user_id: Uuid,
     reserved_micros: i64,
     status: String,
@@ -38,56 +38,88 @@ impl MessageStore for PostgresStore {
             .begin()
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
+
+        // Authenticate the effective user/tenant/key inside the reservation
+        // transaction and hold row-share locks until commit. This rejects a
+        // tenant or user disabled after HTTP authentication and serializes
+        // reservation creation with disable/revoke transactions.
+        let tenant_id = if let Some(key_id) = begin.api_key_id {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT u.tenant_id
+                 FROM user_api_keys AS key
+                 JOIN users AS u ON u.id = key.user_id
+                 JOIN tenants AS tenant ON tenant.id = u.tenant_id
+                 WHERE key.id = $1
+                   AND key.user_id = $2
+                   AND key.revoked_at IS NULL
+                   AND (key.expires_at IS NULL OR key.expires_at > now())
+                   AND key.route_group_id IS NOT DISTINCT FROM $3
+                   AND u.status = 'active'
+                   AND tenant.status = 'active'
+                   AND (u.api_keys_enabled OR tenant.api_keys_enabled)
+                 FOR SHARE OF u, tenant, key",
+            )
+            .bind(key_id)
+            .bind(begin.user_id)
+            .bind(begin.api_key_route_group_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?
+        } else {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT u.tenant_id
+                 FROM users AS u
+                 JOIN tenants AS tenant ON tenant.id = u.tenant_id
+                 WHERE u.id = $1
+                   AND u.status = 'active'
+                   AND tenant.status = 'active'
+                 FOR SHARE OF u, tenant",
+            )
+            .bind(begin.user_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?
+        };
+        let Some(tenant_id) = tenant_id else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LlmError::StoreUnavailable)?;
+            return Err(LlmError::Unauthenticated);
+        };
+
         let authorized_group_ids = sqlx::query_scalar::<_, Uuid>(
             "SELECT DISTINCT membership.group_id
                 FROM user_group_memberships membership
+                JOIN \"groups\" g
+                  ON g.id = membership.group_id
+                 AND g.tenant_id = $4
                 JOIN group_model_grants model_grant ON model_grant.group_id = membership.group_id
-                WHERE membership.user_id = $1 AND model_grant.model_asset_id = $2
+                JOIN assets model_asset
+                  ON model_asset.id = model_grant.model_asset_id
+                 AND model_asset.tenant_id = $4
+                 AND model_asset.kind = 'model'
+                 AND model_asset.disabled_at IS NULL
+                WHERE membership.user_id = $1
+                  AND model_grant.model_asset_id = $2
                   AND ($3::uuid IS NULL OR membership.group_id = $3)
                 ORDER BY membership.group_id",
         )
         .bind(begin.user_id)
         .bind(begin.model_id)
         .bind(begin.api_key_route_group_id)
+        .bind(tenant_id)
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
         if authorized_group_ids.is_empty() {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LlmError::StoreUnavailable)?;
             return Err(LlmError::Forbidden);
         }
         let authorized_group_ids = authorized_group_ids.into_iter().collect::<BTreeSet<_>>();
-        let status = sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
-            .bind(begin.user_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| LlmError::StoreUnavailable)?
-            .ok_or(LlmError::Unauthenticated)?;
-        if status != UserStatus::Active.as_str() {
-            return Err(LlmError::Unauthenticated);
-        }
-        if let Some(key_id) = begin.api_key_id {
-            let allowed = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (
-                    SELECT 1 FROM user_api_keys key
-                    JOIN users u ON u.id = key.user_id
-                    JOIN tenants tenant ON tenant.id = u.tenant_id
-                    WHERE key.id = $1 AND key.user_id = $2
-                      AND key.revoked_at IS NULL
-                      AND (key.expires_at IS NULL OR key.expires_at > now())
-                      AND key.route_group_id IS NOT DISTINCT FROM $3
-                      AND (u.api_keys_enabled OR tenant.api_keys_enabled)
-                 )",
-            )
-            .bind(key_id)
-            .bind(begin.user_id)
-            .bind(begin.api_key_route_group_id)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|_| LlmError::StoreUnavailable)?;
-            if !allowed {
-                return Err(LlmError::Unauthenticated);
-            }
-        }
         if begin.max_tokens <= 0 || begin.reserved_micros <= 0 {
             return Err(LlmError::InvalidRequest);
         }
@@ -140,10 +172,10 @@ impl MessageStore for PostgresStore {
                 logical_model_id, logical_model, status, max_tokens,
                 currency, price_input_micros, price_output_micros,
                 price_cache_creation_input_micros, price_cache_read_input_micros,
-                reserved_micros, usage_source, created_at
+                reserved_micros, usage_source, created_at, tenant_id
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, 'pending', $7,
-                $8, $9, $10, $11, $12, $13, 'missing', $14
+                $8, $9, $10, $11, $12, $13, 'missing', $14, $15
              )
              RETURNING id",
         )
@@ -161,6 +193,7 @@ impl MessageStore for PostgresStore {
         .bind(begin.pricing.cache_read_input)
         .bind(begin.reserved_micros)
         .bind(begin.created_at)
+        .bind(tenant_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
@@ -176,6 +209,7 @@ impl MessageStore for PostgresStore {
             account.0,
             account.1,
             begin.created_at,
+            tenant_id,
         )
         .await?;
         transaction
@@ -230,7 +264,7 @@ impl MessageStore for PostgresStore {
             .await
             .map_err(|_| LlmError::StoreUnavailable)?;
         let call = sqlx::query_as::<_, CallSettlementRow>(
-            "SELECT user_id, reserved_micros, status, ended_at, currency,
+            "SELECT tenant_id, user_id, reserved_micros, status, ended_at, currency,
                     price_input_micros, price_output_micros,
                     price_cache_creation_input_micros, price_cache_read_input_micros
              FROM message_calls
@@ -353,6 +387,7 @@ async fn settle_and_release(
         account.0,
         account.1,
         finish.ended_at,
+        call.tenant_id,
     )
     .await?;
     Ok((Some(charge), Some(basis.as_str())))
@@ -386,13 +421,14 @@ async fn insert_ledger(
     balance_after: i64,
     reserved_after: i64,
     created_at: OffsetDateTime,
+    tenant_id: Uuid,
 ) -> Result<(), LlmError> {
     sqlx::query(
         "INSERT INTO money_ledger (
             user_id, currency, message_call_id, balance_adjustment_id, kind,
             balance_delta_micros, reserved_delta_micros,
-            balance_after_micros, reserved_after_micros, created_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            balance_after_micros, reserved_after_micros, created_at, tenant_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(user_id)
     .bind(currency)
@@ -404,6 +440,7 @@ async fn insert_ledger(
     .bind(balance_after)
     .bind(reserved_after)
     .bind(created_at)
+    .bind(tenant_id)
     .execute(&mut **transaction)
     .await
     .map_err(|_| LlmError::StoreUnavailable)?;
@@ -420,6 +457,7 @@ mod tests {
     use super::*;
     use crate::application::llm::{
         DataPlaneAuthMethod, GovernanceStore, MessageTerminalStatus, QuotaAdjustment,
+        UsageListFilter, UsageListQuery,
     };
 
     struct TestDatabase {
@@ -1041,7 +1079,12 @@ mod tests {
         .expect("attach route attribution");
         let usage = database
             .store
-            .usage(fixture.user_id, 1, 20)
+            .usage(UsageListQuery {
+                user_id: fixture.user_id,
+                filter: UsageListFilter::default(),
+                page: 1,
+                page_size: 20,
+            })
             .await
             .expect("query route attribution");
         assert_eq!(usage.items.len(), 1);
@@ -1183,6 +1226,268 @@ mod tests {
         .await
         .expect("count adjustment audits");
         assert_eq!((adjustments, ledger_entries, audits), (1, 1, 1));
+        database.cleanup().await;
+    }
+
+    async fn insert_tenant_fixture(pool: &PgPool, tenant_id: Uuid, balance: i64) -> Fixture {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let user_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (
+                tenant_id, issuer, subject, display_name, source, status,
+                api_keys_enabled, created_at, updated_at
+             ) VALUES ($1, 'test', $2, 'Tenant User', 'test', 'active', true, NOW(), NOW())
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("subject-{suffix}"))
+        .fetch_one(pool)
+        .await
+        .expect("insert tenant user");
+        sqlx::query(
+            "INSERT INTO money_accounts (user_id, currency, balance_micros, reserved_micros, updated_at)
+             VALUES ($1, 'CNY', $2, 0, NOW())",
+        )
+        .bind(user_id)
+        .bind(balance)
+        .execute(pool)
+        .await
+        .expect("insert tenant money account");
+        let group_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO \"groups\" (tenant_id, name, created_at)
+             VALUES ($1, $2, NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("group-{suffix}"))
+        .fetch_one(pool)
+        .await
+        .expect("insert tenant group");
+        sqlx::query(
+            "INSERT INTO user_group_memberships (user_id, group_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(user_id)
+        .bind(group_id)
+        .execute(pool)
+        .await
+        .expect("insert tenant membership");
+        let model_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO assets (tenant_id, kind, name, created_at, updated_at)
+             VALUES ($1, 'model', $2, NOW(), NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("model-{suffix}"))
+        .fetch_one(pool)
+        .await
+        .expect("insert tenant model");
+        sqlx::query(
+            "INSERT INTO model_assets (
+                asset_id, max_context_tokens, max_request_bytes,
+                pricing_currency, price_input_micros, price_output_micros,
+                price_cache_creation_input_micros, price_cache_read_input_micros
+             ) VALUES ($1, 32000, 1048576, 'CNY', 2000000, 8000000, 2500000, 200000)",
+        )
+        .bind(model_id)
+        .execute(pool)
+        .await
+        .expect("insert tenant model definition");
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(group_id)
+        .bind(model_id)
+        .execute(pool)
+        .await
+        .expect("insert tenant model grant");
+        Fixture {
+            user_id,
+            group_id,
+            model_id,
+        }
+    }
+
+    async fn new_tenant(database: &TestDatabase, slug: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tenants (slug, name, created_at)
+             VALUES ($1, $1, NOW()) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("insert tenant")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn postgres_begin_message_records_tenant_id_and_rechecks_tenant_status() {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let tenant_b = new_tenant(&database, "msg-tenant-b").await;
+        let fixture = insert_tenant_fixture(pool, tenant_b, 1_000_000).await;
+        let key_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO user_api_keys (
+                user_id, label, prefix, token_hash, route_group_id, created_at
+             ) VALUES ($1, 'bound-key', 'tq_sk_bkey', $2, $3, NOW()) RETURNING id",
+        )
+        .bind(fixture.user_id)
+        .bind([91_u8; 32].as_slice())
+        .bind(fixture.group_id)
+        .fetch_one(pool)
+        .await
+        .expect("insert api key");
+
+        let mut key_begin = begin(&fixture, "req-tenant-b-key", 500_000);
+        key_begin.auth_method = DataPlaneAuthMethod::ApiKey;
+        key_begin.api_key_id = Some(key_id);
+        key_begin.api_key_route_group_id = Some(fixture.group_id);
+        let begun = database
+            .store
+            .begin_message(key_begin.clone())
+            .await
+            .expect("reserve for active tenant api key");
+        assert_eq!(
+            begun.authorized_group_ids,
+            BTreeSet::from([fixture.group_id])
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM message_calls WHERE id = $1")
+                .bind(begun.call_id)
+                .fetch_one(pool)
+                .await
+                .expect("call tenant_id"),
+            tenant_b
+        );
+        database
+            .store
+            .finish_message(finish(
+                begun.call_id,
+                MessageTerminalStatus::Succeeded,
+                USAGE,
+                OffsetDateTime::now_utc(),
+            ))
+            .await
+            .expect("settle call");
+        let ledger_tenants = sqlx::query_scalar::<_, Uuid>(
+            "SELECT tenant_id FROM money_ledger WHERE message_call_id = $1 ORDER BY kind",
+        )
+        .bind(begun.call_id)
+        .fetch_all(pool)
+        .await
+        .expect("ledger tenant_ids");
+        assert_eq!(ledger_tenants, vec![tenant_b, tenant_b]);
+
+        sqlx::query("UPDATE tenants SET status = 'disabled', disabled_at = NOW() WHERE id = $1")
+            .bind(tenant_b)
+            .execute(pool)
+            .await
+            .expect("disable tenant");
+
+        assert!(matches!(
+            database
+                .store
+                .begin_message(begin(&fixture, "req-disabled-oidc", 100_000))
+                .await,
+            Err(LlmError::Unauthenticated)
+        ));
+        key_begin.request_id = "req-disabled-key".to_owned();
+        assert!(matches!(
+            database.store.begin_message(key_begin).await,
+            Err(LlmError::Unauthenticated)
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_calls WHERE user_id = $1")
+                .bind(fixture.user_id)
+                .fetch_one(pool)
+                .await
+                .expect("call count after disabled attempts"),
+            1
+        );
+        assert_eq!(account(&database, fixture.user_id, "CNY").await.1, 0);
+
+        sqlx::query("UPDATE tenants SET status = 'active', disabled_at = NULL WHERE id = $1")
+            .bind(tenant_b)
+            .execute(pool)
+            .await
+            .expect("re-enable tenant");
+        sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+            .bind(fixture.user_id)
+            .execute(pool)
+            .await
+            .expect("disable user");
+        assert!(matches!(
+            database
+                .store
+                .begin_message(begin(&fixture, "req-disabled-user", 100_000))
+                .await,
+            Err(LlmError::Unauthenticated)
+        ));
+
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn postgres_begin_message_enforces_same_tenant_user_group_model_and_binding() {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let tenant_a = new_tenant(&database, "msg-tenant-a").await;
+        let tenant_b = new_tenant(&database, "msg-tenant-b").await;
+        let a = insert_tenant_fixture(pool, tenant_a, 1_000_000).await;
+        let b = insert_tenant_fixture(pool, tenant_b, 1_000_000).await;
+
+        // Cross-tenant grant on a group in A must not authorize B's model.
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(a.group_id)
+        .bind(b.model_id)
+        .execute(pool)
+        .await
+        .expect("insert cross-tenant model grant");
+        let mut cross_model = begin(&a, "req-cross-model", 100_000);
+        cross_model.model_id = b.model_id;
+        assert!(matches!(
+            database.store.begin_message(cross_model).await,
+            Err(LlmError::Forbidden)
+        ));
+
+        // Dirty cross-tenant membership into B's group cannot surface as an
+        // authorized group or be selected through route_group_id for user A.
+        sqlx::query(
+            "INSERT INTO user_group_memberships (user_id, group_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(a.user_id)
+        .bind(b.group_id)
+        .execute(pool)
+        .await
+        .expect("insert cross-tenant membership");
+        sqlx::query(
+            "INSERT INTO group_model_grants (group_id, model_asset_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(b.group_id)
+        .bind(a.model_id)
+        .execute(pool)
+        .await
+        .expect("grant model a to foreign group");
+
+        let unbound = database
+            .store
+            .begin_message(begin(&a, "req-unbound-clean-groups", 100_000))
+            .await
+            .expect("unbound authorization uses only same-tenant groups");
+        assert_eq!(unbound.authorized_group_ids, BTreeSet::from([a.group_id]));
+
+        let mut foreign_binding = begin(&a, "req-foreign-binding", 100_000);
+        foreign_binding.api_key_route_group_id = Some(b.group_id);
+        assert!(matches!(
+            database.store.begin_message(foreign_binding).await,
+            Err(LlmError::Forbidden)
+        ));
+        assert_eq!(account(&database, a.user_id, "CNY").await.1, 100_000);
+
         database.cleanup().await;
     }
 }

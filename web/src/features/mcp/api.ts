@@ -16,8 +16,15 @@ import type {
   PublishMcpPolicyRequest,
 } from './types';
 
-export function listMcpRestApis(signal?: AbortSignal) {
-  return apiFetch<{ items: McpRestApi[] }>('/mcp/rest-apis', { signal });
+function tenantQueryString(tenantId?: string): string {
+  return tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '';
+}
+
+export function listMcpRestApis(signal?: AbortSignal, tenantId?: string) {
+  return apiFetch<{ items: McpRestApi[] }>(
+    `/mcp/rest-apis${tenantQueryString(tenantId)}`,
+    { signal },
+  );
 }
 
 export function createMcpRestApi(body: CreateMcpRestApiRequest) {
@@ -56,8 +63,11 @@ export function createMcpOperation(
   );
 }
 
-export function listMcpTools(signal?: AbortSignal) {
-  return apiFetch<{ items: McpTool[] }>('/mcp/tools', { signal });
+export function listMcpTools(signal?: AbortSignal, tenantId?: string) {
+  return apiFetch<{ items: McpTool[] }>(
+    `/mcp/tools${tenantQueryString(tenantId)}`,
+    { signal },
+  );
 }
 
 export function createMcpTool(body: CreateMcpToolRequest) {
@@ -101,8 +111,11 @@ export function enableMcpTool(id: string) {
   });
 }
 
-export function listMcpServices(signal?: AbortSignal) {
-  return apiFetch<{ items: McpService[] }>('/mcp/services', { signal });
+export function listMcpServices(signal?: AbortSignal, tenantId?: string) {
+  return apiFetch<{ items: McpService[] }>(
+    `/mcp/services${tenantQueryString(tenantId)}`,
+    { signal },
+  );
 }
 
 export function createMcpService(body: CreateMcpServiceRequest) {
@@ -148,14 +161,23 @@ export function enableMcpService(id: string) {
   );
 }
 
-export function getCurrentMcpPolicy(signal?: AbortSignal) {
-  return apiFetch<McpCurrentPolicy>('/mcp/policies/current', { signal });
+export function getCurrentMcpPolicy(signal?: AbortSignal, tenantId?: string) {
+  return apiFetch<McpCurrentPolicy>(
+    `/mcp/policies/current${tenantQueryString(tenantId)}`,
+    { signal },
+  );
 }
 
-export function publishMcpPolicy(body: PublishMcpPolicyRequest) {
-  return apiFetch<McpCurrentPolicy>('/mcp/policies/current', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+export function publishMcpPolicy(
+  body: PublishMcpPolicyRequest,
+  tenantId?: string,
+) {
+  return apiFetch<McpCurrentPolicy>(
+    `/mcp/policies/current${tenantQueryString(tenantId)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
 }

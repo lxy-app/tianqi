@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { SessionContext } from '../auth/session-context';
 import type { Role, Session } from '../auth/types';
 import { renderWithProviders } from '../../test/render';
 import { listGroups } from '../governance/api';
+import { fetchTenantScopeOptions } from '../tenant-scope/api';
 import {
   disableAsset,
   getAsset,
@@ -31,11 +32,13 @@ vi.mock('./AssetFormModal', () => ({
     open,
     mode,
     asset,
+    tenantId,
   }: {
     kind: AssetKind;
     open: boolean;
     mode: 'edit';
     asset: Asset;
+    tenantId?: string;
     onClose: () => void;
     onSuccess: () => void;
   }) =>
@@ -45,6 +48,7 @@ vi.mock('./AssetFormModal', () => ({
         data-kind={kind}
         data-mode={mode}
         data-asset-id={asset.id}
+        data-tenant-id={tenantId}
       />
     ) : null,
 }));
@@ -54,10 +58,16 @@ vi.mock('../governance/api', async (importOriginal) => ({
   listGroups: vi.fn(),
 }));
 
+vi.mock('../tenant-scope/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../tenant-scope/api')>()),
+  fetchTenantScopeOptions: vi.fn(),
+}));
+
 const getAssetMock = vi.mocked(getAsset);
 const disableAssetMock = vi.mocked(disableAsset);
 const listCredentialsMock = vi.mocked(listChannelCredentials);
 const listGroupsMock = vi.mocked(listGroups);
+const fetchTenantScopeOptionsMock = vi.mocked(fetchTenantScopeOptions);
 
 function modelAsset(disabledAt?: string): Asset {
   return {
@@ -204,6 +214,15 @@ describe('AssetDetailPage', () => {
     listCredentialsMock.mockResolvedValue({ items: [] });
     listGroupsMock.mockReset();
     listGroupsMock.mockResolvedValue({ items: [] });
+    fetchTenantScopeOptionsMock.mockReset();
+    fetchTenantScopeOptionsMock.mockResolvedValue([
+      {
+        id: 'tenant-default-uuid',
+        slug: 'default',
+        name: '默认租户',
+        status: 'active',
+      },
+    ]);
   });
 
   it('opens the direct edit form and disables the asset after confirmation', async () => {
@@ -393,13 +412,23 @@ describe('AssetDetailPage', () => {
     const route = groupRouteAsset('group-a', 10);
     getAssetMock.mockResolvedValue(route);
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-1'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-1'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     renderDetail('route', route.id, 'platform_admin');
 
     expect(await screen.findByText('路由：route-group-a')).toBeInTheDocument();
     expect(screen.getByText('用户组路由')).toBeInTheDocument();
-    expect(screen.getByText('Team A（group-a）')).toBeInTheDocument();
+    expect(await screen.findByText('Team A（group-a）')).toBeInTheDocument();
     expect(screen.getByText('优先级')).toBeInTheDocument();
     expect(screen.getByText('10')).toBeInTheDocument();
     await vi.waitFor(() => expect(listGroupsMock).toHaveBeenCalledTimes(1));
@@ -410,7 +439,17 @@ describe('AssetDetailPage', () => {
     const route = groupRouteAsset('group-a', 10);
     getAssetMock.mockResolvedValue(route);
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-other'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-other'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     renderDetail('route', route.id, 'platform_admin');
 
@@ -478,5 +517,49 @@ describe('AssetDetailPage', () => {
       within(dialog).queryByText(/重新匹配其他已授权组 Route/),
     ).not.toBeInTheDocument();
     expect(listGroupsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves edit scope from asset.tenant slug to tenant UUID for non-default assets', async () => {
+    const baseRoute = groupRouteAsset('group-b', 10);
+    const route: Asset = {
+      ...baseRoute,
+      id: 'route-tenant-b',
+      tenant: 'tenant-b',
+    };
+    fetchTenantScopeOptionsMock.mockResolvedValue([
+      {
+        id: 'tenant-default-uuid',
+        slug: 'default',
+        name: '默认租户',
+        status: 'active',
+      },
+      {
+        id: 'tenant-b-uuid',
+        slug: 'tenant-b',
+        name: '租户B',
+        status: 'active',
+      },
+    ]);
+    getAssetMock.mockResolvedValue(route);
+    renderDetail('route', route.id, 'platform_admin');
+
+    await screen.findByText(`路由：${route.name}`);
+    await vi.waitFor(() =>
+      expect(listGroupsMock).toHaveBeenCalledWith(
+        expect.any(AbortSignal),
+        'tenant-b-uuid',
+      ),
+    );
+    expect(
+      listGroupsMock.mock.calls.every(
+        (call) => call[1] === 'tenant-b-uuid',
+      ),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /编\s*辑/ }));
+    expect(await screen.findByTestId('asset-form-modal')).toHaveAttribute(
+      'data-tenant-id',
+      'tenant-b-uuid',
+    );
   });
 });

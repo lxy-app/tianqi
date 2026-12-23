@@ -5,13 +5,13 @@ use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{NewAuditEvent, PostgresStore, fetch_user, insert_audit_event};
+use super::{NewAuditEvent, PgTransaction, PostgresStore, fetch_user, insert_audit_event};
 use crate::{
     application::llm::{
         ApiKeyRouteGroupStatus, ApiKeyRouteGroupView, ApiKeyStore, ApiKeyView, AuthenticatedApiKey,
         DataPlaneIdentityStore, LlmError, NewApiKey,
     },
-    domain::identity::User,
+    domain::identity::{User, UserStatus},
 };
 
 const MAX_ACTIVE_API_KEYS: i64 = 10;
@@ -19,24 +19,27 @@ const MAX_ACTIVE_API_KEYS: i64 = 10;
 const LIST_API_KEYS_SQL: &str = r#"
     SELECT key.id, key.label, key.prefix, key.created_at, key.expires_at,
            key.last_used_at, key.revoked_at,
-           key.route_group_id, group_row.name AS route_group_name,
+           group_row.id AS route_group_id, group_row.name AS route_group_name,
            CASE
-               WHEN key.route_group_id IS NULL THEN NULL
+               WHEN group_row.id IS NULL THEN NULL
                WHEN NOT EXISTS (
                    SELECT 1
                    FROM user_group_memberships ugm
                    WHERE ugm.user_id = key.user_id
-                     AND ugm.group_id = key.route_group_id
+                     AND ugm.group_id = group_row.id
                ) THEN 'membership_revoked'
                WHEN NOT EXISTS (
                    SELECT 1
                    FROM group_model_grants grant_row
-                   WHERE grant_row.group_id = key.route_group_id
+                    WHERE grant_row.group_id = group_row.id
                ) THEN 'no_model_grants'
                ELSE 'active'
     END AS route_group_status
     FROM user_api_keys key
-    LEFT JOIN "groups" group_row ON group_row.id = key.route_group_id
+    JOIN users AS owner ON owner.id = key.user_id
+    LEFT JOIN "groups" group_row
+      ON group_row.id = key.route_group_id
+     AND group_row.tenant_id = owner.tenant_id
     WHERE key.user_id = $1
     ORDER BY key.created_at DESC, key.id DESC
 "#;
@@ -90,12 +93,41 @@ impl TryFrom<ApiKeyRow> for ApiKeyView {
     }
 }
 
+async fn load_locked_active_user(
+    mut transaction: PgTransaction,
+    user_id: Uuid,
+) -> Result<Option<User>, LlmError> {
+    let user = fetch_user(&mut *transaction, user_id, false)
+        .await
+        .map_err(|_| LlmError::StoreUnavailable)?;
+    if let Some(user) = user.filter(|user| user.status == UserStatus::Active) {
+        transaction
+            .commit()
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?;
+        Ok(Some(user))
+    } else {
+        transaction
+            .rollback()
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?;
+        Ok(None)
+    }
+}
+
 #[async_trait]
 impl DataPlaneIdentityStore for PostgresStore {
     async fn api_key_user(
         &self,
         token_hash: [u8; 32],
     ) -> Result<Option<AuthenticatedApiKey>, LlmError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?;
+        // Hold row-share locks until User is loaded so concurrent user/tenant
+        // disable or API-key policy changes serialize with this check.
         let row = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>)>(
             "SELECT key.id, key.user_id, key.route_group_id
              FROM user_api_keys key
@@ -105,19 +137,24 @@ impl DataPlaneIdentityStore for PostgresStore {
                AND key.revoked_at IS NULL
                AND (key.expires_at IS NULL OR key.expires_at > now())
                AND u.status = 'active'
-               AND (u.api_keys_enabled OR tenant.api_keys_enabled)",
+               AND tenant.status = 'active'
+               AND (u.api_keys_enabled OR tenant.api_keys_enabled)
+             FOR SHARE OF u, tenant",
         )
         .bind(token_hash.as_slice())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
         let Some((key_id, user_id, route_group_id)) = row else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LlmError::StoreUnavailable)?;
             return Ok(None);
         };
-        let user = fetch_user(&self.pool, user_id, false)
-            .await
-            .map_err(|_| LlmError::StoreUnavailable)?
-            .ok_or(LlmError::StoreUnavailable)?;
+        let Some(user) = load_locked_active_user(transaction, user_id).await? else {
+            return Ok(None);
+        };
         Ok(Some(AuthenticatedApiKey {
             id: key_id,
             route_group_id,
@@ -126,27 +163,47 @@ impl DataPlaneIdentityStore for PostgresStore {
     }
 
     async fn oidc_user(&self, issuer: &str, subject: &str) -> Result<Option<User>, LlmError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?;
         let user_id = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM users WHERE issuer = $1 AND subject = $2",
+            "SELECT u.id
+             FROM users u
+             JOIN tenants tenant ON tenant.id = u.tenant_id
+             WHERE u.issuer = $1
+               AND u.subject = $2
+               AND u.status = 'active'
+               AND tenant.status = 'active'
+             FOR SHARE OF u, tenant",
         )
         .bind(issuer)
         .bind(subject)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| LlmError::StoreUnavailable)?;
         let Some(user_id) = user_id else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| LlmError::StoreUnavailable)?;
             return Ok(None);
         };
-        fetch_user(&self.pool, user_id, false)
-            .await
-            .map_err(|_| LlmError::StoreUnavailable)
+        load_locked_active_user(transaction, user_id).await
     }
 
     async fn touch_api_key(&self, key_id: Uuid, at: OffsetDateTime) -> Result<(), LlmError> {
         sqlx::query(
-            "UPDATE user_api_keys
-             SET last_used_at = GREATEST(COALESCE(last_used_at, $2), $2)
-             WHERE id = $1 AND revoked_at IS NULL",
+            "UPDATE user_api_keys AS key
+             SET last_used_at = GREATEST(COALESCE(key.last_used_at, $2), $2)
+             FROM users AS u
+             JOIN tenants AS tenant ON tenant.id = u.tenant_id
+             WHERE key.id = $1
+               AND key.user_id = u.id
+               AND key.revoked_at IS NULL
+               AND u.status = 'active'
+               AND tenant.status = 'active'",
         )
         .bind(key_id)
         .bind(at)
@@ -178,7 +235,12 @@ impl ApiKeyStore for PostgresStore {
             "SELECT group_row.id, group_row.name
              FROM \"groups\" group_row
              JOIN user_group_memberships ugm ON ugm.group_id = group_row.id
+             JOIN users u ON u.id = ugm.user_id
+             JOIN tenants tenant ON tenant.id = u.tenant_id
              WHERE ugm.user_id = $1
+               AND group_row.tenant_id = u.tenant_id
+               AND u.status = 'active'
+               AND tenant.status = 'active'
              ORDER BY group_row.name, group_row.id",
         )
         .bind(user_id)
@@ -200,8 +262,8 @@ impl ApiKeyStore for PostgresStore {
         let enabled = sqlx::query_scalar::<_, bool>(
             "SELECT u.api_keys_enabled OR tenant.api_keys_enabled
              FROM users u JOIN tenants tenant ON tenant.id = u.tenant_id
-             WHERE u.id = $1 AND u.status = 'active'
-             FOR UPDATE OF u",
+             WHERE u.id = $1 AND u.status = 'active' AND tenant.status = 'active'
+             FOR UPDATE OF u, tenant",
         )
         .bind(key.user_id)
         .fetch_optional(&mut *transaction)
@@ -217,7 +279,10 @@ impl ApiKeyStore for PostgresStore {
                     "SELECT group_row.name
                      FROM \"groups\" group_row
                      JOIN user_group_memberships ugm ON ugm.group_id = group_row.id
-                     WHERE group_row.id = $1 AND ugm.user_id = $2",
+                     JOIN users u ON u.id = ugm.user_id
+                     WHERE group_row.id = $1
+                       AND ugm.user_id = $2
+                       AND group_row.tenant_id = u.tenant_id",
                 )
                 .bind(group_id)
                 .bind(key.user_id)
@@ -383,10 +448,40 @@ impl ApiKeyStore for PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use sha2::{Digest as _, Sha256};
     use sqlx::{PgPool, postgres::PgPoolOptions};
     use time::Duration;
 
     use super::*;
+    use crate::{
+        application::{
+            identity::tenant::TenantStore,
+            llm::{
+                AccessTokenVerifier, DataPlaneAuthenticator, DataPlaneCredential,
+                VerifiedAccessToken,
+            },
+        },
+        domain::identity::UserStatus,
+    };
+
+    struct FixedOidcVerifier;
+
+    #[async_trait]
+    impl AccessTokenVerifier for FixedOidcVerifier {
+        async fn verify(&self, token: &str) -> Result<VerifiedAccessToken, LlmError> {
+            if token == "oidc-token" {
+                Ok(VerifiedAccessToken {
+                    issuer: "test".to_owned(),
+                    subject: "other-subject".to_owned(),
+                })
+            } else {
+                Err(LlmError::Unauthenticated)
+            }
+        }
+    }
 
     fn sample_row() -> ApiKeyRow {
         ApiKeyRow {
@@ -579,11 +674,13 @@ mod tests {
                 .await
                 .expect("default tenant");
         let other_tenant = Uuid::new_v4();
-        sqlx::query("INSERT INTO tenants (id, slug, created_at) VALUES ($1, 'other', NOW())")
-            .bind(other_tenant)
-            .execute(pool)
-            .await
-            .expect("insert second tenant");
+        sqlx::query(
+            "INSERT INTO tenants (id, slug, name, created_at) VALUES ($1, 'other', 'other', NOW())",
+        )
+        .bind(other_tenant)
+        .execute(pool)
+        .await
+        .expect("insert second tenant");
 
         let user_id = insert_user(pool, default_tenant, "owner-subject").await;
         let other_user_id = insert_user(pool, other_tenant, "other-subject").await;
@@ -926,6 +1023,207 @@ mod tests {
                 .await
                 .expect("authenticate policy-disabled key")
                 .is_none()
+        );
+
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn postgres_data_plane_credentials_and_key_writes_enforce_tenant_status_and_group_tenant()
+    {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let default_tenant =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = 'default'")
+                .fetch_one(pool)
+                .await
+                .expect("default tenant");
+        let other_tenant = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tenants (slug, name, created_at)
+             VALUES ('tenant-b', 'tenant-b', NOW()) RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert second tenant");
+        let admin_id = insert_user(pool, default_tenant, "default-admin").await;
+        sqlx::query(
+            "INSERT INTO user_roles (user_id, role, created_at)
+             VALUES ($1, 'platform_admin', NOW())",
+        )
+        .bind(admin_id)
+        .execute(pool)
+        .await
+        .expect("grant default admin");
+
+        let user_id = insert_user(pool, other_tenant, "other-subject").await;
+        let own_group = insert_group(pool, other_tenant, "own-group").await;
+        let foreign_group = insert_group(pool, default_tenant, "foreign-group").await;
+        add_membership(pool, user_id, own_group).await;
+        // Simulate a dirty cross-tenant membership row to prove queries do not
+        // trust membership alone without group/user tenant equality.
+        add_membership(pool, user_id, foreign_group).await;
+
+        let available = database
+            .store
+            .available_route_groups(user_id)
+            .await
+            .expect("available route groups");
+        assert_eq!(
+            available.iter().map(|group| group.id).collect::<Vec<_>>(),
+            vec![own_group]
+        );
+
+        let secret = format!("tq_sk_{}", "k".repeat(43));
+        let token_hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
+        let key = database
+            .store
+            .create_api_key(NewApiKey {
+                user_id,
+                label: "own-key".to_owned(),
+                prefix: secret.chars().take(12).collect(),
+                token_hash,
+                created_at: OffsetDateTime::now_utc(),
+                expires_at: None,
+                request_id: "req-own-key".to_owned(),
+                route_group_id: Some(own_group),
+            })
+            .await
+            .expect("create key in own group");
+
+        let foreign_key = database
+            .store
+            .create_api_key(NewApiKey {
+                user_id,
+                label: "foreign-key".to_owned(),
+                prefix: "tq_sk_foreign".to_owned(),
+                token_hash: [81_u8; 32],
+                created_at: OffsetDateTime::now_utc(),
+                expires_at: None,
+                request_id: "req-foreign-key".to_owned(),
+                route_group_id: Some(foreign_group),
+            })
+            .await;
+        assert!(matches!(foreign_key, Err(LlmError::Forbidden)));
+
+        let authenticator = DataPlaneAuthenticator::new(
+            Arc::new(FixedOidcVerifier),
+            Arc::new(PostgresStore::new(pool.clone())),
+        );
+        assert!(
+            authenticator
+                .authenticate(DataPlaneCredential::ApiKey(secret.clone()))
+                .await
+                .is_ok()
+        );
+        assert!(
+            authenticator
+                .authenticate(DataPlaneCredential::Oidc("oidc-token".to_owned()))
+                .await
+                .is_ok()
+        );
+
+        database
+            .store
+            .disable_tenant(admin_id, other_tenant, "req-disable-b".to_owned())
+            .await
+            .expect("disable tenant")
+            .expect("tenant exists");
+
+        assert!(
+            database
+                .store
+                .api_key_user(token_hash)
+                .await
+                .expect("api key auth while disabled")
+                .is_none()
+        );
+        assert!(
+            database
+                .store
+                .oidc_user("test", "other-subject")
+                .await
+                .expect("oidc auth while disabled")
+                .is_none()
+        );
+        assert!(
+            database
+                .store
+                .available_route_groups(user_id)
+                .await
+                .expect("route groups while disabled")
+                .is_empty()
+        );
+        assert!(matches!(
+            database
+                .store
+                .create_api_key(new_key(
+                    user_id,
+                    "while-disabled",
+                    [82_u8; 32],
+                    OffsetDateTime::now_utc(),
+                    None,
+                ))
+                .await,
+            Err(LlmError::NotFound)
+        ));
+        assert_eq!(
+            authenticator
+                .authenticate(DataPlaneCredential::ApiKey(secret.clone()))
+                .await
+                .err(),
+            Some(LlmError::Unauthenticated)
+        );
+        assert_eq!(
+            authenticator
+                .authenticate(DataPlaneCredential::Oidc("oidc-token".to_owned()))
+                .await
+                .err(),
+            Some(LlmError::Unauthenticated)
+        );
+
+        sqlx::query("UPDATE user_api_keys SET last_used_at = NULL WHERE id = $1")
+            .bind(key.id)
+            .execute(pool)
+            .await
+            .expect("reset last_used_at");
+        database
+            .store
+            .touch_api_key(key.id, OffsetDateTime::now_utc())
+            .await
+            .expect("touch disabled key");
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<OffsetDateTime>>(
+                "SELECT last_used_at FROM user_api_keys WHERE id = $1"
+            )
+            .bind(key.id)
+            .fetch_one(pool)
+            .await
+            .expect("last_used_at after disabled touch"),
+            None
+        );
+
+        database
+            .store
+            .enable_tenant(admin_id, other_tenant, "req-enable-b".to_owned())
+            .await
+            .expect("enable tenant")
+            .expect("tenant exists");
+        let restored = database
+            .store
+            .api_key_user(token_hash)
+            .await
+            .expect("api key after re-enable")
+            .expect("unrevoked key works after re-enable");
+        assert_eq!(restored.user.status, UserStatus::Active);
+        assert_eq!(restored.user.tenant, "tenant-b");
+        assert!(
+            database
+                .store
+                .oidc_user("test", "other-subject")
+                .await
+                .expect("oidc after re-enable")
+                .is_some()
         );
 
         database.cleanup().await;

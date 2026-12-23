@@ -17,6 +17,7 @@ export type CreateApiKeyResponse =
 export type QuotaResponse = components['schemas']['QuotaResponse'];
 export type AccountUsage = components['schemas']['AccountUsageResponse'];
 export type UsagePageResponse = components['schemas']['UsagePageResponse'];
+export type AccountUsageSummary = components['schemas']['AccountUsageSummaryResponse'];
 
 export interface UsageQuery {
   page: number;

@@ -24,4 +24,5 @@ export interface UserListQuery {
   page_size: number;
   query?: string;
   status?: AdminUser['status'];
+  tenant_id?: string;
 }

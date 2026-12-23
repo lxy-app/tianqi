@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::dto::{
     AccountModelListResponse, ApiKeyListResponse, ApiKeyRouteGroupListResponse,
-    CreateApiKeyRequest, CreateApiKeyResponse, QuotaResponse, UsagePageResponse, UsageQueryParams,
+    CreateApiKeyRequest, CreateApiKeyResponse, QuotaResponse, UsagePageResponse,
 };
 use crate::{
     adapter::inbound::http::{
@@ -18,9 +18,9 @@ use crate::{
         control::{
             error::{ApiError, ErrorResponse},
             governance_dto::ApiKeyPolicyResponse,
+            usage_dto::{AccountUsageSummaryResponse, UsageListQueryParams, UsageSummaryParams},
         },
     },
-    application::llm::LlmError,
     domain::identity::Principal,
     state::AppState,
 };
@@ -196,10 +196,10 @@ pub(crate) async fn get_quota(
     get,
     path = "/api/me/v1/usage",
     tag = "Account",
-    params(UsageQueryParams),
+    params(UsageListQueryParams),
     responses(
         (status = 200, description = "Current user's usage page", body = UsagePageResponse),
-        (status = 400, description = "Invalid pagination", body = ErrorResponse),
+        (status = 400, description = "Invalid pagination or filters", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 503, description = "Account storage unavailable", body = ErrorResponse)
     )
@@ -207,14 +207,42 @@ pub(crate) async fn get_quota(
 pub(crate) async fn list_usage(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    query: Result<Query<UsageQueryParams>, QueryRejection>,
+    query: Result<Query<UsageListQueryParams>, QueryRejection>,
 ) -> Result<Json<UsagePageResponse>, ApiError> {
-    let Query(query) = query.map_err(|_| LlmError::InvalidRequest)?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let filter = query.filter().map_err(|_| ApiError::invalid_query())?;
     let (page, page_size) = query.pagination();
     let usage = state
         .llm()?
         .governance
-        .own_usage(principal.user_id, page, page_size)
+        .own_usage(principal.user_id, filter, page, page_size)
         .await?;
     Ok(Json(usage.into()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/me/v1/usage/summary",
+    tag = "Account",
+    params(UsageSummaryParams),
+    responses(
+        (status = 200, description = "Current user's usage totals, UTC+8 buckets and per-model usage", body = AccountUsageSummaryResponse),
+        (status = 400, description = "Invalid or unaligned time range", body = ErrorResponse),
+        (status = 401, description = "No valid session", body = ErrorResponse),
+        (status = 503, description = "Account storage unavailable", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn get_account_usage_summary(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    query: Result<Query<UsageSummaryParams>, QueryRejection>,
+) -> Result<Json<AccountUsageSummaryResponse>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let range = query.range().map_err(|_| ApiError::invalid_query())?;
+    let summary = state
+        .llm()?
+        .governance
+        .own_usage_summary(principal.user_id, range)
+        .await?;
+    Ok(Json(summary.into()))
 }

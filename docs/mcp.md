@@ -18,6 +18,7 @@
 - 每次 HTTP 请求重新验证数据面凭证和服务使用权限，每次 `tools/call` 重新检查工具版本级调用权限。
 - 固定只读 REST 映射、JSON Schema 子集校验、SSRF 目标校验、禁用重定向和代理、连接超时、有界响应。
 - 执行记录（不含工具原始参数）、控制面审计、运行时快照中的 MCP 资产与策略。
+- REST API、工具、服务和完整策略按租户隔离；不同租户可使用相同服务名，数据面按已认证用户的租户解析，不回退其他租户策略。管理列表、创建和策略读取/发布支持 `tenant_id`，省略时保持 `default` 兼容。
 - 管理 API 与 OpenAPI 契约。
 - 管理后台 `/admin/mcp` 的 REST API、工具、服务、授权策略页签：创建 REST API/Operation、创建/发布工具版本、创建/发布或回滚服务 Release、查看并发布完整策略 Release；管理角色可只读访问，写操作仅 `platform_admin`，用户组列表仅 `platform_admin` 可读取。
 
@@ -56,6 +57,7 @@ Content-Type: application/json
 ```
 
 - 路径中的 `{service_name}` 是已登记且已发布当前 Release 的 MCP 服务名。
+- 服务名只在当前认证用户的租户内解析；禁用租户、未知租户快照或本租户无当前策略均失败关闭。
 - 只接受上述两种凭证之一，不能同时提供或重复提供；凭证由现有数据面认证器验证并解析为已登记、启用中的 User。
 - `initialize` 和所有后续请求都会重新认证；会话中不保存可信身份。
 - `Mcp-Session-Id` 由进程内 `rmcp` 会话管理器签发，仅用于当前进程内的协议会话，不做跨节点恢复。服务端在 HTTP 层通过请求中的 `Host` 与 `Origin` 做回环/DNS 重绑定防护，允许的 Host/Origin 由 `auth.public_origin` 派生。

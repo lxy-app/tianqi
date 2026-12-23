@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ interface MockAssetFormModalProps {
   kind: AssetKind;
   open: true;
   mode: 'create';
+  tenantId?: string;
   onClose: () => void;
   onSuccess: (response: AssetMutationResponse) => void | Promise<void>;
 }
@@ -42,6 +43,7 @@ const model: AssetSummary = {
   id: '11111111-1111-4111-8111-111111111111',
   kind: 'model',
   name: 'support-chat',
+  tenant: 'default',
   disabled_at: null,
   status: 'enabled',
   created_at: '2026-12-12T01:00:00Z',
@@ -52,6 +54,7 @@ const providerSummary: AssetSummary = {
   id: '33333333-3333-4333-8333-333333333333',
   kind: 'provider',
   name: 'provider-a',
+  tenant: 'default',
   display_name: 'Provider Display',
   disabled_at: null,
   status: 'enabled',
@@ -63,6 +66,7 @@ const channelSummary: AssetSummary = {
   id: '44444444-4444-4444-8444-444444444444',
   kind: 'channel',
   name: 'channel-a',
+  tenant: 'default',
   display_name: 'team-a',
   disabled_at: null,
   status: 'enabled',
@@ -135,6 +139,23 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
     if (url.pathname === '/api/admin/v1/groups') {
       return Promise.resolve(groups(url));
     }
+    if (url.pathname === '/api/admin/v1/tenants') {
+      return Promise.resolve(
+        jsonResponse({
+          items: [
+            {
+              id: 'tenant-default-id',
+              slug: 'default',
+              name: '默认租户',
+              status: 'active',
+            },
+          ],
+          page: 1,
+          page_size: 100,
+          total: 1,
+        }),
+      );
+    }
     return Promise.resolve(
       jsonResponse(
         { error: { code: 'not_found', message: 'Unexpected test request.' } },
@@ -146,7 +167,7 @@ function stubAssetApi(handlers: AssetApiHandlers = {}) {
   return fetchMock;
 }
 
-function renderPage(roles: Role[] = ['viewer']) {
+function renderPage(roles: Role[] = ['viewer'], initialEntry = '/admin/assets') {
   return renderWithProviders(
     <SessionContext.Provider
       value={{
@@ -162,7 +183,7 @@ function renderPage(roles: Role[] = ['viewer']) {
         expires_at: '2026-12-13T01:00:00Z',
       }}
     >
-      <MemoryRouter initialEntries={['/admin/assets']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <AssetsPage />
       </MemoryRouter>
     </SessionContext.Provider>,
@@ -400,6 +421,7 @@ describe('AssetsPage', () => {
     id: 'route-default-1',
     kind: 'route',
     name: 'default-route',
+    tenant: 'default',
     status: 'enabled',
     created_at: '2026-12-12T01:00:00Z',
     updated_at: '2026-12-12T02:00:00Z',
@@ -498,7 +520,17 @@ describe('AssetsPage', () => {
       routes: () => jsonResponse(listResponse([defaultRouteSummary])),
       groups: () =>
         jsonResponse({
-          items: [{ id: 'group-a', name: 'Team A', model_ids: [] }],
+          items: [
+            {
+              id: 'group-a',
+              name: 'Team A',
+              source: 'idp',
+              member_count: 0,
+              model_ids: [],
+              created_at: '2026-12-12T00:00:00Z',
+              updated_at: '2026-12-12T00:00:00Z',
+            },
+          ],
         }),
     });
     renderPage(['platform_admin']);
@@ -534,4 +566,39 @@ describe('AssetsPage', () => {
     );
     expect(groupRequests(fetchMock).length).toBeGreaterThan(0);
   }, 30_000);
+
+  it('scopes model list requests and create modal by URL tenant_id for platform_admin', async () => {
+    const fetchMock = stubAssetApi();
+    renderPage(
+      ['platform_admin'],
+      '/admin/assets?tab=model&tenant_id=tenant-b-uuid',
+    );
+
+    await vi.waitFor(() =>
+      expect(
+        lastModelRequest(fetchMock)?.searchParams.get('tenant_id'),
+      ).toBe('tenant-b-uuid'),
+    );
+    expect(screen.getByLabelText('租户范围')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '登记模型' }));
+    expect(formModalMock.props).toMatchObject({
+      tenantId: 'tenant-b-uuid',
+    });
+  });
+
+  it('keeps non-platform_admin on default tenant requests without /tenants or selector', async () => {
+    const fetchMock = stubAssetApi();
+    renderPage(['viewer'], '/admin/assets?tenant_id=tenant-b-uuid');
+
+    await screen.findByRole('link', { name: 'support-chat' });
+    expect(lastModelRequest(fetchMock)?.searchParams.has('tenant_id')).toBe(
+      false,
+    );
+    expect(screen.queryByLabelText('租户范围')).not.toBeInTheDocument();
+    const tenantCalls = fetchMock.mock.calls.filter((call) =>
+      String(call[0]).includes('/api/admin/v1/tenants'),
+    );
+    expect(tenantCalls).toHaveLength(0);
+  });
 });

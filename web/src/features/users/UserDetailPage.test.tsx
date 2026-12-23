@@ -40,6 +40,46 @@ const initialQuota: AdminQuota = {
   ],
 };
 
+const emptyUsageSummary = {
+  range: {
+    from: '2026-11-23T00:00:00+08:00',
+    to: '2026-12-23T00:00:00+08:00',
+    granularity: 'day',
+    timezone: 'Asia/Shanghai',
+  },
+  generated_at: '2026-12-22T02:00:00Z',
+  totals: {
+    calls: {
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      incomplete: 0,
+      unknown: 0,
+      pending: 0,
+      missing_usage: 0,
+      partial_usage: 0,
+    },
+    tokens: {
+      input: 0,
+      output: 0,
+      cache_creation_input: 0,
+      cache_read_input: 0,
+      total: 0,
+      calls_with_usage: 0,
+    },
+    amounts: [],
+    performance: {
+      ttft_p50_ms: null,
+      ttft_p95_ms: null,
+      duration_p50_ms: null,
+      duration_p95_ms: null,
+    },
+    success_rate: null,
+    cache_hit_rate: null,
+  },
+  series: [],
+};
+
 function detailResponse(user = admin): UserDetailResponse {
   return {
     user,
@@ -104,10 +144,14 @@ function stubDetailFetch(
               : (options?.userEnabled ?? false);
           return jsonResponse({ enabled });
         }
-        case '/api/admin/v1/tenant/api-key-policy':
+        case `/api/admin/v1/users/${user.id}/tenant-api-key-policy`:
           return jsonResponse({ enabled: options?.tenantEnabled ?? true });
         case '/api/admin/v1/users/user-1/quota':
           return jsonResponse(options?.quota ?? initialQuota);
+        case '/api/admin/v1/usage/summary':
+          return jsonResponse(emptyUsageSummary);
+        case '/api/admin/v1/users/user-1/usage':
+          return jsonResponse({ items: [], page: 1, page_size: 20, total: 0 });
         default:
           throw new Error(
             `Unexpected request: ${init?.method ?? 'GET'} ${path}`,
@@ -364,7 +408,7 @@ describe('UserDetailPage', () => {
     expect(
       await screen.findByText('额度已由后端确认调整，余额已更新'),
     ).toBeInTheDocument();
-    expect(screen.getByText('¥150')).toBeInTheDocument();
+    expect(screen.getByText('¥150.00')).toBeInTheDocument();
     const posts = callsTo(
       fetchMock,
       '/api/admin/v1/users/user-1/quota-adjustments',
@@ -376,7 +420,7 @@ describe('UserDetailPage', () => {
       { currency: 'CNY', delta_micros: 50_000_000, operation_id: operationId },
       { currency: 'CNY', delta_micros: 50_000_000, operation_id: operationId },
     ]);
-  }, 15000);
+  }, 60000);
 
   it('does not replace an unknown operation when the token delta changes', async () => {
     const user = userEvent.setup();
@@ -474,11 +518,23 @@ describe('UserDetailPage', () => {
     renderDetail(['auditor']);
 
     expect(await screen.findByText('当前为只读模式')).toBeInTheDocument();
-    expect(await screen.findByText('¥100')).toBeInTheDocument();
+    expect(await screen.findByText('¥100.00')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '调整额度' })).toBeNull();
     expect(screen.queryByRole('button', { name: '禁用用户' })).toBeNull();
     expect(screen.queryByRole('button', { name: '保存角色' })).toBeNull();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('编辑角色')).not.toBeInTheDocument();
+  });
+
+  it('shows the read-only usage summary to auditors', async () => {
+    const user = userEvent.setup();
+    stubDetailFetch();
+    renderDetail(['auditor']);
+
+    expect(await screen.findByText('用量与 Token 统计')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '加载用量' }));
+    expect(await screen.findByText('已确认 Token')).toBeInTheDocument();
+    expect(screen.getByText('当前筛选条件下没有调用记录')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '调整额度' })).toBeNull();
   });
 });

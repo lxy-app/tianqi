@@ -96,9 +96,15 @@ describe('account console routing', () => {
     renderApp('/', ['viewer']);
 
     expect(await screen.findByText('管理概览内容')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '用户控制台' }));
+    await user.click(screen.getByRole('button', { name: '当前用户菜单' }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '用户控制台' }),
+    );
     expect(await screen.findByText('我的模型内容')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '返回管理后台' }));
+    await user.click(screen.getByRole('button', { name: '当前用户菜单' }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '返回管理后台' }),
+    );
     expect(await screen.findByText('管理概览内容')).toBeInTheDocument();
   });
 

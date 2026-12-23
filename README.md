@@ -11,9 +11,10 @@
 - CLI 编译产物名为 `tq`，当前仅提供命令解析与未实现占位分发。
 - 服务信息、存活探针和就绪探针。
 - 请求 ID、基础 HTTP Trace、panic 隔离和优雅停机。
-- React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询 CNY/USD 余额与用量。
+- React 19 + antd 6 + Vite 管理后台与用户控制台，提供服务概览、登录恢复、用户管理、访问治理、审计查询，以及模型、Provider、渠道、路由资产和快照状态页面；渠道详情提供多渠道凭证管理，普通用户可查看已授权模型、自助管理访问密钥并查询 CNY/USD 余额、Token 汇总、UTC+8 小时/自然日趋势和按模型分布；用户控制台提供 Token/费用双柱图联动与默认 30 秒准实时刷新，页面后台暂停；管理端 `/admin/usage` 提供按用户/模型的用量榜单，用户详情支持按需加载用量明细。
 - Dex OIDC Authorization Code + S256 PKCE、RS256 ID Token 校验、PostgreSQL 18+ 服务端会话和管理面默认拒绝。
-- 用户分页/搜索/状态筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。
+- 用户分页/搜索/状态/租户筛选、详情、固定管理角色分配、启禁用、最后平台管理员保护及 PostgreSQL 审计事件。平台托管型多租户支持租户创建、编辑、启停、OIDC 身份预绑定、逐租户 API Key 策略和按租户隔离的资产/MCP 快照；禁用租户同事务撤销会话，数据面同时阻断 OIDC 与 API Key，详见[租户管理与隔离契约](docs/tenants.md)。
+- `/admin/groups` 提供本地/IdP 分组管理：本地组创建、改名、空组删除和成员全量维护，IdP 组及成员只读；组详情可维护模型授权和按模型配置的渠道路由，OIDC 同步不覆盖本地成员。
 - 模型、Provider、渠道（Channel）与路由资产的关系化存储，每个资产保存一份当前定义，创建/编辑直接保存生效、禁用与审计；模型 ID 可在编辑时修改并带可选模型名称和必填定价（币种与四档每百万 Token 单价），Provider 保存唯一协议、固定 Base URL、显示名称和供应商模型目录，渠道保存 Provider 引用、账号/套餐标签与渠道模型映射；每个逻辑模型支持一条默认路由和多条用户组路由，组路由以显式优先级消歧，候选绑定渠道和渠道模型；每个渠道可保存多条由服务端主密钥加密的上游凭证。
 - PostgreSQL 一致快照加载、完整校验后原子替换的本地资产快照、进程内通知加速和周期全量校准；陈旧超限失败关闭。
 - `GET /v1/models` 的 Anthropic 兼容数据面模型目录，以及 `POST /v1/messages` 的 Anthropic Messages 文本、用户 base64 图片、工具调用和 Anthropic Extended Thinking 非流式/SSE 转发（支持 text、image、tool_use、tool_result、thinking、redacted_thinking 和 `tools`）；外部应用使用 Anthropic 协议调用网关，再按 ProviderModel 输入模态路由到已配置的 Anthropic Messages 或 OpenAI Compatible 渠道（后者由出站适配器转换为 OpenAI Chat Completions 请求并映射回 Anthropic 响应与 SSE 事件，不支持 thinking 请求或历史块），不绑定任何单一上游服务。支持 OIDC UserInfo 与受控自助 API Key 双认证、用户组逐模型授权、按授权组选择默认/组路由、API Key 可选绑定单个路由组、按模型定价币种（CNY/USD）扣减的货币余额和 PostgreSQL 调用/用量流水；模型目录只返回当前身份已授权且启用的逻辑模型。组路由选中后不跨组降级。
@@ -21,7 +22,7 @@
 - 基于 utoipa 的 OpenAPI 3.1 契约、可配置 Swagger UI 和前端 TypeScript 类型生成。
 - Rust 单元测试、路由级集成测试和 React 组件测试。
 
-当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出、SCIM 或多租户管理；也明确不包含多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；元数据完整的新发现项可随渠道保存在同一事务中追加到 Provider 目录，元数据不足的项明确跳过；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。多租户管理、IdP 定期对账、批量撤权亦尚未实现；本期按单租户和 `platform_admin` / `auditor` / `viewer` 固定管理角色运行。
+当前 MCP 只读 MVP 不包括写工具、上游凭证引用/注入、OpenAPI 自动导入、参数级/行级/字段级权限、用户 `human/digital` 类型管理、AgentRef 来源、配额/限流/并发隔离、执行记录查询 API、远程 MCP 聚合、跨节点会话恢复、Casbin、Redis、KMS/Vault 托管密钥、OpenTelemetry 导出或 SCIM；也明确不包含多凭证运行时调度与冷却、自动跨渠道降级和可配置角色集。Provider 的供应商模型目录与渠道模型支持手动登记；模型发现由已保存渠道发起，且仅由 `platform_admin` 触发：Provider 统一保存协议和 Base URL，渠道保存加密凭证，发现时通过当前启用渠道及其 Provider 解析连接，并按 Origin 解密和校验启用凭证，再通过固定 OpenAI/Anthropic Models List operation 获取并清洗模型及可选元数据；元数据完整的新发现项可随渠道保存在同一事务中追加到 Provider 目录，元数据不足的项明确跳过；`api_key` 只写且不回显、不进入浏览器存储、日志或审计。旧的 `POST /api/admin/v1/providers/{id}/model-discovery` 已移除，发现审计事件为 `channel.model_discovery`。Messages 的数据面身份、授权、配额、SSE 和账务边界见[Messages 数据面契约](docs/messages.md)，MCP 的只读边界见[MCP 只读 MVP 契约](docs/mcp.md)；尚未验证真实公网 Provider 和真实 MCP Client SDK 一致性。IdP 定期对账、批量撤权、跨租户共享资产和同一身份加入多个租户亦尚未实现；本期按平台托管型多租户和 `platform_admin` / `auditor` / `viewer` 固定平台角色运行，不提供 `tenant_admin`。
 
 ## 环境要求
 
@@ -68,15 +69,18 @@ curl http://127.0.0.1:9090/readyz
 | `POST /auth/logout` | 撤销服务端会话并清 Cookie；要求已验证的同源 Origin |
 | `GET/POST /api/me/v1/api-keys`、`GET /api/me/v1/api-key-route-groups` 与 `POST /api/me/v1/api-keys/{id}/revoke` | 当前登录用户自助 API Key 列表、可选单组绑定创建、本人路由组目录与撤销；完整秘密只在创建时返回一次，绑定不产生额外权限 |
 | `GET /api/me/v1/models` 与 `GET /api/me/v1/api-key-policy` | 当前用户已授权逻辑模型、有效自助 API Key 策略；不要求管理角色 |
-| `GET /api/me/v1/quota` 与 `GET /api/me/v1/usage` | 当前用户 CNY/USD 余额与用量查询，不要求管理角色；金额为 micro 整数（10⁻⁶ 主单位） |
+| `GET /api/me/v1/quota`、`GET /api/me/v1/usage` 与 `GET /api/me/v1/usage/summary` | 当前用户 CNY/USD 余额、分页/筛选用量和 Token 汇总/趋势/按模型分布；不要求管理角色；金额为 micro 整数（10⁻⁶ 主单位），汇总按 Asia/Shanghai 聚合 |
 | `GET /api/admin/v1/overview` | 管理后台只读概览，要求任一管理角色 |
 | `GET /api/admin/v1/users` | 用户分页、搜索和状态筛选；要求 `platform_admin` |
 | `GET /api/admin/v1/users/{id}` | 用户详情及最近审计；要求 `platform_admin` |
 | `PUT /api/admin/v1/users/{id}/status` | 启禁用用户；禁用同事务撤销会话 |
 | `PUT /api/admin/v1/users/{id}/roles` | 分配/回收固定管理角色，保护最后平台管理员 |
+| `GET/POST /api/admin/v1/tenants`、`GET/PUT /api/admin/v1/tenants/{id}` 与 `POST /{id}/disable|enable` | 租户分页/搜索、创建、详情、编辑和启停；仅 `platform_admin` |
+| `GET/POST /api/admin/v1/tenants/{id}/identity-bindings` 与 `DELETE /.../{binding_id}` | 新 OIDC 身份的受控预绑定与解绑；不改变既有用户归属 |
 | `GET/PUT /api/admin/v1/tenant/api-key-policy` 与 `GET/PUT /api/admin/v1/users/{id}/api-key-policy` | 租户/用户自助 API Key 开关；默认关闭，任一开启才允许自助创建 |
-| `GET /api/admin/v1/groups` 与 `PUT /api/admin/v1/groups/{id}/model-grants` | 用户组及逐模型授权管理，默认无授权拒绝 |
+| `GET/POST /api/admin/v1/groups`、`PUT /api/admin/v1/groups/{id}`、`POST /{id}/delete`、`GET/PUT /{id}/members` 与 `PUT /{id}/model-grants` | 本地组创建/改名/引用保护删除、成员全量维护及逐模型授权；IdP 组写操作拒绝，默认无授权拒绝 |
 | `GET /api/admin/v1/users/{id}/quota`、`POST /api/admin/v1/users/{id}/quota-adjustments` 与 `GET /api/admin/v1/users/{id}/usage` | 用户 CNY/USD 余额、`currency + delta_micros` 幂等余额调整与调用流水查询 |
+| `GET /api/admin/v1/usage/summary` 与 `GET /api/admin/v1/usage/breakdown` | 管理端用量汇总、UTC+8 时间桶和按用户/模型分页榜单；要求 `platform_admin` 或 `auditor`；榜单按扣费排序时必须指定币种 |
 | `GET /api/admin/v1/audit-events` | 按用户、操作者、时间查询审计；要求 `platform_admin` 或 `auditor` |
 | `GET/POST /api/admin/v1/models` | 模型资产分页/搜索/状态筛选与创建；读操作允许管理角色，写操作仅 `platform_admin` |
 | `GET/PUT /api/admin/v1/models/{id}` 与 `POST /{id}/disable` | 模型详情、直接编辑保存和禁用；不再提供版本、差异、发布或审核端点 |
@@ -133,7 +137,7 @@ pnpm --dir web dev
 
 访问 `http://127.0.0.1:5173/admin/overview`，未登录会整页跳转 `/auth/login` 并在成功后回到原管理路径。Vite 将 `/api` 与 `/auth` 代理到 `http://127.0.0.1:9090`，前端不读取 `.env`，也不需要额外配置 API 地址。会话 Cookie 为 `HttpOnly`，Token、OIDC 授权码和会话信息不写入 LocalStorage。管理后台与用户控制台默认跟随系统浅色/暗黑偏好，可在页头切换；主题偏好只把 `light`/`dark` 写入 LocalStorage 的 `tianqi.theme`，侧栏/页头 Logo 与 favicon 随主题切换。更名前的 `tianqu.*` 浏览器偏好会迁移到新键。
 
-无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的逻辑模型、创建/撤销访问密钥并查看 CNY/USD 余额与用量；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级策略、CNY/USD 余额和幂等调额。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
+无管理角色的 active 用户会进入 `/console/models` 用户控制台，可查看本人已获组授权的逻辑模型、创建/撤销访问密钥并查看 CNY/USD 余额、Token 汇总、趋势和按模型分布；创建秘密仅在一次性弹窗中显示，不写入浏览器持久化存储。`/admin/usage` 提供管理端用量分析；`/admin/access` 提供租户 API Key 策略和用户组模型全量授权；用户详情提供用户级及其真实所属租户的策略、CNY/USD 余额、幂等调额和按需加载的用量统计。`/admin/tenants` 提供租户列表、创建编辑、启停、身份预绑定和逐租户 API Key 策略；资产、MCP 与访问治理页面通过 URL 中的 `tenant_id` 管理对应租户，查询缓存按租户隔离。Vite 同时代理 `/v1`，因此控制台复制的 Messages curl 示例可使用当前页面同源地址。
 
 生产构建：
 
@@ -257,6 +261,7 @@ crates/
 │   │   ├── telemetry.rs            # tracing 初始化；OTel 后续独立接入
 │   │   ├── lib.rs                  # 公开 facade；内部分层模块不直接暴露
 │   │   ├── domain/identity.rs      # 主体、用户状态、管理角色与最后管理员 invariant
+│   │   ├── domain/tenant.rs        # 租户定义、状态与输入 invariant
 │   │   ├── domain/pricing.rs       # 币种、模型单价与预留/结算纯规则
 │   │   ├── domain/quota.rs         # 货币账户预留规则与 Token 用量归集
 │   │   ├── domain/asset.rs         # 模型（含必填定价）、Provider、渠道与路由定义、引用 invariant

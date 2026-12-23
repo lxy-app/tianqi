@@ -331,6 +331,8 @@ pub(crate) struct ListUsersParams {
     query: Option<String>,
     #[param(required = false)]
     status: Option<UserStatusDto>,
+    #[param(required = false)]
+    tenant_id: Option<Uuid>,
 }
 
 impl TryFrom<ListUsersParams> for UserQuery {
@@ -348,6 +350,7 @@ impl TryFrom<ListUsersParams> for UserQuery {
                 .map(|query| query.trim().to_owned())
                 .filter(|query| !query.is_empty()),
             status: params.status.map(Into::into),
+            tenant_id: params.tenant_id,
         })
     }
 }
@@ -365,6 +368,8 @@ pub(crate) struct AuditQueryParams {
     user_id: Option<Uuid>,
     #[param(required = false)]
     actor_id: Option<Uuid>,
+    #[param(required = false)]
+    tenant_id: Option<Uuid>,
     #[param(required = false, value_type = String, format = DateTime)]
     from: Option<String>,
     #[param(required = false, value_type = String, format = DateTime)]
@@ -382,6 +387,7 @@ impl TryFrom<AuditQueryParams> for AuditQuery {
             page_size: params.page_size,
             user_id: params.user_id,
             actor_id: params.actor_id,
+            tenant_id: params.tenant_id,
             from,
             to,
         })

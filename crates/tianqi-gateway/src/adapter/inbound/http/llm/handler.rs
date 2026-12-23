@@ -545,6 +545,7 @@ mod tests {
             };
             let snapshot_data = SnapshotData {
                 revision: 1,
+                tenants: vec!["default".to_owned()],
                 assets: vec![
                     asset(
                         model_id,

@@ -19,10 +19,12 @@ use crate::{
             AnthropicResponse, ApiKeyPolicyView, ApiKeyRouteGroupView, ApiKeyService, ApiKeyStore,
             ApiKeyView, AuthenticatedApiKey, BalanceView, BeginMessage, BegunMessage,
             DataPlaneAuthenticator, DataPlaneIdentityStore, FinishMessage, GovernanceService,
-            GovernanceStore, GroupView, LlmError, MessageCredentialResolver, MessageStore,
-            MessageTarget, MessagesService, MessagesTimeouts, NewApiKey, ProviderError,
-            ProviderErrorKind, QuotaAdjustment, ResolvedMessageCredential, UsagePage,
-            VerifiedAccessToken,
+            GovernanceStore, GroupMemberPage, GroupMemberQuery, GroupMemberView, GroupSource,
+            GroupView, LlmError, MessageCredentialResolver, MessageStore, MessageTarget,
+            MessagesService, MessagesTimeouts, NewApiKey, ProviderError, ProviderErrorKind,
+            QuotaAdjustment, ResolvedMessageCredential, UsageBreakdownPage, UsageBreakdownQuery,
+            UsageBucket, UsageCallCounts, UsageListQuery, UsagePage, UsagePerformance,
+            UsageSummary, UsageSummaryQuery, UsageTokenTotals, UsageTotals, VerifiedAccessToken,
         },
     },
     domain::{
@@ -52,13 +54,40 @@ struct PolicyState {
     user_enabled: bool,
 }
 
+#[derive(Clone)]
+struct MemoryGroupRecord {
+    id: Uuid,
+    name: String,
+    source: GroupSource,
+    member_ids: Vec<Uuid>,
+    model_ids: Vec<Uuid>,
+    externally_referenced: bool,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
+struct MemoryUserRecord {
+    id: Uuid,
+    display_name: String,
+    email: Option<String>,
+    status: UserStatus,
+}
+
+struct MemoryGroupData {
+    groups: Vec<MemoryGroupRecord>,
+    users: Vec<MemoryUserRecord>,
+}
+
 struct MemoryGovernanceStore {
     policy: Mutex<PolicyState>,
     models: Vec<FixtureModel>,
+    group_data: Mutex<MemoryGroupData>,
 }
 
 impl Default for MemoryGovernanceStore {
     fn default() -> Self {
+        let created_at =
+            OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("valid fixture timestamp");
         Self {
             policy: Mutex::new(PolicyState::default()),
             models: vec![
@@ -99,6 +128,86 @@ impl Default for MemoryGovernanceStore {
                     disabled: true,
                 },
             ],
+            group_data: Mutex::new(MemoryGroupData {
+                groups: vec![
+                    MemoryGroupRecord {
+                        id: super::MCP_TEST_GROUP_ID,
+                        name: "platform".to_owned(),
+                        source: GroupSource::Idp,
+                        member_ids: vec![Uuid::from_u128(0x1000), Uuid::from_u128(0x1001)],
+                        model_ids: vec![Uuid::from_u128(0x2001)],
+                        externally_referenced: false,
+                        created_at,
+                        updated_at: created_at,
+                    },
+                    MemoryGroupRecord {
+                        id: super::ROUTE_TEST_GROUP_ID,
+                        name: "engineering".to_owned(),
+                        source: GroupSource::Idp,
+                        member_ids: vec![Uuid::from_u128(0x1002)],
+                        model_ids: Vec::new(),
+                        externally_referenced: false,
+                        created_at,
+                        updated_at: created_at,
+                    },
+                    MemoryGroupRecord {
+                        id: Uuid::from_u128(0x3101),
+                        name: "本地研发组".to_owned(),
+                        source: GroupSource::Local,
+                        member_ids: vec![Uuid::from_u128(0x1001)],
+                        model_ids: vec![Uuid::from_u128(0x2001)],
+                        externally_referenced: false,
+                        created_at,
+                        updated_at: created_at,
+                    },
+                    MemoryGroupRecord {
+                        id: Uuid::from_u128(0x3102),
+                        name: "空本地组".to_owned(),
+                        source: GroupSource::Local,
+                        member_ids: Vec::new(),
+                        model_ids: Vec::new(),
+                        externally_referenced: false,
+                        created_at,
+                        updated_at: created_at,
+                    },
+                    MemoryGroupRecord {
+                        id: Uuid::from_u128(0x3103),
+                        name: "路由引用组".to_owned(),
+                        source: GroupSource::Local,
+                        member_ids: Vec::new(),
+                        model_ids: Vec::new(),
+                        externally_referenced: true,
+                        created_at,
+                        updated_at: created_at,
+                    },
+                ],
+                users: vec![
+                    MemoryUserRecord {
+                        id: Uuid::from_u128(0x1000),
+                        display_name: "Test Administrator".to_owned(),
+                        email: Some("admin@example.test".to_owned()),
+                        status: UserStatus::Active,
+                    },
+                    MemoryUserRecord {
+                        id: Uuid::from_u128(0x1001),
+                        display_name: "Alice Chen".to_owned(),
+                        email: Some("alice@example.test".to_owned()),
+                        status: UserStatus::Active,
+                    },
+                    MemoryUserRecord {
+                        id: Uuid::from_u128(0x1002),
+                        display_name: "Bob Li".to_owned(),
+                        email: Some("bob@example.test".to_owned()),
+                        status: UserStatus::Disabled,
+                    },
+                    MemoryUserRecord {
+                        id: Uuid::from_u128(0x1003),
+                        display_name: "Carol Wang".to_owned(),
+                        email: None,
+                        status: UserStatus::Active,
+                    },
+                ],
+            }),
         }
     }
 }
@@ -107,6 +216,27 @@ fn lock_policy(
     store: &MemoryGovernanceStore,
 ) -> Result<std::sync::MutexGuard<'_, PolicyState>, LlmError> {
     store.policy.lock().map_err(|_| LlmError::StoreUnavailable)
+}
+
+fn lock_group_data(
+    store: &MemoryGovernanceStore,
+) -> Result<std::sync::MutexGuard<'_, MemoryGroupData>, LlmError> {
+    store
+        .group_data
+        .lock()
+        .map_err(|_| LlmError::StoreUnavailable)
+}
+
+fn memory_group_view(group: &MemoryGroupRecord) -> GroupView {
+    GroupView {
+        id: group.id,
+        name: group.name.clone(),
+        source: group.source,
+        member_count: group.member_ids.len() as u64,
+        model_ids: group.model_ids.clone(),
+        created_at: group.created_at,
+        updated_at: group.updated_at,
+    }
 }
 
 #[async_trait]
@@ -156,13 +286,14 @@ impl GovernanceStore for MemoryGovernanceStore {
         })
     }
 
-    async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError> {
+    async fn tenant_api_keys_enabled(&self, _: Option<Uuid>) -> Result<bool, LlmError> {
         Ok(lock_policy(self)?.tenant_enabled)
     }
 
     async fn set_tenant_api_keys_enabled(
         &self,
         _: Uuid,
+        _: Option<Uuid>,
         enabled: bool,
         _: String,
     ) -> Result<(), LlmError> {
@@ -184,18 +315,211 @@ impl GovernanceStore for MemoryGovernanceStore {
         Ok(())
     }
 
-    async fn list_groups(&self) -> Result<Vec<GroupView>, LlmError> {
-        Ok(Vec::new())
+    async fn list_groups(&self, _: Option<Uuid>) -> Result<Vec<GroupView>, LlmError> {
+        let mut groups = lock_group_data(self)?.groups.clone();
+        groups.sort_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(groups.iter().map(memory_group_view).collect())
+    }
+
+    async fn create_group(
+        &self,
+        _: Uuid,
+        _: Option<Uuid>,
+        name: String,
+        _: String,
+    ) -> Result<GroupView, LlmError> {
+        let mut data = lock_group_data(self)?;
+        if data
+            .groups
+            .iter()
+            .any(|group| group.source == GroupSource::Local && group.name == name)
+        {
+            return Err(LlmError::Conflict);
+        }
+        let now = OffsetDateTime::now_utc();
+        let record = MemoryGroupRecord {
+            id: Uuid::new_v4(),
+            name,
+            source: GroupSource::Local,
+            member_ids: Vec::new(),
+            model_ids: Vec::new(),
+            externally_referenced: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let view = memory_group_view(&record);
+        data.groups.push(record);
+        Ok(view)
+    }
+
+    async fn update_group(
+        &self,
+        _: Uuid,
+        group_id: Uuid,
+        name: String,
+        _: String,
+    ) -> Result<GroupView, LlmError> {
+        let mut data = lock_group_data(self)?;
+        let position = data
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .ok_or(LlmError::NotFound)?;
+        if data.groups[position].source != GroupSource::Local {
+            return Err(LlmError::Conflict);
+        }
+        if data.groups.iter().any(|group| {
+            group.id != group_id && group.source == GroupSource::Local && group.name == name
+        }) {
+            return Err(LlmError::Conflict);
+        }
+        data.groups[position].name = name;
+        data.groups[position].updated_at = OffsetDateTime::now_utc();
+        Ok(memory_group_view(&data.groups[position]))
+    }
+
+    async fn delete_group(&self, _: Uuid, group_id: Uuid, _: String) -> Result<(), LlmError> {
+        let mut data = lock_group_data(self)?;
+        let position = data
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .ok_or(LlmError::NotFound)?;
+        let group = &data.groups[position];
+        if group.source != GroupSource::Local {
+            return Err(LlmError::Conflict);
+        }
+        if !group.member_ids.is_empty()
+            || !group.model_ids.is_empty()
+            || group.externally_referenced
+        {
+            return Err(LlmError::Conflict);
+        }
+        data.groups.remove(position);
+        Ok(())
+    }
+
+    async fn group_members(
+        &self,
+        group_id: Uuid,
+        query: GroupMemberQuery,
+    ) -> Result<GroupMemberPage, LlmError> {
+        let data = lock_group_data(self)?;
+        let group = data
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .ok_or(LlmError::NotFound)?;
+        let search = query
+            .query
+            .as_deref()
+            .map(|value| value.to_lowercase())
+            .filter(|value| !value.is_empty());
+        let mut members = data
+            .users
+            .iter()
+            .filter(|user| group.member_ids.contains(&user.id))
+            .filter(|user| {
+                search.as_deref().is_none_or(|search| {
+                    user.display_name.to_lowercase().contains(search)
+                        || user
+                            .email
+                            .as_deref()
+                            .is_some_and(|email| email.to_lowercase().contains(search))
+                })
+            })
+            .map(|user| GroupMemberView {
+                id: user.id,
+                display_name: user.display_name.clone(),
+                email: user.email.clone(),
+                status: user.status,
+            })
+            .collect::<Vec<_>>();
+        members.sort_by(|left, right| {
+            left.display_name
+                .cmp(&right.display_name)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let total = members.len() as u64;
+        let start = query
+            .page
+            .saturating_sub(1)
+            .saturating_mul(query.page_size)
+            .try_into()
+            .unwrap_or(usize::MAX);
+        let end = start
+            .saturating_add(query.page_size as usize)
+            .min(members.len());
+        let items = if start >= members.len() {
+            Vec::new()
+        } else {
+            members[start..end].to_vec()
+        };
+        Ok(GroupMemberPage {
+            items,
+            page: query.page,
+            page_size: query.page_size,
+            total,
+        })
+    }
+
+    async fn replace_group_members(
+        &self,
+        _: Uuid,
+        group_id: Uuid,
+        mut user_ids: Vec<Uuid>,
+        _: String,
+    ) -> Result<GroupView, LlmError> {
+        user_ids.sort_unstable();
+        user_ids.dedup();
+        let mut data = lock_group_data(self)?;
+        let position = data
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .ok_or(LlmError::NotFound)?;
+        if data.groups[position].source != GroupSource::Local {
+            return Err(LlmError::Conflict);
+        }
+        if user_ids
+            .iter()
+            .any(|user_id| !data.users.iter().any(|user| user.id == *user_id))
+        {
+            return Err(LlmError::InvalidRequest);
+        }
+        data.groups[position].member_ids = user_ids;
+        data.groups[position].updated_at = OffsetDateTime::now_utc();
+        Ok(memory_group_view(&data.groups[position]))
     }
 
     async fn replace_group_models(
         &self,
         _: Uuid,
-        _: Uuid,
-        _: Vec<Uuid>,
+        group_id: Uuid,
+        mut model_ids: Vec<Uuid>,
         _: String,
     ) -> Result<GroupView, LlmError> {
-        Err(LlmError::NotFound)
+        model_ids.sort_unstable();
+        model_ids.dedup();
+        let mut data = lock_group_data(self)?;
+        let position = data
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .ok_or(LlmError::NotFound)?;
+        if model_ids
+            .iter()
+            .any(|model_id| !self.models.iter().any(|model| model.id == *model_id))
+        {
+            return Err(LlmError::NotFound);
+        }
+        data.groups[position].model_ids = model_ids;
+        data.groups[position].updated_at = OffsetDateTime::now_utc();
+        Ok(memory_group_view(&data.groups[position]))
     }
 
     async fn quota(&self, _: Uuid) -> Result<Vec<BalanceView>, LlmError> {
@@ -217,11 +541,50 @@ impl GovernanceStore for MemoryGovernanceStore {
         Err(LlmError::NotFound)
     }
 
-    async fn usage(&self, _: Uuid, page: u64, page_size: u64) -> Result<UsagePage, LlmError> {
+    async fn usage(&self, query: UsageListQuery) -> Result<UsagePage, LlmError> {
         Ok(UsagePage {
             items: Vec::new(),
-            page,
-            page_size,
+            page: query.page,
+            page_size: query.page_size,
+            total: 0,
+        })
+    }
+
+    async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, LlmError> {
+        let range = query.range;
+        Ok(UsageSummary {
+            range,
+            generated_at: OffsetDateTime::from_unix_timestamp(1_700_000_000)
+                .expect("valid fixture timestamp"),
+            totals: UsageTotals {
+                calls: UsageCallCounts::default(),
+                tokens: UsageTokenTotals::default(),
+                amounts: Vec::new(),
+                performance: UsagePerformance::default(),
+                success_rate: None,
+                cache_hit_rate: None,
+            },
+            series: (0..range.bucket_count())
+                .map(|index| UsageBucket {
+                    bucket_start: range.bucket_start(index),
+                    calls: 0,
+                    tokens: UsageTokenTotals::default(),
+                    amounts: Vec::new(),
+                })
+                .collect(),
+            by_model: Vec::new(),
+        })
+    }
+
+    async fn usage_breakdown(
+        &self,
+        query: UsageBreakdownQuery,
+    ) -> Result<UsageBreakdownPage, LlmError> {
+        Ok(UsageBreakdownPage {
+            dimension: query.dimension,
+            items: Vec::new(),
+            page: query.page,
+            page_size: query.page_size,
             total: 0,
         })
     }
@@ -381,6 +744,7 @@ impl AssetSnapshotStore for EmptySnapshotStore {
     async fn load_snapshot(&self) -> Result<SnapshotData, AssetApplicationError> {
         Ok(SnapshotData {
             revision: 0,
+            tenants: vec!["default".to_owned()],
             assets: Vec::new(),
             mcp: McpSnapshotData::default(),
         })

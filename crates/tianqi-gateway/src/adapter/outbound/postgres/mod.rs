@@ -5,6 +5,8 @@ mod llm_identity;
 mod llm_messages;
 mod mcp;
 mod record;
+mod tenant;
+mod usage;
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -42,14 +44,14 @@ SELECT
         (SELECT array_agg(g.id ORDER BY g.id)
          FROM "groups" g
          JOIN user_group_memberships ugm ON ugm.group_id = g.id
-         WHERE ugm.user_id = u.id),
+         WHERE ugm.user_id = u.id AND g.tenant_id = u.tenant_id),
         ARRAY[]::uuid[]
     ) AS group_ids,
     COALESCE(
         (SELECT array_agg(g.name ORDER BY g.name)
          FROM "groups" g
          JOIN user_group_memberships ugm ON ugm.group_id = g.id
-         WHERE ugm.user_id = u.id),
+         WHERE ugm.user_id = u.id AND g.tenant_id = u.tenant_id),
         ARRAY[]::text[]
     ) AS groups,
     u.last_login_at,
@@ -166,7 +168,10 @@ where
         "SELECT count(*)::bigint
          FROM user_roles ur
          JOIN users u ON u.id = ur.user_id
-         WHERE ur.role = 'platform_admin' AND u.status = 'active'",
+         JOIN tenants t ON t.id = u.tenant_id
+         WHERE ur.role = 'platform_admin'
+           AND u.status = 'active'
+           AND t.status = 'active'",
     )
     .fetch_one(executor)
     .await
@@ -178,13 +183,40 @@ async fn insert_audit_event<'e, E>(executor: E, event: NewAuditEvent) -> StoreRe
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
+    insert_audit_event_with_tenant(executor, event, None).await
+}
+
+async fn insert_audit_event_for_tenant<'e, E>(
+    executor: E,
+    event: NewAuditEvent,
+    tenant_id: Uuid,
+) -> StoreResult<()>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    insert_audit_event_with_tenant(executor, event, Some(tenant_id)).await
+}
+
+async fn insert_audit_event_with_tenant<'e, E>(
+    executor: E,
+    event: NewAuditEvent,
+    tenant_id: Option<Uuid>,
+) -> StoreResult<()>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let details = serde_json::to_string(&event.details)
         .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
     sqlx::query(
         "INSERT INTO audit_events (
             event_type, actor_user_id, subject_user_id, result,
-            request_id, occurred_at, details
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+            request_id, occurred_at, details, tenant_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, COALESCE(
+            $8::uuid,
+            (SELECT tenant_id FROM users WHERE id = $3),
+            (SELECT tenant_id FROM users WHERE id = $2),
+            (SELECT id FROM tenants WHERE slug = 'default')
+         ))",
     )
     .bind(event.event_type)
     .bind(event.actor_user_id)
@@ -193,6 +225,7 @@ where
     .bind(event.request_id)
     .bind(event.occurred_at)
     .bind(details)
+    .bind(tenant_id)
     .execute(executor)
     .await
     .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
@@ -210,6 +243,10 @@ fn pagination(page: u64, page_size: u64) -> StoreResult<(i64, i64)> {
 }
 
 fn push_user_filters(query: &mut QueryBuilder<Postgres>, filters: &UserQuery) {
+    if let Some(tenant_id) = filters.tenant_id {
+        query.push(" AND u.tenant_id = ");
+        query.push_bind(tenant_id);
+    }
     if let Some(search) = filters.query.as_deref() {
         let pattern = format!("%{}%", escape_like_pattern(search));
         query.push(" AND (u.email ILIKE ");
@@ -227,6 +264,10 @@ fn push_user_filters(query: &mut QueryBuilder<Postgres>, filters: &UserQuery) {
 }
 
 fn push_audit_filters(query: &mut QueryBuilder<Postgres>, filters: &AuditQuery) {
+    if let Some(tenant_id) = filters.tenant_id {
+        query.push(" AND tenant_id = ");
+        query.push_bind(tenant_id);
+    }
     if let Some(user_id) = filters.user_id {
         query.push(" AND subject_user_id = ");
         query.push_bind(user_id);
@@ -373,12 +414,14 @@ impl AuthStore for PostgresStore {
              SET last_seen_at = $1,
                  idle_expires_at = LEAST($2, s.absolute_expires_at)
              FROM users AS u
+             JOIN tenants AS t ON t.id = u.tenant_id
              WHERE s.user_id = u.id
                AND s.token_hash = $3
                AND s.revoked_at IS NULL
                AND s.idle_expires_at > $1
                AND s.absolute_expires_at > $1
                AND u.status = 'active'
+               AND t.status = 'active'
              RETURNING s.user_id, s.idle_expires_at",
         )
         .bind(now)
@@ -498,21 +541,58 @@ impl LoginTransaction for PostgresLoginTransaction {
         request_id: String,
     ) -> StoreResult<User> {
         let now = OffsetDateTime::now_utc();
-        let tenant_id =
-            sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = 'default'")
-                .fetch_one(&mut *self.transaction)
-                .await
-                .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
-        let existing_user = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM users WHERE issuer = $1 AND subject = $2 FOR UPDATE",
+        // The users row is authoritative once created. Pre-bindings are only a
+        // routing decision for the very first local user row and never move an
+        // existing identity between tenants.
+        let existing_user = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT id, tenant_id FROM users WHERE issuer = $1 AND subject = $2 FOR UPDATE",
         )
         .bind(&identity.issuer)
         .bind(&identity.subject)
         .fetch_optional(&mut *self.transaction)
         .await
         .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
+        let tenant_id = match &existing_user {
+            Some((_, user_tenant_id)) => *user_tenant_id,
+            None => {
+                match sqlx::query_scalar::<_, Uuid>(
+                    "SELECT tenant_id FROM tenant_identity_bindings
+                     WHERE issuer = $1 AND subject = $2",
+                )
+                .bind(&identity.issuer)
+                .bind(&identity.subject)
+                .fetch_optional(&mut *self.transaction)
+                .await
+                .map_err(|_| IdentityApplicationError::StoreUnavailable)?
+                {
+                    Some(bound_tenant_id) => bound_tenant_id,
+                    None => sqlx::query_scalar::<_, Uuid>(
+                        "SELECT id FROM tenants WHERE slug = 'default'",
+                    )
+                    .fetch_one(&mut *self.transaction)
+                    .await
+                    .map_err(|_| IdentityApplicationError::StoreUnavailable)?,
+                }
+            }
+        };
+        let tenant_status =
+            sqlx::query_scalar::<_, String>("SELECT status FROM tenants WHERE id = $1")
+                .bind(tenant_id)
+                .fetch_one(&mut *self.transaction)
+                .await
+                .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
+        if tenant_status != "active" {
+            if let Some((user_id, _)) = existing_user {
+                // Return the locked user unchanged so AuthService records a
+                // failed login with subject attribution before returning 401.
+                return fetch_user(&mut *self.transaction, user_id, false)
+                    .await?
+                    .ok_or(IdentityApplicationError::StoreUnavailable);
+            }
+            return Err(IdentityApplicationError::AccountDisabled);
+        }
 
-        let user_id = if let Some(user_id) = existing_user {
+        let user_id = if let Some((user_id, _)) = existing_user {
             sqlx::query(
                 "UPDATE users
                  SET email = $2, display_name = $3, updated_at = $4
@@ -558,16 +638,23 @@ impl LoginTransaction for PostgresLoginTransaction {
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         }
 
-        sqlx::query("DELETE FROM user_group_memberships WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *self.transaction)
-            .await
-            .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
+        sqlx::query(
+            "DELETE FROM user_group_memberships
+             WHERE user_id = $1
+               AND group_id IN (
+                   SELECT id FROM \"groups\" WHERE tenant_id = $2 AND source = 'idp'
+               )",
+        )
+        .bind(user_id)
+        .bind(tenant_id)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         for group_name in &identity.groups {
             let group_id = sqlx::query_scalar::<_, Uuid>(
-                "INSERT INTO \"groups\" (tenant_id, name, created_at)
-                 VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET name = EXCLUDED.name
+                "INSERT INTO \"groups\" (tenant_id, source, name, created_at, updated_at)
+                 VALUES ($1, 'idp', $2, $3, $3)
+                 ON CONFLICT (tenant_id, source, name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
             )
             .bind(tenant_id)
@@ -632,6 +719,28 @@ impl LoginTransaction for PostgresLoginTransaction {
         session: NewSession,
         previous_token_hash: Option<[u8; 32]>,
     ) -> StoreResult<()> {
+        let inserted = sqlx::query(
+            "INSERT INTO sessions (
+                user_id, token_hash, created_at, last_seen_at,
+                idle_expires_at, absolute_expires_at
+             )
+             SELECT $1, $2, $3, $3, $4, $5
+             FROM users AS u
+             JOIN tenants AS t ON t.id = u.tenant_id
+             WHERE u.id = $1 AND u.status = 'active' AND t.status = 'active'",
+        )
+        .bind(user_id)
+        .bind(session.token_hash.as_slice())
+        .bind(session.created_at)
+        .bind(session.idle_expires_at)
+        .bind(session.absolute_expires_at)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(|_| IdentityApplicationError::StoreUnavailable)?
+        .rows_affected();
+        if inserted != 1 {
+            return Err(IdentityApplicationError::AccountDisabled);
+        }
         if let Some(previous_token_hash) = previous_token_hash {
             sqlx::query(
                 "UPDATE sessions
@@ -644,20 +753,6 @@ impl LoginTransaction for PostgresLoginTransaction {
             .await
             .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         }
-        sqlx::query(
-            "INSERT INTO sessions (
-                user_id, token_hash, created_at, last_seen_at,
-                idle_expires_at, absolute_expires_at
-             ) VALUES ($1, $2, $3, $3, $4, $5)",
-        )
-        .bind(user_id)
-        .bind(session.token_hash.as_slice())
-        .bind(session.created_at)
-        .bind(session.idle_expires_at)
-        .bind(session.absolute_expires_at)
-        .execute(&mut *self.transaction)
-        .await
-        .map_err(|_| IdentityApplicationError::StoreUnavailable)?;
         Ok(())
     }
 
@@ -965,10 +1060,554 @@ impl UserUpdateTransaction for PostgresUserUpdateTransaction {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_like_pattern;
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    use crate::application::identity::tenant::{TenantApplicationError, TenantStore};
 
     #[test]
     fn user_search_escapes_like_wildcards() {
         assert_eq!(escape_like_pattern(r"a%b_c\d"), r"a\%b\_c\\d");
+    }
+
+    struct TestDatabase {
+        store: PostgresStore,
+        admin: PgPool,
+        schema: String,
+    }
+
+    impl TestDatabase {
+        async fn new() -> Self {
+            let url = std::env::var("TIANQI_TEST_DATABASE_URL").expect(
+                "TIANQI_TEST_DATABASE_URL must point to an isolated PostgreSQL 18 database",
+            );
+            let admin = PgPool::connect(&url).await.expect("connect test database");
+            let schema = format!("identity_pg_test_{}", Uuid::new_v4().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .expect("create isolated schema");
+            let connection_schema = schema.clone();
+            let pool = PgPoolOptions::new()
+                .max_connections(6)
+                .after_connect(move |connection, _| {
+                    let schema = connection_schema.clone();
+                    Box::pin(async move {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "SET search_path TO {schema}, public"
+                        )))
+                        .execute(connection)
+                        .await?;
+                        Ok(())
+                    })
+                })
+                .connect(&url)
+                .await
+                .expect("connect schema pool");
+            let store = PostgresStore::new(pool);
+            store.migrate().await.expect("run all migrations");
+            Self {
+                store,
+                admin,
+                schema,
+            }
+        }
+
+        async fn cleanup(self) {
+            self.store.pool.close().await;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA {} CASCADE",
+                self.schema
+            )))
+            .execute(&self.admin)
+            .await
+            .expect("drop isolated schema");
+            self.admin.close().await;
+        }
+    }
+
+    async fn default_tenant_id(pool: &PgPool) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = 'default'")
+            .fetch_one(pool)
+            .await
+            .expect("default tenant")
+    }
+
+    async fn insert_tenant(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tenants (slug, name, created_at)
+             VALUES ($1, $1, NOW()) RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("insert tenant")
+    }
+
+    async fn insert_user(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        issuer: &str,
+        subject: &str,
+        platform_admin: bool,
+    ) -> Uuid {
+        let user_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO users (
+                tenant_id, issuer, subject, display_name, source, status, created_at, updated_at
+             ) VALUES ($1, $2, $3, $3, 'oidc', 'active', NOW(), NOW())
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(issuer)
+        .bind(subject)
+        .fetch_one(pool)
+        .await
+        .expect("insert user");
+        if platform_admin {
+            sqlx::query(
+                "INSERT INTO user_roles (user_id, role, created_at)
+                 VALUES ($1, 'platform_admin', NOW())",
+            )
+            .bind(user_id)
+            .execute(pool)
+            .await
+            .expect("assign platform admin");
+        }
+        user_id
+    }
+
+    async fn insert_group(pool: &PgPool, tenant_id: Uuid, source: &str, name: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO \"groups\" (tenant_id, source, name, created_at, updated_at)
+             VALUES ($1, $2, $3, NOW(), NOW()) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(source)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("insert group")
+    }
+
+    async fn add_membership(pool: &PgPool, user_id: Uuid, group_id: Uuid) {
+        sqlx::query(
+            "INSERT INTO user_group_memberships (user_id, group_id, created_at)
+             VALUES ($1, $2, NOW())",
+        )
+        .bind(user_id)
+        .bind(group_id)
+        .execute(pool)
+        .await
+        .expect("insert membership");
+    }
+
+    async fn insert_session(pool: &PgPool, user_id: Uuid, token_byte: u8) {
+        sqlx::query(
+            "INSERT INTO sessions (
+                user_id, token_hash, created_at, last_seen_at, idle_expires_at, absolute_expires_at
+             ) VALUES ($1, $2, NOW(), NOW(), NOW() + INTERVAL '30 minutes', NOW() + INTERVAL '2 hours')",
+        )
+        .bind(user_id)
+        .bind([token_byte; 32].as_slice())
+        .execute(pool)
+        .await
+        .expect("insert session");
+    }
+
+    async fn sync_identity(
+        store: &PostgresStore,
+        issuer: &str,
+        subject: &str,
+        groups: &[&str],
+    ) -> StoreResult<User> {
+        let mut transaction = store.begin_login().await?;
+        let result = transaction
+            .sync_identity(
+                &VerifiedIdentity {
+                    issuer: issuer.to_owned(),
+                    subject: subject.to_owned(),
+                    email: Some(format!("{subject}@example.test")),
+                    display_name: subject.to_owned(),
+                    groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+                },
+                false,
+                format!("login-{subject}"),
+            )
+            .await;
+        match result {
+            Ok(user) => {
+                transaction.commit().await?;
+                Ok(user)
+            }
+            Err(error) => {
+                drop(transaction);
+                Err(error)
+            }
+        }
+    }
+
+    async fn login_admin_count(store: &PostgresStore) -> u64 {
+        let mut transaction = store.begin_login().await.expect("begin login");
+        let count = transaction
+            .active_platform_admin_count()
+            .await
+            .expect("count active platform admins");
+        drop(transaction);
+        count
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn postgres_login_sync_binds_only_new_users_and_scopes_groups_to_user_tenant() {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let issuer = "https://idp.example.test";
+        let default_id = default_tenant_id(pool).await;
+        let tenant_b = insert_tenant(pool, "tenant-b").await;
+        let actor = insert_user(pool, default_id, issuer, "admin-actor", true).await;
+
+        let keep_local = insert_group(pool, default_id, "local", "keep-local").await;
+        let stale_idp = insert_group(pool, default_id, "idp", "stale-idp").await;
+        let existing_id = insert_user(pool, default_id, issuer, "existing", false).await;
+        add_membership(pool, existing_id, keep_local).await;
+        add_membership(pool, existing_id, stale_idp).await;
+
+        let b_local_same_name = insert_group(pool, tenant_b, "local", "shared-name").await;
+        let b_local_extra = insert_group(pool, tenant_b, "local", "b-local").await;
+        let other_b_user = insert_user(pool, tenant_b, issuer, "other-b", false).await;
+        add_membership(pool, other_b_user, b_local_same_name).await;
+
+        database
+            .store
+            .create_identity_binding(
+                actor,
+                tenant_b,
+                issuer.to_owned(),
+                "bound-new".to_owned(),
+                "req-binding".to_owned(),
+            )
+            .await
+            .expect("create identity binding")
+            .expect("binding target tenant exists");
+
+        let first = sync_identity(
+            &database.store,
+            issuer,
+            "bound-new",
+            &["idp-a", "shared-name"],
+        )
+        .await
+        .expect("first bound login");
+        assert_eq!(first.tenant, "tenant-b");
+        assert!(first.roles.is_empty());
+        let first_tenant =
+            sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM users WHERE id = $1")
+                .bind(first.id)
+                .fetch_one(pool)
+                .await
+                .expect("bound user tenant");
+        assert_eq!(first_tenant, tenant_b);
+
+        // Local memberships added after first login survive IdP re-sync, while
+        // only this tenant's idp memberships are replaced.
+        add_membership(pool, first.id, b_local_extra).await;
+        let second = sync_identity(&database.store, issuer, "bound-new", &["idp-b"])
+            .await
+            .expect("second bound login");
+        assert_eq!(second.tenant, "tenant-b");
+        let memberships = sqlx::query_as::<_, (String, String)>(
+            "SELECT g.name, g.source
+             FROM user_group_memberships ugm
+             JOIN \"groups\" g ON g.id = ugm.group_id
+             WHERE ugm.user_id = $1
+             ORDER BY g.name",
+        )
+        .bind(first.id)
+        .fetch_all(pool)
+        .await
+        .expect("bound memberships");
+        assert_eq!(
+            memberships,
+            vec![
+                ("b-local".to_owned(), "local".to_owned()),
+                ("idp-b".to_owned(), "idp".to_owned()),
+            ]
+        );
+        let foreign_memberships = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_group_memberships ugm
+             JOIN \"groups\" g ON g.id = ugm.group_id
+             WHERE ugm.user_id = $1 AND g.tenant_id <> $2",
+        )
+        .bind(first.id)
+        .bind(tenant_b)
+        .fetch_one(pool)
+        .await
+        .expect("foreign memberships");
+        assert_eq!(foreign_memberships, 0);
+        let local_member_count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_group_memberships WHERE group_id = $1",
+        )
+        .bind(b_local_same_name)
+        .fetch_one(pool)
+        .await
+        .expect("other user's local membership");
+        assert_eq!(local_member_count, 1);
+
+        // Even a stale conflicting binding row never moves an existing user.
+        sqlx::query(
+            "INSERT INTO tenant_identity_bindings (tenant_id, issuer, subject)
+             VALUES ($1, $2, 'existing')",
+        )
+        .bind(tenant_b)
+        .bind(issuer)
+        .execute(pool)
+        .await
+        .expect("insert conflicting binding directly");
+        let existing = sync_identity(&database.store, issuer, "existing", &["default-idp"])
+            .await
+            .expect("existing login");
+        assert_eq!(existing.tenant, "default");
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM users WHERE id = $1")
+                .bind(existing_id)
+                .fetch_one(pool)
+                .await
+                .expect("existing tenant"),
+            default_id
+        );
+        assert!(existing.group_ids.contains(&keep_local));
+        assert!(!existing.group_ids.contains(&stale_idp));
+
+        // Dirty cross-tenant membership rows cannot leak group IDs/names into User.
+        let foreign_group = insert_group(pool, tenant_b, "local", "foreign-only").await;
+        add_membership(pool, existing_id, foreign_group).await;
+        let fetched = fetch_user(pool, existing_id, false)
+            .await
+            .expect("fetch user")
+            .expect("user exists");
+        assert!(!fetched.group_ids.contains(&foreign_group));
+        assert!(!fetched.groups.iter().any(|name| name == "foreign-only"));
+
+        let jit = sync_identity(&database.store, issuer, "unbound-jit", &[])
+            .await
+            .expect("unbound jit login");
+        assert_eq!(jit.tenant, "default");
+        for user_id in [first.id, existing_id, jit.id] {
+            let accounts = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM money_accounts WHERE user_id = $1",
+            )
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .expect("money accounts");
+            assert_eq!(accounts, 2);
+        }
+
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn postgres_disabled_tenant_blocks_sessions_login_and_counts_last_admin_safely() {
+        let database = TestDatabase::new().await;
+        let pool = &database.store.pool;
+        let issuer = "https://idp.example.test";
+        let default_id = default_tenant_id(pool).await;
+        let tenant_b = insert_tenant(pool, "tenant-b").await;
+        let default_admin = insert_user(pool, default_id, issuer, "admin-default", true).await;
+        let tenant_admin = insert_user(pool, tenant_b, issuer, "admin-b", true).await;
+        let member_b = insert_user(pool, tenant_b, issuer, "member-b", false).await;
+        insert_session(pool, default_admin, 11).await;
+        insert_session(pool, tenant_admin, 12).await;
+        insert_session(pool, member_b, 13).await;
+
+        assert!(
+            database
+                .store
+                .authenticate(
+                    [13; 32],
+                    Duration::from_secs(1800),
+                    OffsetDateTime::now_utc()
+                )
+                .await
+                .expect("authenticate before disable")
+                .is_some()
+        );
+        assert_eq!(login_admin_count(&database.store).await, 2);
+
+        database
+            .store
+            .create_identity_binding(
+                default_admin,
+                tenant_b,
+                issuer.to_owned(),
+                "bound-while-disabled".to_owned(),
+                "req-bind".to_owned(),
+            )
+            .await
+            .expect("create binding")
+            .expect("tenant exists");
+
+        database
+            .store
+            .disable_tenant(default_admin, tenant_b, "req-disable-b".to_owned())
+            .await
+            .expect("disable tenant b")
+            .expect("tenant b exists");
+
+        // Real disable revoked B sessions and left default sessions untouched.
+        let b_unrevoked = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE u.tenant_id = $1 AND s.revoked_at IS NULL",
+        )
+        .bind(tenant_b)
+        .fetch_one(pool)
+        .await
+        .expect("count unrevoked b sessions");
+        assert_eq!(b_unrevoked, 0);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM sessions WHERE user_id = $1 AND revoked_at IS NULL"
+            )
+            .bind(default_admin)
+            .fetch_one(pool)
+            .await
+            .expect("default session unrevoked"),
+            1
+        );
+        assert_eq!(login_admin_count(&database.store).await, 1);
+        let mut update_tx = database
+            .store
+            .begin_user_update(default_admin)
+            .await
+            .expect("begin user update");
+        assert_eq!(
+            update_tx
+                .active_platform_admin_count()
+                .await
+                .expect("update tx active admin count"),
+            1
+        );
+        drop(update_tx);
+
+        // A fresh unrevoked session row still fails while tenant status is disabled.
+        insert_session(pool, member_b, 14).await;
+        assert!(
+            database
+                .store
+                .authenticate(
+                    [14; 32],
+                    Duration::from_secs(1800),
+                    OffsetDateTime::now_utc()
+                )
+                .await
+                .expect("authenticate phantom session")
+                .is_none()
+        );
+
+        // Existing active user in a disabled tenant cannot create a new session
+        // via LoginTransaction; AuthService commits only the failure audit.
+        let mut login_tx = database.store.begin_login().await.expect("begin login");
+        let synced = login_tx
+            .sync_identity(
+                &VerifiedIdentity {
+                    issuer: issuer.to_owned(),
+                    subject: "member-b".to_owned(),
+                    email: None,
+                    display_name: "member-b".to_owned(),
+                    groups: vec!["should-not-sync".to_owned()],
+                },
+                false,
+                "req-disabled-existing".to_owned(),
+            )
+            .await
+            .expect("sync returns user for failure audit");
+        let create_result = login_tx
+            .create_session(
+                synced.id,
+                NewSession {
+                    token_hash: [15; 32],
+                    created_at: OffsetDateTime::now_utc(),
+                    idle_expires_at: OffsetDateTime::now_utc() + time::Duration::minutes(30),
+                    absolute_expires_at: OffsetDateTime::now_utc() + time::Duration::hours(2),
+                },
+                None,
+            )
+            .await;
+        assert_eq!(
+            create_result,
+            Err(IdentityApplicationError::AccountDisabled)
+        );
+        login_tx
+            .record_login_result(synced.id, "req-disabled-existing".to_owned(), false)
+            .await
+            .expect("record failed login");
+        login_tx.commit().await.expect("commit failure audit");
+        let audit_tenant = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tenant_id FROM audit_events
+             WHERE event_type = 'login' AND result = 'failure' AND subject_user_id = $1
+             ORDER BY occurred_at DESC, id DESC LIMIT 1",
+        )
+        .bind(member_b)
+        .fetch_one(pool)
+        .await
+        .expect("failed login audit");
+        assert_eq!(audit_tenant, Some(tenant_b));
+
+        // New pre-bound identity into disabled tenant never falls back to default.
+        let bound_login = sync_identity(
+            &database.store,
+            issuer,
+            "bound-while-disabled",
+            &["no-default-group"],
+        )
+        .await;
+        assert_eq!(bound_login, Err(IdentityApplicationError::AccountDisabled));
+        let created_count = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM users WHERE issuer = $1 AND subject = 'bound-while-disabled'",
+        )
+        .bind(issuer)
+        .fetch_one(pool)
+        .await
+        .expect("count users for rejected binding");
+        assert_eq!(created_count, 0);
+
+        // Disabling the tenant holding the last active platform administrator fails.
+        let lockout = database
+            .store
+            .disable_tenant(default_admin, default_id, "req-lockout".to_owned())
+            .await;
+        assert_eq!(
+            lockout,
+            Err(TenantApplicationError::LastPlatformAdministrator)
+        );
+
+        // Clean up phantom row, re-enable: revoked sessions stay revoked.
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind([14_u8; 32].as_slice())
+            .execute(pool)
+            .await
+            .expect("delete phantom session");
+        database
+            .store
+            .enable_tenant(default_admin, tenant_b, "req-enable-b".to_owned())
+            .await
+            .expect("enable tenant b")
+            .expect("tenant b exists");
+        assert!(
+            database
+                .store
+                .authenticate(
+                    [13; 32],
+                    Duration::from_secs(1800),
+                    OffsetDateTime::now_utc()
+                )
+                .await
+                .expect("authenticate revoked session after re-enable")
+                .is_none()
+        );
+        assert_eq!(login_admin_count(&database.store).await, 2);
+
+        database.cleanup().await;
     }
 }

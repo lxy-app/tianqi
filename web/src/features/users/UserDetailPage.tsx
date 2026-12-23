@@ -31,7 +31,7 @@ import {
   apiKeyPolicyRule,
   isApiKeyAccessEnabled,
 } from '../governance/policy';
-import { useTenantApiKeyPolicyQuery } from '../governance/queries';
+import { useUserTenantApiKeyPolicyQuery } from '../governance/queries';
 import {
   adjustUserQuota,
   setUserApiKeyPolicy,
@@ -47,6 +47,7 @@ import {
   userListQueryKey,
   userQuotaQueryKey,
 } from './queries';
+import { UserUsageSection } from './UserUsageSection';
 import type {
   AdminQuota,
   AdminUser,
@@ -96,7 +97,7 @@ function UserAccessQuotaSection({
   canWrite: boolean;
 }) {
   const queryClient = useQueryClient();
-  const tenantPolicy = useTenantApiKeyPolicyQuery();
+  const tenantPolicy = useUserTenantApiKeyPolicyQuery(userId);
   const userPolicy = useUserApiKeyPolicyQuery(userId);
   const quota = useUserQuotaQuery(userId);
   const [quotaModalOpen, setQuotaModalOpen] = useState(false);
@@ -440,6 +441,7 @@ function UserAccessQuotaSection({
             <Form layout="vertical">
               <Form.Item label="调额币种" required>
                 <Select<Currency>
+                  id="quota-adjustment-currency"
                   aria-label="调额币种"
                   value={currency}
                   options={[
@@ -645,6 +647,11 @@ export function UserDetailPage() {
         </Card>
 
         <UserAccessQuotaSection userId={userId} canWrite={canWrite} />
+
+        <UserUsageSection
+          userId={userId}
+          canView={sessionUser.roles.some((role) => role === 'platform_admin' || role === 'auditor')}
+        />
 
         <Card title="最近审计事件">
           <Table<AuditEvent>

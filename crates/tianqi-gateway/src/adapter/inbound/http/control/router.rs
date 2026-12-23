@@ -1,14 +1,37 @@
 use axum::{
     Router, middleware,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 
-use super::{assets, error::ApiError, governance, handler, mcp};
+use super::{assets, error::ApiError, governance, handler, mcp, tenants};
 use crate::{adapter::inbound::http::auth::middleware::authenticate_admin, state::AppState};
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/overview", get(handler::get_overview))
+        .route(
+            "/tenants",
+            get(tenants::list_tenants).post(tenants::create_tenant),
+        )
+        .route(
+            "/tenants/{id}",
+            get(tenants::get_tenant).put(tenants::update_tenant),
+        )
+        .route("/tenants/{id}/disable", post(tenants::disable_tenant))
+        .route("/tenants/{id}/enable", post(tenants::enable_tenant))
+        .route(
+            "/tenants/{id}/api-key-policy",
+            get(governance::get_scoped_tenant_api_key_policy)
+                .put(governance::set_scoped_tenant_api_key_policy),
+        )
+        .route(
+            "/tenants/{id}/identity-bindings",
+            get(tenants::list_identity_bindings).post(tenants::create_identity_binding),
+        )
+        .route(
+            "/tenants/{id}/identity-bindings/{binding_id}",
+            delete(tenants::delete_identity_binding),
+        )
         .route("/users", get(handler::list_users))
         .route("/users/{id}", get(handler::get_user))
         .route("/users/{id}/status", put(handler::update_user_status))
@@ -21,7 +44,20 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/users/{id}/api-key-policy",
             get(governance::get_user_api_key_policy).put(governance::set_user_api_key_policy),
         )
-        .route("/groups", get(governance::list_groups))
+        .route(
+            "/users/{id}/tenant-api-key-policy",
+            get(governance::get_user_tenant_api_key_policy),
+        )
+        .route(
+            "/groups",
+            get(governance::list_groups).post(governance::create_group),
+        )
+        .route("/groups/{id}", put(governance::update_group))
+        .route("/groups/{id}/delete", post(governance::delete_group))
+        .route(
+            "/groups/{id}/members",
+            get(governance::list_group_members).put(governance::replace_group_members),
+        )
         .route(
             "/groups/{id}/model-grants",
             put(governance::replace_group_models),
@@ -32,6 +68,8 @@ pub fn router(state: AppState) -> Router<AppState> {
             post(governance::adjust_user_quota),
         )
         .route("/users/{id}/usage", get(governance::list_user_usage))
+        .route("/usage/summary", get(governance::get_admin_usage_summary))
+        .route("/usage/breakdown", get(governance::get_usage_breakdown))
         .route("/audit-events", get(handler::list_audit_events))
         .route(
             "/models",

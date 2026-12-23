@@ -88,6 +88,7 @@ impl AssetService {
         kind: AssetKind,
         name: String,
         mut definition: AssetDefinition,
+        tenant_id: Option<Uuid>,
         request_id: String,
     ) -> Result<AssetMutation, AssetApplicationError> {
         require_administrator(principal)?;
@@ -106,7 +107,9 @@ impl AssetService {
         let mut transaction = self.store.begin_asset_create(kind).await?;
         transaction.lock_change().await?;
         let context = audit_context(principal, request_id);
-        let asset = transaction.create_asset(context, name, definition).await?;
+        let asset = transaction
+            .create_asset(context, tenant_id, name, definition)
+            .await?;
         self.validate_references(&mut *transaction, &asset, &targets)
             .await?;
         transaction.commit().await?;
@@ -244,6 +247,12 @@ impl AssetService {
                 .asset_detail(AssetKind::Provider, channel.provider_id)
                 .await?
                 .ok_or(AssetApplicationError::NotFound)?;
+            if provider.tenant != preflight_asset.tenant {
+                return Err(AssetError::AssetTenantMismatch {
+                    asset_id: provider.id,
+                }
+                .into());
+            }
             let (provider_definition, addition_ids) =
                 provider_with_additions(&provider, provider_model_additions)?;
             if let Some(provider_model_id) = addition_ids.into_iter().find(|provider_model_id| {
@@ -676,7 +685,9 @@ impl AssetService {
             }
             AssetDefinition::Route(route) => {
                 if let Some(group_id) = route.group_id
-                    && !transaction.user_group_exists(group_id).await?
+                    && !transaction
+                        .user_group_exists(group_id, &asset.tenant)
+                        .await?
                 {
                     return Err(AssetError::MissingRouteGroup { group_id }.into());
                 }

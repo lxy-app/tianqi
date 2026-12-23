@@ -1,6 +1,8 @@
 import { Alert, Card, Space, Tabs, Typography } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import { useSession } from '../auth/session-context';
+import { TenantScopeSelect } from '../tenant-scope/TenantScopeSelect';
+import { useTenantScope } from '../tenant-scope/useTenantScope';
 import { isMcpTab, mcpTabLabels } from './config';
 import { PolicyTab } from './PolicyTab';
 import { RestApisTab } from './RestApisTab';
@@ -11,6 +13,7 @@ export function McpPage() {
   const { user } = useSession();
   const canWrite = user.roles.includes('platform_admin');
   const [searchParams, setSearchParams] = useSearchParams();
+  const scope = useTenantScope();
   const requestedTab = searchParams.get('tab');
   const activeTab = isMcpTab(requestedTab) ? requestedTab : 'rest';
 
@@ -38,7 +41,9 @@ export function McpPage() {
           </Space>
         }
       >
+        <TenantScopeSelect style={{ marginBottom: 16 }} />
         <Tabs
+          key={scope.scopeKey}
           activeKey={activeTab}
           onChange={(key) => {
             if (!isMcpTab(key)) return;
@@ -50,22 +55,30 @@ export function McpPage() {
             {
               key: 'rest',
               label: mcpTabLabels.rest,
-              children: <RestApisTab canWrite={canWrite} />,
+              children: (
+                <RestApisTab canWrite={canWrite} tenantId={scope.tenantId} />
+              ),
             },
             {
               key: 'tools',
               label: mcpTabLabels.tools,
-              children: <ToolsTab canWrite={canWrite} />,
+              children: (
+                <ToolsTab canWrite={canWrite} tenantId={scope.tenantId} />
+              ),
             },
             {
               key: 'services',
               label: mcpTabLabels.services,
-              children: <ServicesTab canWrite={canWrite} />,
+              children: (
+                <ServicesTab canWrite={canWrite} tenantId={scope.tenantId} />
+              ),
             },
             {
               key: 'policy',
               label: mcpTabLabels.policy,
-              children: <PolicyTab canWrite={canWrite} />,
+              children: (
+                <PolicyTab canWrite={canWrite} tenantId={scope.tenantId} />
+              ),
             },
           ]}
         />

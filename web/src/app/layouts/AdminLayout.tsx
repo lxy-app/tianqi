@@ -1,22 +1,37 @@
 import {
   ApiOutlined,
   AppstoreOutlined,
+  ApartmentOutlined,
   AuditOutlined,
   BranchesOutlined,
   ClusterOutlined,
   DashboardOutlined,
   DeploymentUnitOutlined,
+  DownOutlined,
+  FundOutlined,
+  LoadingOutlined,
   LogoutOutlined,
   MenuOutlined,
   MoonOutlined,
   SafetyCertificateOutlined,
   SunOutlined,
+  TeamOutlined,
   UserSwitchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Button, Drawer, Grid, Layout, Menu, Typography } from 'antd';
-import { useRef, useState } from 'react';
+import {
+  App as AntdApp,
+  Avatar,
+  Button,
+  Dropdown,
+  Drawer,
+  Grid,
+  Layout,
+  Menu,
+  Typography,
+} from 'antd';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { logout } from '../../features/auth/api';
@@ -89,6 +104,11 @@ const navigationItems: NavigationItem[] = [
     label: '运行概览',
   },
   {
+    key: '/admin/usage',
+    icon: <FundOutlined />,
+    label: '用量分析',
+  },
+  {
     key: assetTabKey('model'),
     icon: <AppstoreOutlined />,
     label: assetTabLabels.model,
@@ -114,6 +134,11 @@ const navigationItems: NavigationItem[] = [
     label: 'MCP 网关',
   },
   {
+    key: '/admin/groups',
+    icon: <TeamOutlined />,
+    label: '分组管理',
+  },
+  {
     key: '/admin/access',
     icon: <SafetyCertificateOutlined />,
     label: '访问治理',
@@ -122,6 +147,11 @@ const navigationItems: NavigationItem[] = [
     key: '/admin/users',
     icon: <UserOutlined />,
     label: '用户管理',
+  },
+  {
+    key: '/admin/tenants',
+    icon: <ApartmentOutlined />,
+    label: '租户管理',
   },
   {
     key: '/admin/audit-events',
@@ -134,24 +164,42 @@ const navigationGroups = [
   {
     key: 'group-run',
     label: '运行观测',
-    items: navigationItems.slice(0, 1),
+    itemKeys: ['/admin/overview', '/admin/usage'],
   },
   {
     key: 'group-models',
     label: '模型接入',
-    items: navigationItems.slice(1, 5),
+    itemKeys: [
+      assetTabKey('model'),
+      assetTabKey('provider'),
+      assetTabKey('channel'),
+      assetTabKey('route'),
+    ],
   },
   {
     key: 'group-mcp',
     label: 'MCP 接入',
-    items: navigationItems.slice(5, 6),
+    itemKeys: ['/admin/mcp'],
   },
   {
     key: 'group-system',
     label: '系统管理',
-    items: navigationItems.slice(6),
+    itemKeys: [
+      '/admin/groups',
+      '/admin/access',
+      '/admin/users',
+      '/admin/tenants',
+      '/admin/audit-events',
+    ],
   },
-];
+].map((group) => ({
+  key: group.key,
+  label: group.label,
+  items: group.itemKeys.flatMap((key) => {
+    const item = navigationItems.find((entry) => entry.key === key);
+    return item ? [item] : [];
+  }),
+}));
 
 function readDesktopCollapsed() {
   try {
@@ -196,12 +244,16 @@ function AdminBrand() {
 interface AdminNavigationProps {
   selectedKey: string;
   canManageAccess: boolean;
+  canManageGroups: boolean;
+  canViewUsage: boolean;
   onNavigate: (key: string) => void;
 }
 
 function AdminNavigation({
   selectedKey,
   canManageAccess,
+  canManageGroups,
+  canViewUsage,
   onNavigate,
 }: AdminNavigationProps) {
   const items = navigationGroups.map((group) => ({
@@ -209,7 +261,13 @@ function AdminNavigation({
     key: group.key,
     label: group.label,
     children: group.items
-      .filter((item) => item.key !== '/admin/access' || canManageAccess)
+      .filter(
+        (item) =>
+          ((item.key !== '/admin/access' && item.key !== '/admin/tenants') ||
+            canManageAccess) &&
+          (item.key !== '/admin/groups' || canManageGroups) &&
+          (item.key !== '/admin/usage' || canViewUsage),
+      )
       .map((item) => ({
         ...item,
         'aria-label': item.label,
@@ -237,6 +295,7 @@ export function AdminLayout() {
   const { theme, toggleTheme } = useTheme();
   const screens = Grid.useBreakpoint();
   const isDesktop = screens.lg === true;
+  const contentRef = useRef<HTMLElement>(null);
   const mobileNavRef = useRef<HTMLDivElement>(null);
   const [desktopCollapsed, setDesktopCollapsed] = useState(
     readDesktopCollapsed,
@@ -257,6 +316,11 @@ export function AdminLayout() {
   const updateMobileNavOpen = (open: boolean) => {
     setMobileNavState({ open, pathname: location.pathname, isDesktop });
   };
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [location.pathname]);
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: () => {
@@ -281,25 +345,38 @@ export function AdminLayout() {
     ? assetTabKey(activeAssetTab)
     : ([
         '/admin/overview',
+        '/admin/usage',
         '/admin/mcp',
+        '/admin/groups',
         '/admin/access',
         '/admin/users',
+        '/admin/tenants',
         '/admin/audit-events',
       ].find((path) => location.pathname.startsWith(path)) ?? '');
   const pageTitle = isAssetPath
     ? location.pathname === '/admin/assets'
       ? assetTabLabels[activeAssetTab]
       : '资产详情'
-    : selectedKey === '/admin/access'
+    : selectedKey === '/admin/groups'
+      ? location.pathname === '/admin/groups'
+        ? '分组管理'
+        : '分组详情'
+      : selectedKey === '/admin/access'
       ? '访问治理'
       : selectedKey === '/admin/users'
       ? location.pathname === '/admin/users'
         ? '用户管理'
         : '用户详情'
+      : selectedKey === '/admin/tenants'
+        ? location.pathname === '/admin/tenants'
+          ? '租户管理'
+          : '租户详情'
       : selectedKey === '/admin/audit-events'
         ? '审计查询'
         : selectedKey === '/admin/mcp'
           ? 'MCP 网关'
+        : selectedKey === '/admin/usage'
+          ? '用量分析'
         : selectedKey === '/admin/overview'
           ? '运行概览'
           : '页面未找到';
@@ -329,6 +406,8 @@ export function AdminLayout() {
             <AdminNavigation
               selectedKey={selectedKey}
               canManageAccess={user.roles.includes('platform_admin')}
+              canManageGroups={user.roles.includes('platform_admin')}
+              canViewUsage={user.roles.some((role) => role === 'platform_admin' || role === 'auditor')}
               onNavigate={navigate}
             />
           </Layout.Sider>
@@ -376,31 +455,85 @@ export function AdminLayout() {
               title={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
               onClick={toggleTheme}
             />
-            <Button
-              icon={<UserSwitchOutlined />}
-              aria-label="用户控制台"
-              onClick={() => navigate('/console/models')}
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: 'console',
+                    icon: <UserSwitchOutlined aria-hidden="true" />,
+                    label: '用户控制台',
+                  },
+                  { key: 'account-divider', type: 'divider' },
+                  {
+                    key: 'logout',
+                    icon: logoutMutation.isPending ? (
+                      <LoadingOutlined aria-hidden="true" />
+                    ) : (
+                      <LogoutOutlined aria-hidden="true" />
+                    ),
+                    label: logoutMutation.isPending
+                      ? '正在退出登录…'
+                      : '退出登录',
+                    danger: true,
+                    disabled: logoutMutation.isPending,
+                  },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'console') navigate('/console/models');
+                  if (key === 'logout') logoutMutation.mutate();
+                },
+              }}
+              trigger={['click']}
+              placement="bottomRight"
+              autoFocus
+              destroyOnHidden
+              disabled={logoutMutation.isPending}
             >
-              用户控制台
-            </Button>
-            <div className="admin-header__user">
-              <Typography.Text strong>
-                {user.display_name || user.email}
-              </Typography.Text>
-              <Typography.Text type="secondary">{user.email}</Typography.Text>
-            </div>
-            <Button
-              icon={<LogoutOutlined />}
-              loading={logoutMutation.isPending}
-              onClick={() => logoutMutation.mutate()}
-            >
-              登出
-            </Button>
+              <button
+                type="button"
+                className="admin-header__identity"
+                aria-label="当前用户菜单"
+                aria-busy={logoutMutation.isPending}
+                aria-haspopup="menu"
+                disabled={logoutMutation.isPending}
+              >
+                <Avatar
+                  className="admin-header__avatar"
+                  size={32}
+                  icon={<UserOutlined />}
+                />
+                <span className="admin-header__user">
+                  <Typography.Text
+                    strong
+                    title={user.display_name || user.email || '当前用户'}
+                  >
+                    {user.display_name || user.email || '当前用户'}
+                  </Typography.Text>
+                  {user.email ? (
+                    <Typography.Text type="secondary" title={user.email}>
+                      {user.email}
+                    </Typography.Text>
+                  ) : null}
+                </span>
+                {logoutMutation.isPending ? (
+                  <LoadingOutlined className="admin-header__account-caret" />
+                ) : (
+                  <DownOutlined className="admin-header__account-caret" />
+                )}
+              </button>
+            </Dropdown>
           </div>
         </Layout.Header>
 
-        <Layout.Content className="admin-content">
-          <Outlet />
+        <Layout.Content
+          ref={contentRef}
+          className="admin-content"
+          aria-label="页面内容"
+          tabIndex={isDesktop ? 0 : undefined}
+        >
+          <div className="admin-content__inner">
+            <Outlet />
+          </div>
         </Layout.Content>
       </Layout>
 
@@ -434,6 +567,8 @@ export function AdminLayout() {
           <AdminNavigation
             selectedKey={selectedKey}
             canManageAccess={user.roles.includes('platform_admin')}
+            canManageGroups={user.roles.includes('platform_admin')}
+            canViewUsage={user.roles.some((role) => role === 'platform_admin' || role === 'auditor')}
             onNavigate={(key) => {
               updateMobileNavOpen(false);
               navigate(key);

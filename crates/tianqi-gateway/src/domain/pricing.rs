@@ -44,12 +44,18 @@ pub(crate) enum ChargeBasis {
 }
 
 impl ChargeBasis {
+    pub(crate) const ALL: [Self; 3] = [Self::Usage, Self::Reservation, Self::None];
+
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Usage => "usage",
             Self::Reservation => "reservation",
             Self::None => "none",
         }
+    }
+
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|basis| basis.as_str() == value)
     }
 }
 

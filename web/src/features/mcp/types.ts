@@ -15,12 +15,20 @@ export type McpPolicyEffect = components['schemas']['PolicyEffectDto'];
 export type McpHttpMethod = components['schemas']['HttpMethodDto'];
 export type McpToolEffect = components['schemas']['ToolEffectDto'];
 export type McpRiskLevel = components['schemas']['RiskLevelDto'];
-export type CreateMcpRestApiRequest = components['schemas']['CreateRestApiRequest'];
+type TenantScopedCreate<T> = T & { tenant_id?: string };
+
+export type CreateMcpRestApiRequest = TenantScopedCreate<
+  components['schemas']['CreateRestApiRequest']
+>;
 export type CreateMcpOperationRequest = components['schemas']['CreateOperationRequest'];
-export type CreateMcpToolRequest = components['schemas']['CreateToolRequest'];
+export type CreateMcpToolRequest = TenantScopedCreate<
+  components['schemas']['CreateToolRequest']
+>;
 export type CreateMcpToolVersionRequest =
   components['schemas']['CreateToolVersionRequest'];
-export type CreateMcpServiceRequest = components['schemas']['CreateServiceRequest'];
+export type CreateMcpServiceRequest = TenantScopedCreate<
+  components['schemas']['CreateServiceRequest']
+>;
 export type CreateMcpServiceVersionRequest =
   components['schemas']['CreateServiceVersionRequest'];
 export type McpToolExposureRequest = components['schemas']['ToolExposureRequest'];

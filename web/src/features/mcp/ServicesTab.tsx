@@ -38,6 +38,7 @@ import type {
 
 interface ServicesTabProps {
   canWrite: boolean;
+  tenantId?: string;
 }
 
 type ServiceAction =
@@ -80,10 +81,10 @@ function ExposureList({ exposures, tools }: ExposureListProps) {
   );
 }
 
-export function ServicesTab({ canWrite }: ServicesTabProps) {
+export function ServicesTab({ canWrite, tenantId }: ServicesTabProps) {
   const queryClient = useQueryClient();
-  const servicesQuery = useMcpServicesQuery();
-  const toolsQuery = useMcpToolsQuery();
+  const servicesQuery = useMcpServicesQuery(tenantId);
+  const toolsQuery = useMcpToolsQuery(tenantId);
   const [createServiceOpen, setCreateServiceOpen] = useState(false);
   const [versionService, setVersionService] = useState<McpService | null>(null);
   const [action, setAction] = useState<ServiceAction | null>(null);
@@ -389,7 +390,12 @@ export function ServicesTab({ canWrite }: ServicesTabProps) {
           placeholder="erp"
           help="服务名用于 MCP 数据面路径 /mcp/{service}，也是稳定逻辑身份。"
           okText="创建服务"
-          create={(name) => createMcpService({ name })}
+          create={(name) =>
+            createMcpService({
+              name,
+              ...(tenantId ? { tenant_id: tenantId } : {}),
+            })
+          }
           onClose={() => setCreateServiceOpen(false)}
           onCreated={async () => {
             await invalidateMcpQueries(queryClient);

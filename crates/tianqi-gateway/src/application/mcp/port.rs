@@ -27,7 +27,10 @@ pub(crate) trait McpTargetValidator: Send + Sync {
 
 #[async_trait]
 pub(crate) trait McpControlStore: Send + Sync {
-    async fn list_rest_apis(&self) -> Result<Vec<McpRestApiView>, McpError>;
+    async fn list_rest_apis(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Vec<McpRestApiView>, McpError>;
 
     async fn create_rest_api(
         &self,
@@ -35,6 +38,7 @@ pub(crate) trait McpControlStore: Send + Sync {
         request_id: String,
         name: String,
         base_url: McpRestBaseUrl,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpRestApiView, McpError>;
 
@@ -63,13 +67,14 @@ pub(crate) trait McpControlStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<McpRestOperationView, McpError>;
 
-    async fn list_tools(&self) -> Result<Vec<McpToolView>, McpError>;
+    async fn list_tools(&self, tenant_id: Option<Uuid>) -> Result<Vec<McpToolView>, McpError>;
 
     async fn create_tool(
         &self,
         actor_user_id: Uuid,
         request_id: String,
         name: String,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError>;
 
@@ -107,13 +112,15 @@ pub(crate) trait McpControlStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError>;
 
-    async fn list_services(&self) -> Result<Vec<McpServiceView>, McpError>;
+    async fn list_services(&self, tenant_id: Option<Uuid>)
+    -> Result<Vec<McpServiceView>, McpError>;
 
     async fn create_service(
         &self,
         actor_user_id: Uuid,
         request_id: String,
         name: String,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError>;
 
@@ -151,13 +158,17 @@ pub(crate) trait McpControlStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError>;
 
-    async fn current_policy(&self) -> Result<Option<McpPolicyReleaseView>, McpError>;
+    async fn current_policy(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Option<McpPolicyReleaseView>, McpError>;
 
     async fn publish_policy(
         &self,
         actor_user_id: Uuid,
         request_id: String,
         rules: Vec<McpPolicyRule>,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpPolicyReleaseView, McpError>;
 }

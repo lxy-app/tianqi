@@ -31,9 +31,16 @@ const session: Session = {
   expires_at: '2026-12-12T02:00:00Z',
 };
 
-function renderLayout(initialPath = '/admin/overview') {
+function renderLayout(
+  initialPath = '/admin/overview',
+  roles: Session['user']['roles'] = ['platform_admin'],
+) {
+  const currentSession: Session = {
+    ...session,
+    user: { ...session.user, roles },
+  };
   return renderWithProviders(
-    <SessionContext.Provider value={session}>
+    <SessionContext.Provider value={currentSession}>
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route element={<AdminLayout />}>
@@ -47,6 +54,11 @@ function renderLayout(initialPath = '/admin/overview') {
               element={<div>资产详情内容</div>}
             />
             <Route path="/admin/users" element={<div>用户列表内容</div>} />
+            <Route path="/admin/tenants" element={<div>租户列表内容</div>} />
+            <Route
+              path="/admin/tenants/:tenantId"
+              element={<div>租户详情内容</div>}
+            />
             <Route path="/admin/mcp" element={<div>MCP 内容</div>} />
             <Route
               path="/admin/users/:id"
@@ -55,6 +67,11 @@ function renderLayout(initialPath = '/admin/overview') {
             <Route
               path="/admin/audit-events"
               element={<div>审计内容</div>}
+            />
+            <Route path="/admin/groups" element={<div>分组列表内容</div>} />
+            <Route
+              path="/admin/groups/:groupId"
+              element={<div>分组详情内容</div>}
             />
           </Route>
         </Routes>
@@ -134,6 +151,31 @@ describe('AdminLayout', () => {
     expect(
       within(header).queryByRole('button', { name: /侧边栏/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it('owns content scrolling and resets it after pathname navigation', async () => {
+    const user = userEvent.setup();
+    renderLayout();
+
+    const content = screen.getByRole('main', { name: '页面内容' });
+    expect(content).toHaveClass('admin-content');
+    expect(content).toHaveAttribute('tabindex', '0');
+    expect(content.querySelector('.admin-content__inner')).toContainElement(
+      screen.getByText('概览内容'),
+    );
+    expect(screen.getAllByRole('main')).toHaveLength(1);
+
+    content.scrollTop = 320;
+    document.documentElement.scrollTop = 120;
+    await user.click(screen.getByRole('menuitem', { name: '用户管理' }));
+
+    expect(await screen.findByText('用户列表内容')).toBeInTheDocument();
+    expect(content.scrollTop).toBe(0);
+    expect(document.documentElement.scrollTop).toBe(0);
+    expect(content).not.toContainElement(screen.getByRole('banner'));
+    expect(content).not.toContainElement(
+      document.getElementById('admin-desktop-navigation'),
+    );
   });
 
   it('restores the desktop preference after remounting', async () => {
@@ -268,6 +310,41 @@ describe('AdminLayout', () => {
     ).toHaveAttribute('aria-current', 'page');
   });
 
+  it('shows 分组管理 only to platform_admin and selects it on list and detail routes', async () => {
+    const user = userEvent.setup();
+    const overviewRender = renderLayout('/admin/overview', ['platform_admin']);
+    const menuItem = screen.getByRole('menuitem', { name: '分组管理' });
+    await user.click(menuItem);
+    expect(await screen.findByText('分组列表内容')).toBeInTheDocument();
+    expect(menuItem).toHaveAttribute('aria-current', 'page');
+    overviewRender.unmount();
+
+    const listRender = renderLayout('/admin/groups', ['platform_admin']);
+    expect(screen.getByRole('heading', { name: '分组管理' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '分组管理' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    listRender.unmount();
+
+    renderLayout('/admin/groups/group-123', ['platform_admin']);
+    expect(screen.getByRole('heading', { name: '分组详情' })).toBeVisible();
+    expect(screen.getByText('分组详情内容')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '分组管理' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it.each([
+    { label: 'viewer', roles: ['viewer'] as Session['user']['roles'] },
+    { label: 'auditor', roles: ['auditor'] as Session['user']['roles'] },
+  ])('hides 分组管理 from $label navigation', ({ roles }) => {
+    renderLayout('/admin/overview', roles);
+    expect(screen.queryByRole('menuitem', { name: '分组管理' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: '用户管理' })).toBeInTheDocument();
+  });
+
   it('keeps user detail routes selected under user management', () => {
     renderLayout('/admin/users/user-2');
 
@@ -276,6 +353,31 @@ describe('AdminLayout', () => {
       'aria-current',
       'page',
     );
+  });
+
+  it('selects tenant list and detail routes under tenant management', () => {
+    const list = renderLayout('/admin/tenants');
+    expect(screen.getByRole('heading', { name: '租户管理' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: '租户管理' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    list.unmount();
+
+    renderLayout('/admin/tenants/tenant-1');
+    expect(screen.getByRole('heading', { name: '租户详情' })).toBeVisible();
+    expect(screen.getByText('租户详情内容')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '租户管理' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('hides tenant administration from non-platform administrators', () => {
+    renderLayout('/admin/overview', ['auditor', 'viewer']);
+    expect(screen.queryByRole('menuitem', { name: '租户管理' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '访问治理' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: '用户管理' })).toBeVisible();
   });
 
   it('opens mobile navigation, moves focus inside, and closes after routing', async () => {
@@ -393,9 +495,21 @@ describe('AdminLayout', () => {
     window.localStorage.setItem(sidebarStorageKey, 'true');
     renderLayout();
 
-    expect(screen.getByText('当前管理员')).toBeInTheDocument();
-    expect(screen.getByText('admin@example.com')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /登出/ }));
+    const identity = screen.getByRole('button', { name: '当前用户菜单' });
+    expect(within(identity).getByText('当前管理员')).toBeInTheDocument();
+    expect(within(identity).getByText('admin@example.com')).toBeInTheDocument();
+    expect(identity.querySelector('.ant-avatar')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '登出' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '用户控制台' }),
+    ).not.toBeInTheDocument();
+    await user.click(identity);
+    expect(
+      await screen.findByRole('menuitem', { name: '用户控制台' }),
+    ).toBeInTheDocument();
+    await user.click(await screen.findByRole('menuitem', { name: '退出登录' }));
 
     expect(await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalled()));
     const [path, init] = vi.mocked(fetch).mock.calls[0];
@@ -446,7 +560,8 @@ describe('AdminLayout', () => {
     );
     renderLayout();
 
-    await user.click(screen.getByRole('button', { name: /登出/ }));
+    await user.click(screen.getByRole('button', { name: '当前用户菜单' }));
+    await user.click(await screen.findByRole('menuitem', { name: '退出登录' }));
 
     expect(
       await screen.findByText('登出失败：Session is still valid.'),

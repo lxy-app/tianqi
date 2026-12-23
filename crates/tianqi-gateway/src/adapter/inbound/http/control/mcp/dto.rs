@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::super::dto::format_timestamp;
@@ -215,6 +215,15 @@ impl From<Vec<McpRestApiView>> for RestApiListResponse {
 pub(crate) struct CreateRestApiRequest {
     pub(crate) name: String,
     pub(crate) base_url: String,
+    #[serde(default)]
+    pub(crate) tenant_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct TenantQueryParams {
+    #[param(required = false)]
+    pub(crate) tenant_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, ToSchema)]
@@ -300,6 +309,8 @@ impl From<Vec<McpToolView>> for ToolListResponse {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateToolRequest {
     pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) tenant_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, ToSchema)]
@@ -399,6 +410,8 @@ impl From<Vec<McpServiceView>> for ServiceListResponse {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateServiceRequest {
     pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) tenant_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, ToSchema)]

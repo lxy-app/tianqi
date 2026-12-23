@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::super::control::dto::{BalanceResponse, CurrencyDto, PricingDto, format_timestamp};
@@ -194,32 +194,6 @@ impl TryFrom<Vec<BalanceView>> for QuotaResponse {
                 .collect::<Result<Vec<_>, _>>()?,
         })
     }
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct UsageQueryParams {
-    #[param(default = 1, minimum = 1)]
-    #[serde(default = "default_page")]
-    page: u64,
-    #[param(default = 20, minimum = 1, maximum = 100)]
-    #[serde(default = "default_page_size")]
-    page_size: u64,
-}
-
-impl UsageQueryParams {
-    pub(crate) const fn pagination(self) -> (u64, u64) {
-        (self.page, self.page_size)
-    }
-}
-
-const fn default_page() -> u64 {
-    1
-}
-
-const fn default_page_size() -> u64 {
-    20
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

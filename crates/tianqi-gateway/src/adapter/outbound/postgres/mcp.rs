@@ -6,7 +6,7 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{NewAuditEvent, PostgresStore, insert_audit_event};
+use super::{NewAuditEvent, PostgresStore, insert_audit_event_for_tenant};
 use crate::{
     application::asset::AssetApplicationError,
     application::mcp::{
@@ -334,28 +334,31 @@ async fn fetch_tool_version_by_id(
 async fn fetch_operation_for_tool_version(
     connection: &mut PgConnection,
     operation_id: Uuid,
-) -> Result<(StoredOperation, bool), McpError> {
+) -> Result<(StoredOperation, Uuid, bool), McpError> {
     let operation = fetch_operation(connection, operation_id)
         .await?
-        .ok_or(McpError::StoreUnavailable)?;
-    let api_disabled = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-        "SELECT disabled_at FROM mcp_rest_apis WHERE id = $1",
+        .ok_or(McpError::NotFound)?;
+    let api = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+        "SELECT tenant_id, disabled_at FROM mcp_rest_apis WHERE id = $1",
     )
     .bind(operation.rest_api_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| McpError::StoreUnavailable)?
-    .ok_or(McpError::StoreUnavailable)?
-    .is_some();
-    Ok((operation, api_disabled))
+    .ok_or(McpError::StoreUnavailable)?;
+    Ok((operation, api.0, api.1.is_some()))
 }
 
 async fn validate_operation_and_api(
     connection: &mut PgConnection,
     definition: &McpToolVersionDefinition,
+    expected_tenant_id: Uuid,
 ) -> Result<(), McpError> {
-    let (operation, api_disabled) =
+    let (operation, api_tenant_id, api_disabled) =
         fetch_operation_for_tool_version(connection, definition.rest_operation_id).await?;
+    if api_tenant_id != expected_tenant_id {
+        return Err(McpError::InvalidInput);
+    }
     if operation.disabled || api_disabled {
         return Err(McpError::Conflict);
     }
@@ -366,15 +369,18 @@ async fn validate_operation_and_api(
     Ok(())
 }
 
-async fn lock_tool(connection: &mut PgConnection, tool_id: Uuid) -> Result<Option<bool>, McpError> {
-    let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-        "SELECT disabled_at FROM mcp_tools WHERE id = $1 FOR UPDATE",
+async fn lock_tool(
+    connection: &mut PgConnection,
+    tool_id: Uuid,
+) -> Result<Option<(Uuid, bool)>, McpError> {
+    let row = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+        "SELECT tenant_id, disabled_at FROM mcp_tools WHERE id = $1 FOR UPDATE",
     )
     .bind(tool_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|_| McpError::StoreUnavailable)?;
-    Ok(disabled_at.map(|value| value.is_some()))
+    Ok(row.map(|(tenant_id, disabled_at)| (tenant_id, disabled_at.is_some())))
 }
 
 async fn load_rest_api_view(
@@ -588,12 +594,13 @@ async fn audit(
     actor_user_id: Uuid,
     request_id: &str,
     event_type: &'static str,
+    tenant_id: Uuid,
     occurred_at: OffsetDateTime,
     mut details: BTreeMap<String, Value>,
 ) -> Result<(), McpError> {
     details.insert("actor_user_id".to_owned(), actor_user_id.to_string().into());
     details.insert("request_id".to_owned(), request_id.to_owned().into());
-    insert_audit_event(
+    insert_audit_event_for_tenant(
         &mut *connection,
         NewAuditEvent {
             event_type,
@@ -604,6 +611,7 @@ async fn audit(
             occurred_at,
             details,
         },
+        tenant_id,
     )
     .await
     .map_err(|_| McpError::StoreUnavailable)
@@ -632,6 +640,35 @@ async fn default_tenant_id(connection: &mut PgConnection) -> Result<Uuid, McpErr
         .await
         .map_err(|_| McpError::StoreUnavailable)?
         .ok_or(McpError::StoreUnavailable)
+}
+
+async fn target_tenant_id(
+    connection: &mut PgConnection,
+    tenant_id: Option<Uuid>,
+    require_active: bool,
+) -> Result<Uuid, McpError> {
+    match tenant_id {
+        None => default_tenant_id(connection).await,
+        Some(tenant_id) => {
+            let found = if require_active {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM tenants
+                     WHERE id = $1 AND status = 'active' AND disabled_at IS NULL",
+                )
+                .bind(tenant_id)
+                .fetch_optional(&mut *connection)
+                .await
+            } else {
+                sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE id = $1")
+                    .bind(tenant_id)
+                    .fetch_optional(&mut *connection)
+                    .await
+            };
+            found
+                .map_err(|_| McpError::StoreUnavailable)?
+                .ok_or(McpError::NotFound)
+        }
+    }
 }
 
 async fn begin_mcp_transaction(store: &PostgresStore) -> Result<PgTransaction, McpError> {
@@ -792,26 +829,39 @@ pub(super) async fn load_mcp_snapshot(
         });
     }
 
-    let current_policy = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT current_release_id FROM mcp_policy_state
-         WHERE tenant_id = (SELECT id FROM tenants WHERE slug = 'default')",
+    let policy_rows = sqlx::query_as::<_, (String, Uuid)>(
+        "SELECT tenant.slug, state.current_release_id
+         FROM mcp_policy_state state
+         JOIN tenants tenant ON tenant.id = state.tenant_id
+         JOIN mcp_policy_releases release
+           ON release.id = state.current_release_id
+          AND release.tenant_id = state.tenant_id
+         WHERE state.current_release_id IS NOT NULL
+         ORDER BY tenant.slug",
     )
-    .fetch_optional(&mut *connection)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-    let policy = match current_policy {
-        Some(Some(release_id)) => {
-            let view = load_policy_release_view(&mut *connection, release_id)
-                .await
-                .map_err(|_| AssetApplicationError::StoreUnavailable)?;
-            Some(McpPolicyRelease {
-                id: view.id,
-                version: view.version,
-                rules: view.rules,
-            })
+
+    let mut policies = BTreeMap::new();
+    for (tenant_slug, release_id) in policy_rows {
+        let view = load_policy_release_view(&mut *connection, release_id)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
+        if policies
+            .insert(
+                tenant_slug,
+                McpPolicyRelease {
+                    id: view.id,
+                    version: view.version,
+                    rules: view.rules,
+                },
+            )
+            .is_some()
+        {
+            return Err(AssetApplicationError::StoreUnavailable);
         }
-        _ => None,
-    };
+    }
 
     Ok(McpSnapshotData {
         rest_apis,
@@ -819,23 +869,32 @@ pub(super) async fn load_mcp_snapshot(
         tools,
         tool_versions,
         services,
-        policy,
+        policies,
     })
 }
 
 #[async_trait]
 impl McpControlStore for PostgresStore {
-    async fn list_rest_apis(&self) -> Result<Vec<McpRestApiView>, McpError> {
+    async fn list_rest_apis(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Vec<McpRestApiView>, McpError> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .map_err(|_| McpError::StoreUnavailable)?;
-        let ids =
-            sqlx::query_scalar::<_, Uuid>("SELECT id FROM mcp_rest_apis ORDER BY lower(name), id")
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|_| McpError::StoreUnavailable)?;
+        let tenant_id = match tenant_id {
+            Some(tenant_id) => tenant_id,
+            None => default_tenant_id(&mut connection).await?,
+        };
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM mcp_rest_apis WHERE tenant_id = $1 ORDER BY lower(name), id",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| McpError::StoreUnavailable)?;
         let mut views = Vec::with_capacity(ids.len());
         for id in ids {
             views.push(load_rest_api_view(&mut connection, id).await?);
@@ -849,11 +908,12 @@ impl McpControlStore for PostgresStore {
         request_id: String,
         name: String,
         base_url: McpRestBaseUrl,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpRestApiView, McpError> {
         validate_mcp_name(&name).map_err(McpError::InvalidDefinition)?;
         let mut transaction = begin_mcp_transaction(self).await?;
-        let tenant_id = default_tenant_id(&mut transaction).await?;
+        let tenant_id = target_tenant_id(&mut transaction, tenant_id, true).await?;
         let id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO mcp_rest_apis (
                 tenant_id, name, base_url, created_at, updated_at
@@ -879,6 +939,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.rest_api.create",
+            tenant_id,
             now,
             audit_details("rest_api_id", id, Some(&name)),
         )
@@ -896,8 +957,8 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpRestApiView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
         )
         .bind(rest_api_id)
         .fetch_optional(&mut *transaction)
@@ -923,6 +984,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.rest_api.disable",
+            tenant_id,
             now,
             details,
         )
@@ -940,8 +1002,8 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpRestApiView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
         )
         .bind(rest_api_id)
         .fetch_optional(&mut *transaction)
@@ -967,6 +1029,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.rest_api.enable",
+            tenant_id,
             now,
             details,
         )
@@ -986,8 +1049,8 @@ impl McpControlStore for PostgresStore {
     ) -> Result<McpRestOperationView, McpError> {
         definition.validate().map_err(McpError::InvalidDefinition)?;
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_rest_apis WHERE id = $1 FOR UPDATE",
         )
         .bind(rest_api_id)
         .fetch_optional(&mut *transaction)
@@ -1030,6 +1093,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.rest_operation.create",
+            tenant_id,
             now,
             audit_details("operation_id", id, Some(&definition.name)),
         )
@@ -1039,17 +1103,23 @@ impl McpControlStore for PostgresStore {
         Ok(operation.view())
     }
 
-    async fn list_tools(&self) -> Result<Vec<McpToolView>, McpError> {
+    async fn list_tools(&self, tenant_id: Option<Uuid>) -> Result<Vec<McpToolView>, McpError> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .map_err(|_| McpError::StoreUnavailable)?;
-        let ids =
-            sqlx::query_scalar::<_, Uuid>("SELECT id FROM mcp_tools ORDER BY lower(name), id")
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|_| McpError::StoreUnavailable)?;
+        let tenant_id = match tenant_id {
+            Some(tenant_id) => tenant_id,
+            None => default_tenant_id(&mut connection).await?,
+        };
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM mcp_tools WHERE tenant_id = $1 ORDER BY lower(name), id",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| McpError::StoreUnavailable)?;
         let mut views = Vec::with_capacity(ids.len());
         for id in ids {
             views.push(load_tool_view(&mut connection, id).await?);
@@ -1062,11 +1132,12 @@ impl McpControlStore for PostgresStore {
         actor_user_id: Uuid,
         request_id: String,
         name: String,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError> {
         validate_mcp_name(&name).map_err(McpError::InvalidDefinition)?;
         let mut transaction = begin_mcp_transaction(self).await?;
-        let tenant_id = default_tenant_id(&mut transaction).await?;
+        let tenant_id = target_tenant_id(&mut transaction, tenant_id, true).await?;
         let id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO mcp_tools (tenant_id, name, created_at, updated_at)
              VALUES ($1, $2, $3, $3)
@@ -1090,6 +1161,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.tool.create",
+            tenant_id,
             now,
             audit_details("tool_id", id, Some(&name)),
         )
@@ -1112,12 +1184,12 @@ impl McpControlStore for PostgresStore {
             return Err(McpError::Unsupported);
         }
         let mut transaction = begin_mcp_transaction(self).await?;
-        match lock_tool(&mut transaction, tool_id).await? {
+        let tenant_id = match lock_tool(&mut transaction, tool_id).await? {
             None => return Err(McpError::NotFound),
-            Some(true) => return Err(McpError::Conflict),
-            Some(false) => {}
-        }
-        validate_operation_and_api(&mut transaction, &definition).await?;
+            Some((_, true)) => return Err(McpError::Conflict),
+            Some((tenant_id, false)) => tenant_id,
+        };
+        validate_operation_and_api(&mut transaction, &definition, tenant_id).await?;
         let version = sqlx::query_scalar::<_, i32>(
             "SELECT COALESCE(MAX(version), 0) + 1
              FROM mcp_tool_versions WHERE tool_id = $1",
@@ -1180,6 +1252,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.tool_version.create",
+            tenant_id,
             now,
             details,
         )
@@ -1198,11 +1271,11 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        match lock_tool(&mut transaction, tool_id).await? {
+        let tenant_id = match lock_tool(&mut transaction, tool_id).await? {
             None => return Err(McpError::NotFound),
-            Some(true) => return Err(McpError::Conflict),
-            Some(false) => {}
-        }
+            Some((_, true)) => return Err(McpError::Conflict),
+            Some((tenant_id, false)) => tenant_id,
+        };
         let version_id = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM mcp_tool_versions
              WHERE tool_id = $1 AND version = $2 FOR UPDATE",
@@ -1221,7 +1294,7 @@ impl McpControlStore for PostgresStore {
             commit(transaction).await?;
             return Ok(view);
         }
-        validate_operation_and_api(&mut transaction, &stored.definition()).await?;
+        validate_operation_and_api(&mut transaction, &stored.definition(), tenant_id).await?;
         let updated = sqlx::query(
             "UPDATE mcp_tool_versions SET published_at = $2
              WHERE id = $1 AND published_at IS NULL",
@@ -1244,6 +1317,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.tool_version.publish",
+            tenant_id,
             now,
             details,
         )
@@ -1261,36 +1335,30 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = match lock_tool(&mut transaction, tool_id).await? {
+        let (tenant_id, disabled) = match lock_tool(&mut transaction, tool_id).await? {
             None => return Err(McpError::NotFound),
-            Some(true) => {
-                let view = load_tool_view(&mut transaction, tool_id).await?;
-                commit(transaction).await?;
-                return Ok(view);
-            }
-            Some(false) => {
-                sqlx::query(
-                    "UPDATE mcp_tools
-                     SET disabled_at = $2, updated_at = $2
-                     WHERE id = $1",
-                )
-                .bind(tool_id)
-                .bind(now)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|_| McpError::StoreUnavailable)?;
-                now
-            }
+            Some((tenant_id, disabled)) => (tenant_id, disabled),
         };
+        if disabled {
+            let view = load_tool_view(&mut transaction, tool_id).await?;
+            commit(transaction).await?;
+            return Ok(view);
+        }
+        sqlx::query("UPDATE mcp_tools SET disabled_at = $2, updated_at = $2 WHERE id = $1")
+            .bind(tool_id)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| McpError::StoreUnavailable)?;
         let view = load_tool_view(&mut transaction, tool_id).await?;
         let mut details = audit_details("tool_id", tool_id, Some(&view.name));
         details.insert("disabled".to_owned(), true.into());
-        let _ = disabled_at;
         audit(
             &mut transaction,
             actor_user_id,
             &request_id,
             "mcp.tool.disable",
+            tenant_id,
             now,
             details,
         )
@@ -1308,8 +1376,8 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpToolView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_tools WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_tools WHERE id = $1 FOR UPDATE",
         )
         .bind(tool_id)
         .fetch_optional(&mut *transaction)
@@ -1335,6 +1403,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.tool.enable",
+            tenant_id,
             now,
             details,
         )
@@ -1344,17 +1413,26 @@ impl McpControlStore for PostgresStore {
         Ok(view)
     }
 
-    async fn list_services(&self) -> Result<Vec<McpServiceView>, McpError> {
+    async fn list_services(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Vec<McpServiceView>, McpError> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .map_err(|_| McpError::StoreUnavailable)?;
-        let ids =
-            sqlx::query_scalar::<_, Uuid>("SELECT id FROM mcp_services ORDER BY lower(name), id")
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|_| McpError::StoreUnavailable)?;
+        let tenant_id = match tenant_id {
+            Some(tenant_id) => tenant_id,
+            None => default_tenant_id(&mut connection).await?,
+        };
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM mcp_services WHERE tenant_id = $1 ORDER BY lower(name), id",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| McpError::StoreUnavailable)?;
         let mut views = Vec::with_capacity(ids.len());
         for id in ids {
             views.push(load_service_view(&mut connection, id).await?);
@@ -1367,11 +1445,12 @@ impl McpControlStore for PostgresStore {
         actor_user_id: Uuid,
         request_id: String,
         name: String,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError> {
         validate_mcp_name(&name).map_err(McpError::InvalidDefinition)?;
         let mut transaction = begin_mcp_transaction(self).await?;
-        let tenant_id = default_tenant_id(&mut transaction).await?;
+        let tenant_id = target_tenant_id(&mut transaction, tenant_id, true).await?;
         let id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO mcp_services (tenant_id, name, created_at, updated_at)
              VALUES ($1, $2, $3, $3)
@@ -1395,6 +1474,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.service.create",
+            tenant_id,
             now,
             audit_details("service_id", id, Some(&name)),
         )
@@ -1453,7 +1533,7 @@ impl McpControlStore for PostgresStore {
             .map_err(|_| McpError::StoreUnavailable)?
             .ok_or(McpError::StoreUnavailable)?;
             if tool.0 != tenant_id {
-                return Err(McpError::StoreUnavailable);
+                return Err(McpError::InvalidInput);
             }
             if tool.1.is_some() {
                 return Err(McpError::Conflict);
@@ -1526,6 +1606,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.service_version.create",
+            tenant_id,
             now,
             details,
         )
@@ -1603,12 +1684,13 @@ impl McpControlStore for PostgresStore {
             .map_err(|_| McpError::StoreUnavailable)?
             .ok_or(McpError::StoreUnavailable)?;
             if tool.0 != tenant_id {
-                return Err(McpError::StoreUnavailable);
+                return Err(McpError::InvalidInput);
             }
             if tool.1.is_some() {
                 return Err(McpError::Conflict);
             }
-            validate_operation_and_api(&mut transaction, &tool_version.definition()).await?;
+            validate_operation_and_api(&mut transaction, &tool_version.definition(), tenant_id)
+                .await?;
         }
         if let Some(previous) = current_release_id {
             sqlx::query(
@@ -1655,6 +1737,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.service_version.publish",
+            tenant_id,
             now,
             details,
         )
@@ -1672,8 +1755,8 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_services WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_services WHERE id = $1 FOR UPDATE",
         )
         .bind(service_id)
         .fetch_optional(&mut *transaction)
@@ -1699,6 +1782,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.service.disable",
+            tenant_id,
             now,
             details,
         )
@@ -1716,8 +1800,8 @@ impl McpControlStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError> {
         let mut transaction = begin_mcp_transaction(self).await?;
-        let disabled_at = sqlx::query_scalar::<_, Option<OffsetDateTime>>(
-            "SELECT disabled_at FROM mcp_services WHERE id = $1 FOR UPDATE",
+        let (tenant_id, disabled_at) = sqlx::query_as::<_, (Uuid, Option<OffsetDateTime>)>(
+            "SELECT tenant_id, disabled_at FROM mcp_services WHERE id = $1 FOR UPDATE",
         )
         .bind(service_id)
         .fetch_optional(&mut *transaction)
@@ -1743,6 +1827,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.service.enable",
+            tenant_id,
             now,
             details,
         )
@@ -1752,13 +1837,16 @@ impl McpControlStore for PostgresStore {
         Ok(view)
     }
 
-    async fn current_policy(&self) -> Result<Option<McpPolicyReleaseView>, McpError> {
+    async fn current_policy(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Option<McpPolicyReleaseView>, McpError> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .map_err(|_| McpError::StoreUnavailable)?;
-        let tenant_id = default_tenant_id(&mut connection).await?;
+        let tenant_id = target_tenant_id(&mut connection, tenant_id, false).await?;
         let current = sqlx::query_scalar::<_, Option<Uuid>>(
             "SELECT current_release_id FROM mcp_policy_state WHERE tenant_id = $1",
         )
@@ -1778,6 +1866,7 @@ impl McpControlStore for PostgresStore {
         actor_user_id: Uuid,
         request_id: String,
         rules: Vec<McpPolicyRule>,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpPolicyReleaseView, McpError> {
         if rules.len() > MAX_POLICY_RULES {
@@ -1785,11 +1874,21 @@ impl McpControlStore for PostgresStore {
         }
         validate_policy_rules(&rules).map_err(McpError::InvalidPolicy)?;
         let mut transaction = begin_mcp_transaction(self).await?;
-        let tenant_id = sqlx::query_scalar::<_, Uuid>(
-            "SELECT tenant_id FROM mcp_policy_state
-             WHERE tenant_id = (SELECT id FROM tenants WHERE slug = 'default')
-             FOR UPDATE",
+        let tenant_id = target_tenant_id(&mut transaction, tenant_id, false).await?;
+        sqlx::query(
+            "INSERT INTO mcp_policy_state (tenant_id, current_release_id, updated_at)
+             VALUES ($1, NULL, $2)
+             ON CONFLICT (tenant_id) DO NOTHING",
         )
+        .bind(tenant_id)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| McpError::StoreUnavailable)?;
+        let tenant_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT tenant_id FROM mcp_policy_state WHERE tenant_id = $1 FOR UPDATE",
+        )
+        .bind(tenant_id)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| McpError::StoreUnavailable)?
@@ -1919,6 +2018,7 @@ impl McpControlStore for PostgresStore {
             actor_user_id,
             &request_id,
             "mcp.policy.publish",
+            tenant_id,
             now,
             details,
         )
@@ -1936,10 +2036,11 @@ impl McpExecutionStore for PostgresStore {
             i64::try_from(begin.snapshot_revision).map_err(|_| McpError::StoreUnavailable)?;
         sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO mcp_execution_records (
-                request_id, user_id, agent_id, auth_method, api_key_id,
+                tenant_id, request_id, user_id, agent_id, auth_method, api_key_id,
                 service_id, service_release_id, tool_id, tool_version_id,
                 policy_release_id, tool_name, status, snapshot_revision, created_at
              ) VALUES (
+                (SELECT tenant_id FROM mcp_services WHERE id = $6),
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
              )
              RETURNING id",
@@ -2079,6 +2180,152 @@ mod tests {
             .expect("insert group")
         }
 
+        async fn tenant(&self, slug: &str) -> Uuid {
+            let tenant_id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO tenants (slug, name, status, created_at, updated_at)
+                 VALUES ($1, $1, 'active', NOW(), NOW())
+                 RETURNING id",
+            )
+            .bind(slug)
+            .fetch_one(&self.store.pool)
+            .await
+            .expect("insert tenant");
+            sqlx::query(
+                "INSERT INTO mcp_policy_state (tenant_id, current_release_id, updated_at)
+                 VALUES ($1, NULL, NOW())",
+            )
+            .bind(tenant_id)
+            .execute(&self.store.pool)
+            .await
+            .expect("insert tenant mcp policy state");
+            tenant_id
+        }
+
+        async fn group_for(&self, tenant_id: Uuid, name: &str) -> Uuid {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO \"groups\" (tenant_id, name, created_at)
+                 VALUES ($1, $2, NOW())
+                 RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(name)
+            .fetch_one(&self.store.pool)
+            .await
+            .expect("insert tenant group")
+        }
+
+        async fn tenant_fixture(
+            &self,
+            actor: Uuid,
+            tenant_id: Option<Uuid>,
+            prefix: &str,
+        ) -> TenantFixture {
+            let now = OffsetDateTime::now_utc();
+            let rest_api = self
+                .store
+                .create_rest_api(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    format!("{prefix}-api"),
+                    McpRestBaseUrl::parse("http://127.0.0.1:18081").expect("base URL"),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("create fixture rest api");
+            let operation = self
+                .store
+                .create_operation(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    rest_api.id,
+                    McpRestOperationDefinition {
+                        name: format!("{prefix}.get"),
+                        method: McpHttpMethod::Get,
+                        path_template: McpPathTemplate::parse("/invoices/{id}").expect("path"),
+                        query_parameters: vec!["status".to_owned()],
+                    },
+                    now,
+                )
+                .await
+                .expect("create fixture operation");
+            let tool = self
+                .store
+                .create_tool(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    format!("{prefix}-tool"),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("create fixture tool");
+            let version = self
+                .store
+                .create_tool_version(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    tool.id,
+                    tool_version_definition(operation.id),
+                    now,
+                )
+                .await
+                .expect("create fixture tool version");
+            self.store
+                .publish_tool_version(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    tool.id,
+                    version.version,
+                    now,
+                )
+                .await
+                .expect("publish fixture tool version");
+            let service = self
+                .store
+                .create_service(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    format!("{prefix}-svc"),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("create fixture service");
+            let service_version = self
+                .store
+                .create_service_version(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    service.id,
+                    vec![McpToolExposureInput {
+                        tool_version_id: version.id,
+                        public_name: format!("{prefix}-tool"),
+                    }],
+                    now,
+                )
+                .await
+                .expect("create fixture service version");
+            self.store
+                .publish_service_version(
+                    actor,
+                    format!("req-{}", Uuid::new_v4()),
+                    service.id,
+                    service_version.version,
+                    now,
+                )
+                .await
+                .expect("publish fixture service version");
+            TenantFixture {
+                rest_api_id: rest_api.id,
+                operation_id: operation.id,
+                tool_id: tool.id,
+                tool_version_id: version.id,
+                service_id: service.id,
+                service_version_id: service_version.id,
+            }
+        }
+
         async fn cleanup(self) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP SCHEMA {} CASCADE",
@@ -2087,6 +2334,45 @@ mod tests {
             .execute(&self.admin)
             .await
             .expect("drop isolated schema");
+        }
+    }
+
+    struct TenantFixture {
+        rest_api_id: Uuid,
+        operation_id: Uuid,
+        tool_id: Uuid,
+        tool_version_id: Uuid,
+        service_id: Uuid,
+        service_version_id: Uuid,
+    }
+
+    fn tool_version_definition(rest_operation_id: Uuid) -> McpToolVersionDefinition {
+        McpToolVersionDefinition {
+            description: Some("Query invoices".to_owned()),
+            input_schema: McpInputSchema::parse(json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "minimum": 1},
+                    "status": {"type": "string", "enum": ["open", "closed"]}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }))
+            .expect("schema"),
+            effect: McpToolEffect::Read,
+            risk_level: McpRiskLevel::Low,
+            rest_operation_id,
+            timeout_seconds: 5,
+        }
+    }
+
+    fn service_use_rule(group_id: Uuid, service_id: Uuid) -> McpPolicyRule {
+        McpPolicyRule {
+            group_id,
+            service_id,
+            tool_version_id: None,
+            action: McpAction::ServiceUse,
+            effect: McpPolicyEffect::Allow,
         }
     }
 
@@ -2106,6 +2392,7 @@ mod tests {
                 request_id(),
                 "erp".to_owned(),
                 McpRestBaseUrl::parse("http://127.0.0.1:18081").expect("base URL"),
+                None,
                 now,
             )
             .await
@@ -2131,7 +2418,7 @@ mod tests {
 
         let tool = database
             .store
-            .create_tool(actor, request_id(), "invoice.query".to_owned(), now)
+            .create_tool(actor, request_id(), "invoice.query".to_owned(), None, now)
             .await
             .expect("create tool");
         let definition = McpToolVersionDefinition {
@@ -2177,7 +2464,7 @@ mod tests {
 
         let service = database
             .store
-            .create_service(actor, request_id(), "erp".to_owned(), now)
+            .create_service(actor, request_id(), "erp".to_owned(), None, now)
             .await
             .expect("create service");
         let service_version = database
@@ -2244,7 +2531,7 @@ mod tests {
         ];
         let policy = database
             .store
-            .publish_policy(actor, request_id(), rules, now)
+            .publish_policy(actor, request_id(), rules, None, now)
             .await
             .expect("publish policy");
         assert_eq!(policy.version, 1);
@@ -2252,7 +2539,7 @@ mod tests {
         assert_eq!(
             database
                 .store
-                .current_policy()
+                .current_policy(None)
                 .await
                 .expect("current policy")
                 .expect("policy exists")
@@ -2291,14 +2578,19 @@ mod tests {
             })
             .await
             .expect("finish execution");
-        let row = sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT status, error_code FROM mcp_execution_records WHERE id = $1",
+        let row = sqlx::query_as::<_, (Uuid, String, Option<String>)>(
+            "SELECT tenant_id, status, error_code FROM mcp_execution_records WHERE id = $1",
         )
         .bind(execution_id)
         .fetch_one(&database.store.pool)
         .await
         .expect("execution row");
-        assert_eq!(row, ("succeeded".to_owned(), None));
+        let default_tenant_id =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = 'default'")
+                .fetch_one(&database.store.pool)
+                .await
+                .expect("default tenant id");
+        assert_eq!(row, (default_tenant_id, "succeeded".to_owned(), None));
 
         let snapshot_data = database
             .store
@@ -2400,6 +2692,630 @@ mod tests {
         .await
         .expect("enable audit count");
         assert_eq!(enable_audits, 3);
+
+        database.cleanup().await;
+    }
+
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    #[tokio::test]
+    async fn mcp_tenants_allow_same_name_and_scope_lists_and_creation_by_status() {
+        let database = TestDatabase::new().await;
+        let actor = database.actor().await;
+        let tenant_a = database.tenant("mcp-tenant-a").await;
+        let tenant_b = database.tenant("mcp-tenant-b").await;
+        let now = OffsetDateTime::now_utc();
+        let request_id = || format!("req-{}", Uuid::new_v4());
+
+        let mut rest_apis = Vec::new();
+        let mut tools = Vec::new();
+        let mut services = Vec::new();
+        for tenant_id in [None, Some(tenant_a), Some(tenant_b)] {
+            let rest_api = database
+                .store
+                .create_rest_api(
+                    actor,
+                    request_id(),
+                    "shared-api".to_owned(),
+                    McpRestBaseUrl::parse("http://127.0.0.1:18081").expect("base URL"),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("same REST API name allowed across tenants");
+            let tool = database
+                .store
+                .create_tool(
+                    actor,
+                    request_id(),
+                    "shared-tool".to_owned(),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("same tool name allowed across tenants");
+            let service = database
+                .store
+                .create_service(
+                    actor,
+                    request_id(),
+                    "shared-service".to_owned(),
+                    tenant_id,
+                    now,
+                )
+                .await
+                .expect("same service name allowed across tenants");
+            rest_apis.push((tenant_id, rest_api.id));
+            tools.push((tenant_id, tool.id));
+            services.push((tenant_id, service.id));
+        }
+        assert_eq!(
+            database
+                .store
+                .create_rest_api(
+                    actor,
+                    request_id(),
+                    "SHARED-API".to_owned(),
+                    McpRestBaseUrl::parse("http://127.0.0.1:18081").expect("base URL"),
+                    Some(tenant_a),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NameConflict
+        );
+        assert_eq!(
+            database
+                .store
+                .create_tool(
+                    actor,
+                    request_id(),
+                    "Shared-Tool".to_owned(),
+                    Some(tenant_a),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NameConflict
+        );
+        assert_eq!(
+            database
+                .store
+                .create_service(
+                    actor,
+                    request_id(),
+                    "SHARED-SERVICE".to_owned(),
+                    Some(tenant_a),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NameConflict
+        );
+
+        assert_eq!(
+            database
+                .store
+                .list_rest_apis(None)
+                .await
+                .expect("list default rest apis")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![rest_apis[0].1]
+        );
+        assert_eq!(
+            database
+                .store
+                .list_rest_apis(Some(tenant_a))
+                .await
+                .expect("list tenant a rest apis")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![rest_apis[1].1]
+        );
+        assert_eq!(
+            database
+                .store
+                .list_tools(Some(tenant_b))
+                .await
+                .expect("list tenant b tools")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![tools[2].1]
+        );
+        assert_eq!(
+            database
+                .store
+                .list_services(None)
+                .await
+                .expect("list default services")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![services[0].1]
+        );
+        assert_eq!(
+            database
+                .store
+                .list_services(Some(tenant_b))
+                .await
+                .expect("list tenant b services")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![services[2].1]
+        );
+        assert!(
+            database
+                .store
+                .list_rest_apis(Some(Uuid::new_v4()))
+                .await
+                .expect("list unknown tenant rest apis")
+                .is_empty()
+        );
+
+        sqlx::query("UPDATE tenants SET status = 'disabled', disabled_at = NOW() WHERE id = $1")
+            .bind(tenant_b)
+            .execute(&database.store.pool)
+            .await
+            .expect("disable tenant b");
+        assert_eq!(
+            database
+                .store
+                .create_rest_api(
+                    actor,
+                    request_id(),
+                    "other-api".to_owned(),
+                    McpRestBaseUrl::parse("http://127.0.0.1:18081").expect("base URL"),
+                    Some(tenant_b),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NotFound
+        );
+        assert_eq!(
+            database
+                .store
+                .create_tool(
+                    actor,
+                    request_id(),
+                    "other-tool".to_owned(),
+                    Some(tenant_b),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NotFound
+        );
+        assert_eq!(
+            database
+                .store
+                .create_service(
+                    actor,
+                    request_id(),
+                    "other-service".to_owned(),
+                    Some(tenant_b),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NotFound
+        );
+        assert_eq!(
+            database
+                .store
+                .create_tool(
+                    actor,
+                    request_id(),
+                    "unknown-tool".to_owned(),
+                    Some(Uuid::new_v4()),
+                    now,
+                )
+                .await
+                .unwrap_err(),
+            McpError::NotFound
+        );
+        assert_eq!(
+            database
+                .store
+                .list_rest_apis(Some(tenant_b))
+                .await
+                .expect("disabled tenant assets remain listable")
+                .into_iter()
+                .map(|view| view.id)
+                .collect::<Vec<_>>(),
+            vec![rest_apis[2].1]
+        );
+
+        let audit_tenants = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tenant_id FROM audit_events
+             WHERE event_type = 'mcp.rest_api.create' AND (details->>'rest_api_id') = $1",
+        )
+        .bind(rest_apis[1].1.to_string())
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("tenant a create audit");
+        assert_eq!(audit_tenants, Some(tenant_a));
+
+        database.cleanup().await;
+    }
+
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    #[tokio::test]
+    async fn mcp_cross_tenant_references_are_rejected() {
+        let database = TestDatabase::new().await;
+        let actor = database.actor().await;
+        let tenant_a = database.tenant("mcp-ref-a").await;
+        let tenant_b = database.tenant("mcp-ref-b").await;
+        let group_a = database.group_for(tenant_a, "group-a").await;
+        let group_b = database.group_for(tenant_b, "group-b").await;
+        let now = OffsetDateTime::now_utc();
+        let request_id = || format!("req-{}", Uuid::new_v4());
+
+        let fa = database.tenant_fixture(actor, Some(tenant_a), "fa").await;
+        let fb = database.tenant_fixture(actor, Some(tenant_b), "fb").await;
+
+        // tool_version -> operation -> REST API must all stay in the tool's tenant.
+        let cross_tool_version = database
+            .store
+            .create_tool_version(
+                actor,
+                request_id(),
+                fa.tool_id,
+                tool_version_definition(fb.operation_id),
+                now,
+            )
+            .await;
+        assert_eq!(cross_tool_version.unwrap_err(), McpError::InvalidInput);
+        let version_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM mcp_tool_versions WHERE tool_id = $1",
+        )
+        .bind(fa.tool_id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("count tool a versions");
+        assert_eq!(version_count, 1);
+
+        // service release exposures cannot reference another tenant's tool version.
+        let cross_service_version = database
+            .store
+            .create_service_version(
+                actor,
+                request_id(),
+                fa.service_id,
+                vec![McpToolExposureInput {
+                    tool_version_id: fb.tool_version_id,
+                    public_name: "cross-tool".to_owned(),
+                }],
+                now,
+            )
+            .await;
+        assert_eq!(cross_service_version.unwrap_err(), McpError::InvalidInput);
+        let service_version_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM mcp_service_versions WHERE service_id = $1",
+        )
+        .bind(fa.service_id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("count service a versions");
+        assert_eq!(service_version_count, 1);
+
+        // policy group, service, and tool_version references must belong to target tenant.
+        for rules in [
+            vec![service_use_rule(group_b, fa.service_id)],
+            vec![service_use_rule(group_a, fb.service_id)],
+            vec![McpPolicyRule {
+                group_id: group_a,
+                service_id: fa.service_id,
+                tool_version_id: Some(fb.tool_version_id),
+                action: McpAction::ToolInvoke,
+                effect: McpPolicyEffect::Allow,
+            }],
+        ] {
+            assert_eq!(
+                database
+                    .store
+                    .publish_policy(actor, request_id(), rules, Some(tenant_a), now)
+                    .await
+                    .unwrap_err(),
+                McpError::InvalidInput
+            );
+        }
+
+        let policy_b = database
+            .store
+            .publish_policy(
+                actor,
+                request_id(),
+                vec![
+                    service_use_rule(group_b, fb.service_id),
+                    McpPolicyRule {
+                        group_id: group_b,
+                        service_id: fb.service_id,
+                        tool_version_id: Some(fb.tool_version_id),
+                        action: McpAction::ToolInvoke,
+                        effect: McpPolicyEffect::Allow,
+                    },
+                ],
+                Some(tenant_b),
+                now,
+            )
+            .await
+            .expect("same-tenant policy publish succeeds");
+
+        // Execution records resolve tenant_id from service_id, not from the user.
+        let execution_id = database
+            .store
+            .begin_execution(BeginMcpExecution {
+                request_id: request_id(),
+                user_id: actor,
+                agent_id: None,
+                auth_method: "oidc".to_owned(),
+                api_key_id: None,
+                service_id: fb.service_id,
+                service_release_id: fb.service_version_id,
+                tool_id: fb.tool_id,
+                tool_version_id: fb.tool_version_id,
+                policy_release_id: Some(policy_b.id),
+                tool_name: "fb-tool".to_owned(),
+                snapshot_revision: 1,
+                created_at: now,
+            })
+            .await
+            .expect("begin execution for tenant b service");
+        let execution_tenant = sqlx::query_scalar::<_, Uuid>(
+            "SELECT tenant_id FROM mcp_execution_records WHERE id = $1",
+        )
+        .bind(execution_id)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("execution tenant");
+        assert_eq!(execution_tenant, tenant_b);
+
+        database
+            .store
+            .disable_tool(actor, request_id(), fb.tool_id, now)
+            .await
+            .expect("disable tenant b tool by global uuid");
+        let disable_audit_tenant = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tenant_id FROM audit_events
+             WHERE event_type = 'mcp.tool.disable' AND (details->>'tool_id') = $1",
+        )
+        .bind(fb.tool_id.to_string())
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("disable audit row");
+        assert_eq!(disable_audit_tenant, Some(tenant_b));
+
+        database
+            .store
+            .create_operation(
+                actor,
+                request_id(),
+                fa.rest_api_id,
+                McpRestOperationDefinition {
+                    name: "fa.extra".to_owned(),
+                    method: McpHttpMethod::Get,
+                    path_template: McpPathTemplate::parse("/extra/{id}").expect("path"),
+                    query_parameters: vec!["status".to_owned()],
+                },
+                now,
+            )
+            .await
+            .expect("create operation on tenant a rest api");
+        let operation_audit_tenant = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tenant_id FROM audit_events
+             WHERE event_type = 'mcp.rest_operation.create' AND details->>'name' = 'fa.extra'",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("operation create audit row");
+        assert_eq!(operation_audit_tenant, Some(tenant_a));
+
+        database.cleanup().await;
+    }
+
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    #[tokio::test]
+    async fn mcp_snapshot_loads_each_tenants_policy_without_default_fallback() {
+        let database = TestDatabase::new().await;
+        let actor = database.actor().await;
+        let tenant_a = database.tenant("mcp-pol-a").await;
+        let tenant_b = database.tenant("mcp-pol-b").await;
+        let tenant_c = database.tenant("mcp-pol-c").await;
+        let group_default = database.group("default-pol-readers").await;
+        let group_a = database.group_for(tenant_a, "pol-readers-a").await;
+        let group_b = database.group_for(tenant_b, "pol-readers-b").await;
+        let now = OffsetDateTime::now_utc();
+        let request_id = || format!("req-{}", Uuid::new_v4());
+
+        let f_default = database.tenant_fixture(actor, None, "defpol").await;
+        let fa = database
+            .tenant_fixture(actor, Some(tenant_a), "pol-a")
+            .await;
+        let fb = database
+            .tenant_fixture(actor, Some(tenant_b), "pol-b")
+            .await;
+        let fc = database
+            .tenant_fixture(actor, Some(tenant_c), "pol-c")
+            .await;
+
+        let policy_default = database
+            .store
+            .publish_policy(
+                actor,
+                request_id(),
+                vec![service_use_rule(group_default, f_default.service_id)],
+                None,
+                now,
+            )
+            .await
+            .expect("publish default policy");
+        let policy_a = database
+            .store
+            .publish_policy(
+                actor,
+                request_id(),
+                vec![
+                    service_use_rule(group_a, fa.service_id),
+                    McpPolicyRule {
+                        group_id: group_a,
+                        service_id: fa.service_id,
+                        tool_version_id: Some(fa.tool_version_id),
+                        action: McpAction::ToolInvoke,
+                        effect: McpPolicyEffect::Allow,
+                    },
+                ],
+                Some(tenant_a),
+                now,
+            )
+            .await
+            .expect("publish tenant a policy");
+        // Tenant B has services and groups but never publishes a policy.
+        // Tenant C publishes a release but its current pointer is NULL, then its
+        // state row is removed; neither may fall back to another tenant's policy.
+        let policy_c = database
+            .store
+            .publish_policy(
+                actor,
+                request_id(),
+                vec![service_use_rule(group_b, fc.service_id)],
+                Some(tenant_c),
+                now,
+            )
+            .await;
+        assert_eq!(policy_c.unwrap_err(), McpError::InvalidInput);
+        let group_c = database.group_for(tenant_c, "pol-readers-c").await;
+        database
+            .store
+            .publish_policy(
+                actor,
+                request_id(),
+                vec![service_use_rule(group_c, fc.service_id)],
+                Some(tenant_c),
+                now,
+            )
+            .await
+            .expect("publish tenant c policy");
+        sqlx::query("UPDATE mcp_policy_state SET current_release_id = NULL WHERE tenant_id = $1")
+            .bind(tenant_c)
+            .execute(&database.store.pool)
+            .await
+            .expect("clear tenant c current release");
+
+        assert_eq!(
+            database
+                .store
+                .current_policy(None)
+                .await
+                .expect("default current policy")
+                .expect("default policy exists")
+                .id,
+            policy_default.id
+        );
+        assert_eq!(
+            database
+                .store
+                .current_policy(Some(tenant_a))
+                .await
+                .expect("tenant a current policy")
+                .expect("tenant a policy exists")
+                .id,
+            policy_a.id
+        );
+        assert!(
+            database
+                .store
+                .current_policy(Some(tenant_b))
+                .await
+                .expect("tenant b current policy")
+                .is_none()
+        );
+        assert!(
+            database
+                .store
+                .current_policy(Some(tenant_c))
+                .await
+                .expect("tenant c current policy")
+                .is_none()
+        );
+        assert_eq!(
+            database
+                .store
+                .current_policy(Some(Uuid::new_v4()))
+                .await
+                .unwrap_err(),
+            McpError::NotFound
+        );
+
+        let snapshot_data = database
+            .store
+            .load_snapshot()
+            .await
+            .expect("load multi-tenant snapshot data");
+        assert_eq!(snapshot_data.mcp.policies.len(), 2);
+        assert_eq!(
+            snapshot_data.mcp.policies.get("default").map(|p| p.id),
+            Some(policy_default.id)
+        );
+        assert_eq!(
+            snapshot_data.mcp.policies.get("mcp-pol-a").map(|p| p.id),
+            Some(policy_a.id)
+        );
+        assert!(!snapshot_data.mcp.policies.contains_key("mcp-pol-b"));
+        assert!(!snapshot_data.mcp.policies.contains_key("mcp-pol-c"));
+
+        sqlx::query("DELETE FROM mcp_policy_state WHERE tenant_id = $1")
+            .bind(tenant_c)
+            .execute(&database.store.pool)
+            .await
+            .expect("delete tenant c policy state row");
+        let snapshot_data_without_state_row = database
+            .store
+            .load_snapshot()
+            .await
+            .expect("load snapshot without tenant c state row");
+        assert!(
+            !snapshot_data_without_state_row
+                .mcp
+                .policies
+                .contains_key("mcp-pol-c")
+        );
+        assert!(
+            !snapshot_data_without_state_row
+                .mcp
+                .policies
+                .contains_key("mcp-pol-b")
+        );
+
+        let snapshot = AssetSnapshot::build(snapshot_data_without_state_row)
+            .expect("multi-tenant snapshot builds cleanly");
+        let default_mcp = snapshot.mcp_for_tenant("default").expect("default mcp");
+        assert_eq!(
+            default_mcp.policy().map(|policy| policy.id),
+            Some(policy_default.id)
+        );
+        let a_mcp = snapshot.mcp_for_tenant("mcp-pol-a").expect("tenant a mcp");
+        assert_eq!(a_mcp.policy().map(|policy| policy.id), Some(policy_a.id));
+        assert!(a_mcp.policy().is_some_and(|policy| policy.authorize(
+            &[group_a],
+            fa.service_id,
+            McpAction::ToolInvoke,
+            Some(fa.tool_version_id)
+        )));
+        let b_mcp = snapshot.mcp_for_tenant("mcp-pol-b").expect("tenant b mcp");
+        assert!(b_mcp.policy().is_none());
+        assert!(!crate::domain::policy::authorize(
+            b_mcp.policy(),
+            &[group_default, group_a],
+            fb.service_id,
+            McpAction::ServiceUse,
+            None
+        ));
+        assert!(snapshot.mcp_for_tenant("missing-tenant").is_none());
 
         database.cleanup().await;
     }

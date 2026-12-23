@@ -2,9 +2,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::dto::{BalanceResponse, CurrencyDto, PricingDto, format_timestamp};
+use super::dto::{BalanceResponse, CurrencyDto, PricingDto, UserStatusDto, format_timestamp};
 use crate::{
-    application::llm::{BalanceView, DataPlaneAuthMethod, GroupView, UsagePage, UsageView},
+    application::llm::{
+        BalanceView, DataPlaneAuthMethod, GroupMemberPage, GroupMemberQuery, GroupMemberView,
+        GroupSource, GroupView, UsagePage, UsageView,
+    },
     domain::quota::TokenUsage,
 };
 
@@ -19,11 +22,31 @@ pub(crate) struct ApiKeyPolicyResponse {
     pub(crate) enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GroupSourceDto {
+    Idp,
+    Local,
+}
+
+impl From<GroupSource> for GroupSourceDto {
+    fn from(source: GroupSource) -> Self {
+        match source {
+            GroupSource::Idp => Self::Idp,
+            GroupSource::Local => Self::Local,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct GroupResponse {
     pub(crate) id: Uuid,
     pub(crate) name: String,
+    pub(crate) source: GroupSourceDto,
+    pub(crate) member_count: u64,
     pub(crate) model_ids: Vec<Uuid>,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
 }
 
 impl From<GroupView> for GroupResponse {
@@ -31,7 +54,11 @@ impl From<GroupView> for GroupResponse {
         Self {
             id: group.id,
             name: group.name,
+            source: group.source.into(),
+            member_count: group.member_count,
             model_ids: group.model_ids,
+            created_at: format_timestamp(group.created_at),
+            updated_at: format_timestamp(group.updated_at),
         }
     }
 }
@@ -39,6 +66,103 @@ impl From<GroupView> for GroupResponse {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct GroupListResponse {
     pub(crate) items: Vec<GroupResponse>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateGroupRequest {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) tenant_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ListGroupsParams {
+    #[param(required = false)]
+    pub(crate) tenant_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateGroupRequest {
+    pub(crate) name: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateGroupMembersRequest {
+    pub(crate) user_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct GroupMemberResponse {
+    pub(crate) id: Uuid,
+    pub(crate) display_name: String,
+    pub(crate) email: Option<String>,
+    pub(crate) status: UserStatusDto,
+}
+
+impl From<GroupMemberView> for GroupMemberResponse {
+    fn from(member: GroupMemberView) -> Self {
+        Self {
+            id: member.id,
+            display_name: member.display_name,
+            email: member.email,
+            status: member.status.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct GroupMemberListResponse {
+    pub(crate) items: Vec<GroupMemberResponse>,
+    pub(crate) page: u64,
+    pub(crate) page_size: u64,
+    pub(crate) total: u64,
+}
+
+impl From<GroupMemberPage> for GroupMemberListResponse {
+    fn from(page: GroupMemberPage) -> Self {
+        Self {
+            items: page.items.into_iter().map(Into::into).collect(),
+            page: page.page,
+            page_size: page.page_size,
+            total: page.total,
+        }
+    }
+}
+
+const fn default_member_page() -> u64 {
+    1
+}
+
+const fn default_member_page_size() -> u64 {
+    20
+}
+
+#[derive(Debug, Deserialize, IntoParams, ToSchema)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GroupMemberQueryParams {
+    #[param(default = 1, minimum = 1)]
+    #[serde(default = "default_member_page")]
+    page: u64,
+    #[param(default = 20, minimum = 1, maximum = 100)]
+    #[serde(default = "default_member_page_size")]
+    page_size: u64,
+    #[param(required = false)]
+    query: Option<String>,
+}
+
+impl From<GroupMemberQueryParams> for GroupMemberQuery {
+    fn from(params: GroupMemberQueryParams) -> Self {
+        Self {
+            page: params.page,
+            page_size: params.page_size,
+            query: params.query,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -71,25 +195,6 @@ pub(crate) struct AdjustQuotaRequest {
     pub(crate) operation_id: Uuid,
     pub(crate) currency: CurrencyDto,
     pub(crate) delta_micros: i64,
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct UsageQueryParams {
-    #[param(default = 1, minimum = 1)]
-    #[serde(default = "default_page")]
-    pub(crate) page: u64,
-    #[param(default = 20, minimum = 1, maximum = 100)]
-    #[serde(default = "default_page_size")]
-    pub(crate) page_size: u64,
-}
-
-const fn default_page() -> u64 {
-    1
-}
-
-const fn default_page_size() -> u64 {
-    20
 }
 
 #[derive(Debug, Serialize, ToSchema)]

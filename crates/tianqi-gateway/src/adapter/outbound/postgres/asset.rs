@@ -7,8 +7,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    NewAuditEvent, PgTransaction, PostgresStore, escape_like_pattern, insert_audit_event,
-    pagination,
+    NewAuditEvent, PgTransaction, PostgresStore, escape_like_pattern,
+    insert_audit_event_for_tenant, pagination,
 };
 use crate::{
     application::asset::{
@@ -43,6 +43,7 @@ LEFT JOIN "groups" route_group ON route_group.id = route.user_group_id
 #[derive(FromRow)]
 struct AssetListRow {
     id: Uuid,
+    tenant: String,
     kind: String,
     name: String,
     display_name: Option<String>,
@@ -237,6 +238,15 @@ fn push_list_filters(
 ) {
     query.push(" WHERE a.kind = ");
     query.push_bind(kind.as_str());
+    match filters.tenant_id {
+        Some(tenant_id) => {
+            query.push(" AND a.tenant_id = ");
+            query.push_bind(tenant_id);
+        }
+        None => {
+            query.push(" AND t.slug = 'default'");
+        }
+    }
     if let Some(search) = filters.query.as_deref() {
         query.push(" AND a.name ILIKE ");
         query.push_bind(format!("%{}%", escape_like_pattern(search)));
@@ -265,6 +275,7 @@ impl TryFrom<AssetListRow> for AssetSummary {
         let route_priority = domain_priority(row.route_priority)?;
         Ok(Self {
             id: row.id,
+            tenant: row.tenant,
             kind,
             name: row.name,
             display_name: row.display_name,
@@ -1076,6 +1087,7 @@ fn audit_details(context: &AuditContext, asset: &Asset, changed: bool) -> BTreeM
             "actor_user_id".to_owned(),
             context.actor_user_id.to_string().into(),
         ),
+        ("tenant".to_owned(), asset.tenant.clone().into()),
         ("request_id".to_owned(), context.request_id.clone().into()),
         ("asset_id".to_owned(), asset.id.to_string().into()),
         ("kind".to_owned(), asset.kind.as_str().to_owned().into()),
@@ -1096,9 +1108,16 @@ async fn record_audit(
     event_type: &'static str,
     context: &AuditContext,
     occurred_at: OffsetDateTime,
+    asset_id: Uuid,
     details: BTreeMap<String, Value>,
 ) -> AssetResult<()> {
-    insert_audit_event(
+    let tenant_id = sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM assets WHERE id = $1")
+        .bind(asset_id)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?
+        .ok_or(AssetApplicationError::StoreUnavailable)?;
+    insert_audit_event_for_tenant(
         &mut **transaction,
         NewAuditEvent {
             event_type,
@@ -1109,6 +1128,7 @@ async fn record_audit(
             occurred_at,
             details,
         },
+        tenant_id,
     )
     .await
     .map_err(|_| AssetApplicationError::StoreUnavailable)
@@ -1157,7 +1177,15 @@ async fn record_credential_audit(
         ("origin".to_owned(), origin.to_owned().into()),
         ("action".to_owned(), action.to_owned().into()),
     ]);
-    record_audit(transaction, event_type, context, occurred_at, details).await
+    record_audit(
+        transaction,
+        event_type,
+        context,
+        occurred_at,
+        channel_id,
+        details,
+    )
+    .await
 }
 
 impl PostgresAssetWriteTransaction {
@@ -1223,7 +1251,7 @@ impl AssetStore for PostgresStore {
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
 
         let mut items = QueryBuilder::<Postgres>::new(
-            "SELECT a.id, a.kind, a.name,
+            "SELECT a.id, t.slug AS tenant, a.kind, a.name,
                     COALESCE(provider.display_name, channel.account_label, model.display_name)
                         AS display_name,
                     route.model_asset_id AS model_id,
@@ -1384,6 +1412,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
     async fn create_asset(
         &mut self,
         context: AuditContext,
+        tenant_id: Option<Uuid>,
         name: String,
         definition: AssetDefinition,
     ) -> AssetResult<Asset> {
@@ -1392,12 +1421,23 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         if !self.asset_id.is_nil() {
             return unavailable();
         }
+        let (resolved_tenant_id, tenant_slug) = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, slug FROM tenants
+             WHERE status = 'active'
+               AND (($1::uuid IS NULL AND slug = 'default') OR id = $1)",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(|_| AssetApplicationError::StoreUnavailable)?
+        .ok_or(AssetApplicationError::NotFound)?;
         let now = OffsetDateTime::now_utc();
         let asset_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO assets (tenant_id, kind, name, created_at, updated_at)
-             SELECT id, $1, $2, $3, $3 FROM tenants WHERE slug = 'default'
+             VALUES ($1, $2, $3, $4, $4)
              RETURNING id",
         )
+        .bind(resolved_tenant_id)
         .bind(self.kind.as_str())
         .bind(&name)
         .bind(now)
@@ -1412,14 +1452,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         })?
         .ok_or(AssetApplicationError::StoreUnavailable)?;
         self.asset_id = asset_id;
-        let asset = Asset::create(
-            asset_id,
-            "default".to_owned(),
-            self.kind,
-            name,
-            definition,
-            now,
-        )?;
+        let asset = Asset::create(asset_id, tenant_slug, self.kind, name, definition, now)?;
         insert_definition(&mut self.transaction, asset_id, &asset.definition).await?;
         self.advance_change().await?;
         let asset = self.current_asset().await?;
@@ -1428,6 +1461,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             "asset.create",
             &context,
             now,
+            asset.id,
             audit_details(&context, &asset, true),
         )
         .await?;
@@ -1535,6 +1569,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             "asset.update",
             &context,
             now,
+            asset.id,
             details,
         )
         .await?;
@@ -1598,16 +1633,17 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
         .map_err(|_| AssetApplicationError::StoreUnavailable)
     }
 
-    async fn user_group_exists(&mut self, group_id: Uuid) -> AssetResult<bool> {
+    async fn user_group_exists(&mut self, group_id: Uuid, tenant: &str) -> AssetResult<bool> {
         sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
                 SELECT 1
                 FROM \"groups\" g
                 JOIN tenants t ON t.id = g.tenant_id
-                WHERE g.id = $1 AND t.slug = 'default'
+                WHERE g.id = $1 AND t.slug = $2
             )",
         )
         .bind(group_id)
+        .bind(tenant)
         .fetch_one(&mut *self.transaction)
         .await
         .map_err(|_| AssetApplicationError::StoreUnavailable)
@@ -1861,6 +1897,7 @@ impl AssetWriteTransaction for PostgresAssetWriteTransaction {
             "asset.disable",
             &context,
             plan.disabled_at,
+            asset.id,
             audit_details(&context, &asset, true),
         )
         .await?;
@@ -1894,6 +1931,10 @@ impl AssetSnapshotStore for PostgresStore {
         .await
         .map_err(|_| AssetApplicationError::StoreUnavailable)?;
         let revision = domain_u64(revision)?;
+        let tenants = sqlx::query_scalar::<_, String>("SELECT slug FROM tenants ORDER BY slug")
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|_| AssetApplicationError::StoreUnavailable)?;
         let rows = sqlx::query_as::<_, AssetRow>(
             "SELECT a.id, t.slug AS tenant, a.kind, a.name, a.disabled_at,
                     a.created_at, a.updated_at
@@ -1933,6 +1974,7 @@ impl AssetSnapshotStore for PostgresStore {
             .map_err(|_| AssetApplicationError::StoreUnavailable)?;
         Ok(SnapshotData {
             revision,
+            tenants,
             assets,
             mcp,
         })
@@ -2168,12 +2210,24 @@ mod tests {
         name: &str,
         definition: AssetDefinition,
     ) -> Asset {
+        create_in_tenant(service, principal, kind, name, definition, None).await
+    }
+
+    async fn create_in_tenant(
+        service: &AssetService,
+        principal: &Principal,
+        kind: AssetKind,
+        name: &str,
+        definition: AssetDefinition,
+        tenant_id: Option<Uuid>,
+    ) -> Asset {
         let created = service
             .create_asset(
                 principal,
                 kind,
                 name.to_owned(),
                 definition,
+                tenant_id,
                 "req-create".to_owned(),
             )
             .await
@@ -3132,9 +3186,10 @@ mod tests {
         let group_a = create_group(&database, tenant_id, group_a_name).await;
         let group_b = create_group(&database, tenant_id, "group-beta").await;
         let other_tenant_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO tenants (id, slug, created_at) VALUES ($1, $2, NOW())")
+        let other_tenant_slug = format!("other-{}", Uuid::new_v4().simple());
+        sqlx::query("INSERT INTO tenants (id, slug, name, created_at) VALUES ($1, $2, $2, NOW())")
             .bind(other_tenant_id)
-            .bind(format!("other-{}", Uuid::new_v4().simple()))
+            .bind(&other_tenant_slug)
             .execute(&database.store.pool)
             .await
             .expect("insert other tenant");
@@ -3153,7 +3208,12 @@ mod tests {
                     .expect("begin create");
                 transaction.lock_change().await.expect("lock change");
                 let asset = transaction
-                    .create_asset(audit_context_for(&principal, &request_id), name, definition)
+                    .create_asset(
+                        audit_context_for(&principal, &request_id),
+                        None,
+                        name,
+                        definition,
+                    )
                     .await
                     .expect("create route");
                 transaction.commit().await.expect("commit create");
@@ -3319,19 +3379,25 @@ mod tests {
         );
         assert!(
             check_tx
-                .user_group_exists(group_a)
+                .user_group_exists(group_a, "default")
                 .await
                 .expect("group exists")
         );
         assert!(
             !check_tx
-                .user_group_exists(other_tenant_group)
+                .user_group_exists(other_tenant_group, "default")
                 .await
                 .expect("other tenant group invisible to default tenant check")
         );
         assert!(
+            check_tx
+                .user_group_exists(other_tenant_group, &other_tenant_slug)
+                .await
+                .expect("other tenant group visible to its own tenant check")
+        );
+        assert!(
             !check_tx
-                .user_group_exists(Uuid::new_v4())
+                .user_group_exists(Uuid::new_v4(), "default")
                 .await
                 .expect("missing group absent")
         );
@@ -3389,6 +3455,7 @@ mod tests {
                     status: None,
                     model_id: Some(model.id),
                     group_id: None,
+                    tenant_id: None,
                 },
             )
             .await
@@ -3428,6 +3495,7 @@ mod tests {
                     status: None,
                     model_id: None,
                     group_id: Some(group_a),
+                    tenant_id: None,
                 },
             )
             .await
@@ -3452,6 +3520,7 @@ mod tests {
                     status: None,
                     model_id: None,
                     group_id: None,
+                    tenant_id: None,
                 },
             )
             .await
@@ -3680,12 +3749,13 @@ mod tests {
                             status, max_tokens, usage_source, created_at,
                             currency, price_input_micros, price_output_micros,
                             price_cache_creation_input_micros, price_cache_read_input_micros,
-                            reserved_micros, matched_group_id, route_selection, route_priority
+                            reserved_micros, matched_group_id, route_selection, route_priority,
+                            tenant_id
                          ) VALUES (
                             $1, $2, 'oidc', $3, 'migration-model',
                             'pending', 100, 'missing', NOW(),
                             'CNY', 100, 200, 0, 0,
-                            10, $4, $5, $6
+                            10, $4, $5, $6, $7
                          )",
                     )
                     .bind(format!("req-{}", Uuid::new_v4()))
@@ -3694,6 +3764,7 @@ mod tests {
                     .bind(matched_group_id)
                     .bind(selection)
                     .bind(priority)
+                    .bind(tenant_id)
                     .execute(&pool)
                     .await
                 }
@@ -3722,6 +3793,492 @@ mod tests {
             .await
             .expect_err("call-referenced group delete blocked");
         assert!(is_foreign_key_violation(&call_delete_error));
+
+        database.cleanup().await;
+    }
+
+    async fn insert_test_tenant(database: &TestDatabase, slug: &str, status: &str) -> Uuid {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tenants (id, slug, name, status, disabled_at, created_at, updated_at)
+             VALUES ($1, $2, $2, $3, CASE WHEN $3 = 'disabled' THEN NOW() ELSE NULL END, NOW(), NOW())
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(slug)
+        .bind(status)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("insert test tenant")
+    }
+
+    fn asset_list_query(tenant_id: Option<Uuid>) -> AssetListQuery {
+        AssetListQuery {
+            page: 1,
+            page_size: 50,
+            query: None,
+            status: None,
+            model_id: None,
+            group_id: None,
+            tenant_id,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn tenant_isolated_create_list_group_and_references() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let service = service(
+            database.store.clone(),
+            Arc::new(RecordingNotifier::default()),
+        );
+        let default_tid = default_tenant_id(&database).await;
+        let tenant_a = insert_test_tenant(&database, "tenant-a-assets", "active").await;
+        let tenant_b = insert_test_tenant(&database, "tenant-b-assets", "active").await;
+        let tenant_off = insert_test_tenant(&database, "tenant-off-assets", "disabled").await;
+        let group_a = create_group(&database, tenant_a, "group-alpha-a").await;
+        let group_b = create_group(&database, tenant_b, "group-beta-b").await;
+
+        let default_model = create(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-shared",
+            model_definition(32_000),
+        )
+        .await;
+        let model_a = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-shared",
+            model_definition(32_000),
+            Some(tenant_a),
+        )
+        .await;
+        let model_b = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Model,
+            "chat-shared",
+            model_definition(32_000),
+            Some(tenant_b),
+        )
+        .await;
+        assert_eq!(default_model.tenant, "default");
+        assert_eq!(model_a.tenant, "tenant-a-assets");
+        assert_eq!(model_b.tenant, "tenant-b-assets");
+        let stored_tenant_a =
+            sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM assets WHERE id = $1")
+                .bind(model_a.id)
+                .fetch_one(&database.store.pool)
+                .await
+                .expect("read model tenant_id");
+        assert_eq!(stored_tenant_a, tenant_a);
+
+        // Same tenant cannot reuse the same name, including default.
+        for target in [None, Some(tenant_a)] {
+            let duplicate = service
+                .create_asset(
+                    &principal,
+                    AssetKind::Model,
+                    "chat-shared".to_owned(),
+                    model_definition(32_000),
+                    target,
+                    "req-dup-same-tenant".to_owned(),
+                )
+                .await;
+            assert_eq!(duplicate.err(), Some(AssetApplicationError::NameConflict));
+        }
+
+        // Missing or disabled tenant_id on create is rejected with NotFound.
+        for target in [Some(Uuid::new_v4()), Some(tenant_off)] {
+            let missing = service
+                .create_asset(
+                    &principal,
+                    AssetKind::Model,
+                    "chat-inactive".to_owned(),
+                    model_definition(32_000),
+                    target,
+                    "req-inactive-tenant".to_owned(),
+                )
+                .await;
+            assert_eq!(missing.err(), Some(AssetApplicationError::NotFound));
+        }
+
+        let default_list = database
+            .store
+            .list_assets(AssetKind::Model, asset_list_query(None))
+            .await
+            .expect("default model list");
+        assert_eq!(default_list.total, 1);
+        assert_eq!(default_list.items[0].id, default_model.id);
+        assert_eq!(default_list.items[0].tenant, "default");
+
+        let explicit_default_list = database
+            .store
+            .list_assets(AssetKind::Model, asset_list_query(Some(default_tid)))
+            .await
+            .expect("explicit default model list");
+        assert_eq!(explicit_default_list.total, 1);
+
+        let tenant_a_list = database
+            .store
+            .list_assets(AssetKind::Model, asset_list_query(Some(tenant_a)))
+            .await
+            .expect("tenant-a model list");
+        assert_eq!(tenant_a_list.total, 1);
+        assert_eq!(tenant_a_list.items[0].id, model_a.id);
+        assert_eq!(tenant_a_list.items[0].tenant, "tenant-a-assets");
+
+        let unknown_list = database
+            .store
+            .list_assets(AssetKind::Model, asset_list_query(Some(Uuid::new_v4())))
+            .await
+            .expect("unknown tenant model list");
+        assert_eq!(unknown_list.total, 0);
+
+        let (provider_def_a, provider_model_a) = provider_definition();
+        let provider_a = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "shared-provider",
+            provider_def_a,
+            Some(tenant_a),
+        )
+        .await;
+        let (provider_def_b, provider_model_b) = provider_definition();
+        let provider_b = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Provider,
+            "shared-provider",
+            provider_def_b,
+            Some(tenant_b),
+        )
+        .await;
+        let channel_a = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "shared-channel",
+            channel_definition(provider_a.id, provider_model_a),
+            Some(tenant_a),
+        )
+        .await;
+        let channel_b = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Channel,
+            "shared-channel",
+            channel_definition(provider_b.id, provider_model_b),
+            Some(tenant_b),
+        )
+        .await;
+        let cm_a = match &channel_a.definition {
+            AssetDefinition::Channel(channel) => channel.models[0].channel_model_id,
+            _ => panic!("channel a"),
+        };
+        let cm_b = match &channel_b.definition {
+            AssetDefinition::Channel(channel) => channel.models[0].channel_model_id,
+            _ => panic!("channel b"),
+        };
+
+        let create_audit_before = audit_count(&database, "asset.create").await;
+
+        // Cross-tenant Route -> Group.
+        let cross_group = service
+            .create_asset(
+                &principal,
+                AssetKind::Route,
+                "cross-group-route".to_owned(),
+                scoped_route_definition(model_a.id, Some(group_b), Some(10), channel_a.id, cm_a, 1),
+                Some(tenant_a),
+                "req-cross-group".to_owned(),
+            )
+            .await;
+        assert!(matches!(
+            cross_group.err(),
+            Some(AssetApplicationError::InvalidDefinition(
+                AssetError::MissingRouteGroup { group_id }
+            )) if group_id == group_b
+        ));
+
+        // Cross-tenant Route -> Channel (and its Provider).
+        let cross_channel = service
+            .create_asset(
+                &principal,
+                AssetKind::Route,
+                "cross-channel-route".to_owned(),
+                scoped_route_definition(model_a.id, None, None, channel_b.id, cm_b, 1),
+                Some(tenant_a),
+                "req-cross-channel".to_owned(),
+            )
+            .await;
+        assert!(matches!(
+            cross_channel.err(),
+            Some(AssetApplicationError::InvalidDefinition(
+                AssetError::AssetTenantMismatch { asset_id }
+            )) if asset_id == channel_b.id
+        ));
+
+        // Cross-tenant Route -> Model.
+        let cross_model = service
+            .create_asset(
+                &principal,
+                AssetKind::Route,
+                "cross-model-route".to_owned(),
+                scoped_route_definition(model_b.id, None, None, channel_a.id, cm_a, 1),
+                Some(tenant_a),
+                "req-cross-model".to_owned(),
+            )
+            .await;
+        assert!(matches!(
+            cross_model.err(),
+            Some(AssetApplicationError::InvalidDefinition(
+                AssetError::AssetTenantMismatch { asset_id }
+            )) if asset_id == model_b.id
+        ));
+
+        // Cross-tenant Channel -> Provider.
+        let cross_channel_provider = service
+            .create_asset(
+                &principal,
+                AssetKind::Channel,
+                "cross-provider-channel".to_owned(),
+                channel_definition(provider_b.id, provider_model_b),
+                Some(tenant_a),
+                "req-cross-provider".to_owned(),
+            )
+            .await;
+        assert!(matches!(
+            cross_channel_provider.err(),
+            Some(AssetApplicationError::InvalidDefinition(
+                AssetError::AssetTenantMismatch { asset_id }
+            )) if asset_id == provider_b.id
+        ));
+
+        // All failed cross-tenant transactions rolled back rows, audits and revision.
+        assert_eq!(
+            audit_count(&database, "asset.create").await,
+            create_audit_before
+        );
+        let leftover = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*)::bigint FROM assets WHERE name IN (
+                'cross-group-route', 'cross-channel-route',
+                'cross-model-route', 'cross-provider-channel'
+             )",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("count rolled-back assets");
+        assert_eq!(leftover, 0);
+
+        // Same-tenant group route in tenant A succeeds and binds tenant A's group.
+        let route_a = create_in_tenant(
+            &service,
+            &principal,
+            AssetKind::Route,
+            "tenant-a-route",
+            scoped_route_definition(model_a.id, Some(group_a), Some(10), channel_a.id, cm_a, 1),
+            Some(tenant_a),
+        )
+        .await;
+        assert_eq!(route_a.tenant, "tenant-a-assets");
+        let routes_a = database
+            .store
+            .list_assets(AssetKind::Route, asset_list_query(Some(tenant_a)))
+            .await
+            .expect("tenant-a route list");
+        assert_eq!(routes_a.total, 1);
+        assert_eq!(routes_a.items[0].tenant, "tenant-a-assets");
+        assert_eq!(
+            routes_a.items[0].route_group_name.as_deref(),
+            Some("group-alpha-a")
+        );
+        let default_routes = database
+            .store
+            .list_assets(AssetKind::Route, asset_list_query(None))
+            .await
+            .expect("default route list");
+        assert_eq!(default_routes.total, 0);
+
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL 18 TIANQI_TEST_DATABASE_URL"]
+    async fn tenant_asset_and_credential_audits_use_target_tenant() {
+        let database = TestDatabase::new().await;
+        let principal = database.actor().await;
+        let service = service(
+            database.store.clone(),
+            Arc::new(RecordingNotifier::default()),
+        );
+        let default_tid = default_tenant_id(&database).await;
+        let tenant_a = insert_test_tenant(&database, "tenant-a-audit", "active").await;
+
+        let model = service
+            .create_asset(
+                &principal,
+                AssetKind::Model,
+                "audit-model-2".to_owned(),
+                model_definition(32_000),
+                Some(tenant_a),
+                "req-tenant-a-model-create".to_owned(),
+            )
+            .await
+            .expect("create tenant-a model")
+            .asset;
+        let default_model = service
+            .create_asset(
+                &principal,
+                AssetKind::Model,
+                "audit-model-default".to_owned(),
+                model_definition(32_000),
+                None,
+                "req-default-model-create".to_owned(),
+            )
+            .await
+            .expect("create default model")
+            .asset;
+        assert_eq!(default_model.tenant, "default");
+
+        let (provider_def, provider_model_id) = provider_definition();
+        let provider = service
+            .create_asset(
+                &principal,
+                AssetKind::Provider,
+                "audit-provider".to_owned(),
+                provider_def,
+                Some(tenant_a),
+                "req-tenant-a-provider-create".to_owned(),
+            )
+            .await
+            .expect("create tenant-a provider")
+            .asset;
+        let channel = service
+            .create_asset(
+                &principal,
+                AssetKind::Channel,
+                "audit-channel".to_owned(),
+                channel_definition(provider.id, provider_model_id),
+                Some(tenant_a),
+                "req-tenant-a-channel-create".to_owned(),
+            )
+            .await
+            .expect("create tenant-a channel")
+            .asset;
+
+        service
+            .update_asset(
+                &principal,
+                AssetKind::Model,
+                model.id,
+                Some("audit-model-renamed".to_owned()),
+                model_definition(32_000),
+                "req-tenant-a-model-update".to_owned(),
+            )
+            .await
+            .expect("rename tenant-a model");
+
+        let AssetDefinition::Channel(mut channel_def) = channel.definition.clone() else {
+            panic!("channel definition");
+        };
+        channel_def.account_label = Some("tenant-a-updated".to_owned());
+        service
+            .update_channel(
+                &principal,
+                channel.id,
+                AssetDefinition::Channel(channel_def),
+                Vec::new(),
+                "req-tenant-a-channel-update".to_owned(),
+            )
+            .await
+            .expect("update tenant-a channel");
+
+        let credential = service
+            .create_channel_credential(
+                &principal,
+                channel.id,
+                "seat-a".to_owned(),
+                "sk-tenant-a-secret".to_owned(),
+                "req-tenant-a-cred-create".to_owned(),
+            )
+            .await
+            .expect("create tenant-a credential")
+            .credential;
+        service
+            .rotate_channel_credential(
+                &principal,
+                channel.id,
+                credential.id,
+                "sk-tenant-a-rotated".to_owned(),
+                "req-tenant-a-cred-rotate".to_owned(),
+            )
+            .await
+            .expect("rotate tenant-a credential");
+        service
+            .disable_channel_credential(
+                &principal,
+                channel.id,
+                credential.id,
+                "req-tenant-a-cred-disable".to_owned(),
+            )
+            .await
+            .expect("disable tenant-a credential");
+        service
+            .disable(
+                &principal,
+                AssetKind::Channel,
+                channel.id,
+                "req-tenant-a-disable".to_owned(),
+            )
+            .await
+            .expect("disable tenant-a channel");
+
+        let non_default_requests = vec![
+            "req-tenant-a-model-create".to_owned(),
+            "req-tenant-a-provider-create".to_owned(),
+            "req-tenant-a-channel-create".to_owned(),
+            "req-tenant-a-model-update".to_owned(),
+            "req-tenant-a-channel-update".to_owned(),
+            "req-tenant-a-cred-create".to_owned(),
+            "req-tenant-a-cred-rotate".to_owned(),
+            "req-tenant-a-cred-disable".to_owned(),
+            "req-tenant-a-disable".to_owned(),
+        ];
+        let in_tenant_a = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*)::bigint FROM audit_events
+             WHERE tenant_id = $1 AND request_id = ANY($2)",
+        )
+        .bind(tenant_a)
+        .bind(&non_default_requests)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("count tenant-a audit events");
+        assert_eq!(in_tenant_a, non_default_requests.len() as i64);
+
+        let leaked_to_default = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*)::bigint FROM audit_events
+             WHERE tenant_id = $1 AND request_id = ANY($2)",
+        )
+        .bind(default_tid)
+        .bind(&non_default_requests)
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("count non-default audit events leaked to default");
+        assert_eq!(leaked_to_default, 0);
+
+        let default_audit_tenant = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tenant_id FROM audit_events
+             WHERE event_type = 'asset.create' AND request_id = 'req-default-model-create'",
+        )
+        .fetch_one(&database.store.pool)
+        .await
+        .expect("default model audit tenant");
+        assert_eq!(default_audit_tenant, Some(default_tid));
 
         database.cleanup().await;
     }

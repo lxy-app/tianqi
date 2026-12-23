@@ -1,4 +1,8 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -81,12 +85,38 @@ impl McpRestExecutor for EchoExecutor {
 
 struct TestExecutionStore;
 
-struct FakeMcpControlStore;
+struct FakeMcpControlStore {
+    rest_apis: Mutex<Vec<(Option<Uuid>, McpRestApiView)>>,
+    tools: Mutex<Vec<(Option<Uuid>, McpToolView)>>,
+    services: Mutex<Vec<(Option<Uuid>, McpServiceView)>>,
+    policies: Mutex<BTreeMap<Option<Uuid>, McpPolicyReleaseView>>,
+}
+
+impl Default for FakeMcpControlStore {
+    fn default() -> Self {
+        Self {
+            rest_apis: Mutex::new(vec![(None, rest_api_view())]),
+            tools: Mutex::new(Vec::new()),
+            services: Mutex::new(Vec::new()),
+            policies: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
 
 #[async_trait]
 impl McpControlStore for FakeMcpControlStore {
-    async fn list_rest_apis(&self) -> Result<Vec<McpRestApiView>, McpError> {
-        Ok(vec![rest_api_view()])
+    async fn list_rest_apis(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Vec<McpRestApiView>, McpError> {
+        Ok(self
+            .rest_apis
+            .lock()
+            .expect("rest_apis")
+            .iter()
+            .filter(|(owner, _)| *owner == tenant_id)
+            .map(|(_, view)| view.clone())
+            .collect())
     }
 
     async fn create_rest_api(
@@ -95,17 +125,23 @@ impl McpControlStore for FakeMcpControlStore {
         _: String,
         name: String,
         base_url: McpRestBaseUrl,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpRestApiView, McpError> {
-        Ok(McpRestApiView {
-            id: Uuid::from_u128(0x3501),
+        let view = McpRestApiView {
+            id: Uuid::new_v4(),
             name,
             base_url,
             disabled: false,
             created_at: now,
             updated_at: now,
             operations: Vec::new(),
-        })
+        };
+        self.rest_apis
+            .lock()
+            .expect("rest_apis")
+            .push((tenant_id, view.clone()));
+        Ok(view)
     }
 
     async fn disable_rest_api(
@@ -148,18 +184,38 @@ impl McpControlStore for FakeMcpControlStore {
         })
     }
 
-    async fn list_tools(&self) -> Result<Vec<McpToolView>, McpError> {
-        Ok(Vec::new())
+    async fn list_tools(&self, tenant_id: Option<Uuid>) -> Result<Vec<McpToolView>, McpError> {
+        Ok(self
+            .tools
+            .lock()
+            .expect("tools")
+            .iter()
+            .filter(|(owner, _)| *owner == tenant_id)
+            .map(|(_, view)| view.clone())
+            .collect())
     }
 
     async fn create_tool(
         &self,
         _: Uuid,
         _: String,
-        _: String,
-        _: OffsetDateTime,
+        name: String,
+        tenant_id: Option<Uuid>,
+        now: OffsetDateTime,
     ) -> Result<McpToolView, McpError> {
-        Err(McpError::StoreUnavailable)
+        let view = McpToolView {
+            id: Uuid::new_v4(),
+            name,
+            disabled: false,
+            created_at: now,
+            updated_at: now,
+            versions: Vec::new(),
+        };
+        self.tools
+            .lock()
+            .expect("tools")
+            .push((tenant_id, view.clone()));
+        Ok(view)
     }
 
     async fn create_tool_version(
@@ -204,18 +260,42 @@ impl McpControlStore for FakeMcpControlStore {
         Err(McpError::StoreUnavailable)
     }
 
-    async fn list_services(&self) -> Result<Vec<McpServiceView>, McpError> {
-        Ok(Vec::new())
+    async fn list_services(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Vec<McpServiceView>, McpError> {
+        Ok(self
+            .services
+            .lock()
+            .expect("services")
+            .iter()
+            .filter(|(owner, _)| *owner == tenant_id)
+            .map(|(_, view)| view.clone())
+            .collect())
     }
 
     async fn create_service(
         &self,
         _: Uuid,
         _: String,
-        _: String,
-        _: OffsetDateTime,
+        name: String,
+        tenant_id: Option<Uuid>,
+        now: OffsetDateTime,
     ) -> Result<McpServiceView, McpError> {
-        Err(McpError::StoreUnavailable)
+        let view = McpServiceView {
+            id: Uuid::new_v4(),
+            name,
+            disabled: false,
+            current_release_id: None,
+            created_at: now,
+            updated_at: now,
+            versions: Vec::new(),
+        };
+        self.services
+            .lock()
+            .expect("services")
+            .push((tenant_id, view.clone()));
+        Ok(view)
     }
 
     async fn create_service_version(
@@ -260,8 +340,16 @@ impl McpControlStore for FakeMcpControlStore {
         Err(McpError::StoreUnavailable)
     }
 
-    async fn current_policy(&self) -> Result<Option<McpPolicyReleaseView>, McpError> {
-        Ok(None)
+    async fn current_policy(
+        &self,
+        tenant_id: Option<Uuid>,
+    ) -> Result<Option<McpPolicyReleaseView>, McpError> {
+        Ok(self
+            .policies
+            .lock()
+            .expect("policies")
+            .get(&tenant_id)
+            .cloned())
     }
 
     async fn publish_policy(
@@ -269,14 +357,21 @@ impl McpControlStore for FakeMcpControlStore {
         _: Uuid,
         _: String,
         rules: Vec<crate::domain::policy::McpPolicyRule>,
+        tenant_id: Option<Uuid>,
         now: OffsetDateTime,
     ) -> Result<McpPolicyReleaseView, McpError> {
-        Ok(McpPolicyReleaseView {
-            id: Uuid::from_u128(0x3503),
-            version: 7,
+        let mut policies = self.policies.lock().expect("policies");
+        let version = policies
+            .get(&tenant_id)
+            .map_or(7, |previous| previous.version + 1);
+        let view = McpPolicyReleaseView {
+            id: Uuid::new_v4(),
+            version,
             published_at: now,
             rules,
-        })
+        };
+        policies.insert(tenant_id, view.clone());
+        Ok(view)
     }
 }
 
@@ -313,7 +408,7 @@ fn rest_api_view() -> McpRestApiView {
 pub async fn authenticated_mcp_admin_state(roles: &[&str]) -> (AppState, String) {
     let (state, token) = super::authenticated_state(roles);
     let control = McpControlService::new(
-        Arc::new(FakeMcpControlStore),
+        Arc::new(FakeMcpControlStore::default()),
         Arc::new(AcceptMcpTargets),
         Arc::new(AcceptMcpNotifier),
     );
@@ -366,6 +461,7 @@ pub(crate) fn snapshot_data(policy: Option<McpPolicyRelease>) -> SnapshotData {
     };
     SnapshotData {
         revision: 1,
+        tenants: vec!["default".to_owned()],
         assets: Vec::new(),
         mcp: McpSnapshotData {
             rest_apis: vec![McpSnapshotRestApi {
@@ -411,7 +507,9 @@ pub(crate) fn snapshot_data(policy: Option<McpPolicyRelease>) -> SnapshotData {
                     }],
                 }),
             }],
-            policy,
+            policies: policy
+                .map(|policy| BTreeMap::from([("default".to_owned(), policy)]))
+                .unwrap_or_default(),
         },
     }
 }

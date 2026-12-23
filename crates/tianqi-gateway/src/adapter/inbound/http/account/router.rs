@@ -24,6 +24,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api-keys/{id}/revoke", post(handler::revoke_api_key))
         .route("/quota", get(handler::get_quota))
         .route("/usage", get(handler::list_usage))
+        .route("/usage/summary", get(handler::get_account_usage_summary))
         .layer(middleware::from_fn_with_state(state, authenticate_user))
         .layer(middleware::from_fn(no_store))
 }

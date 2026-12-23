@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use time::OffsetDateTime;
 
-use super::{NewAuditEvent, PostgresStore, insert_audit_event};
+use super::{NewAuditEvent, PostgresStore, insert_audit_event_for_tenant};
 use crate::application::asset::{DiscoveryAudit, DiscoveryAuditStore, DiscoveryError};
 
 #[async_trait]
@@ -32,7 +32,15 @@ impl DiscoveryAuditStore for PostgresStore {
         if let Some(truncated) = audit.truncated {
             details.insert("truncated".to_owned(), truncated.into());
         }
-        insert_audit_event(
+        let tenant_id = sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT tenant_id FROM assets WHERE id = $1 AND kind = 'channel'",
+        )
+        .bind(audit.channel_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| DiscoveryError::StoreUnavailable)?
+        .ok_or(DiscoveryError::StoreUnavailable)?;
+        insert_audit_event_for_tenant(
             &self.pool,
             NewAuditEvent {
                 event_type: "channel.model_discovery",
@@ -43,6 +51,7 @@ impl DiscoveryAuditStore for PostgresStore {
                 occurred_at: OffsetDateTime::now_utc(),
                 details,
             },
+            tenant_id,
         )
         .await
         .map_err(|_| DiscoveryError::StoreUnavailable)

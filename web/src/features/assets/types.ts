@@ -35,10 +35,21 @@ export type ChannelCredentialList =
 export type ChannelCredentialMutation =
   components['schemas']['ChannelCredentialMutationResponse'];
 
-export type CreateModelRequest = components['schemas']['CreateModelRequest'];
-export type CreateProviderRequest = components['schemas']['CreateProviderRequest'];
-export type CreateChannelRequest = components['schemas']['CreateChannelRequest'];
-export type CreateRouteRequest = components['schemas']['CreateRouteRequest'];
+// Optional tenant_id until generated.ts is regenerated from updated OpenAPI.
+type TenantScopedCreate<T> = T & { tenant_id?: string };
+
+export type CreateModelRequest = TenantScopedCreate<
+  components['schemas']['CreateModelRequest']
+>;
+export type CreateProviderRequest = TenantScopedCreate<
+  components['schemas']['CreateProviderRequest']
+>;
+export type CreateChannelRequest = TenantScopedCreate<
+  components['schemas']['CreateChannelRequest']
+>;
+export type CreateRouteRequest = TenantScopedCreate<
+  components['schemas']['CreateRouteRequest']
+>;
 export type UpdateModelRequest = components['schemas']['UpdateModelRequest'];
 export type UpdateProviderRequest = components['schemas']['UpdateProviderRequest'];
 export type UpdateChannelRequest = components['schemas']['UpdateChannelRequest'];
@@ -66,6 +77,7 @@ export interface AssetListQuery {
   status?: AssetStatus;
   model_id?: string;
   group_id?: string;
+  tenant_id?: string;
 }
 
 export function isModelDefinition(

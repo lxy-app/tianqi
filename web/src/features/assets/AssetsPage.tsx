@@ -17,6 +17,8 @@ import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { useSession } from '../auth/session-context';
 import { useGroupsQuery } from '../governance/queries';
+import { TenantScopeSelect } from '../tenant-scope/TenantScopeSelect';
+import { useTenantScope } from '../tenant-scope/useTenantScope';
 import { AssetFormModal } from './AssetFormModal';
 import { SnapshotStatusCard } from './SnapshotStatusCard';
 import {
@@ -90,9 +92,14 @@ const columns: TableProps<AssetSummary>['columns'] = [
 interface AssetListViewProps {
   kind: AssetKind;
   canFilterGroups: boolean;
+  tenantId?: string;
 }
 
-function AssetListView({ kind, canFilterGroups }: AssetListViewProps) {
+function AssetListView({
+  kind,
+  canFilterGroups,
+  tenantId,
+}: AssetListViewProps) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState('');
@@ -101,8 +108,11 @@ function AssetListView({ kind, canFilterGroups }: AssetListViewProps) {
   const [modelId, setModelId] = useState<string>();
   const [groupId, setGroupId] = useState<string>();
   const config = assetKindConfigs[kind];
-  const modelsQuery = useAllModelsQuery(kind === 'route');
-  const groupsQuery = useGroupsQuery(kind === 'route' && canFilterGroups);
+  const modelsQuery = useAllModelsQuery(kind === 'route', tenantId);
+  const groupsQuery = useGroupsQuery(
+    kind === 'route' && canFilterGroups,
+    tenantId,
+  );
   const { data, isPending, isError, error, isFetching, refetch } =
     useAssetsQuery(kind, {
       page,
@@ -111,6 +121,7 @@ function AssetListView({ kind, canFilterGroups }: AssetListViewProps) {
       status,
       model_id: kind === 'route' ? modelId : undefined,
       group_id: kind === 'route' && canFilterGroups ? groupId : undefined,
+      tenant_id: tenantId,
     });
 
   if (isPending) {
@@ -234,15 +245,19 @@ export function AssetsPage() {
   const { user } = useSession();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const scope = useTenantScope();
   const tab = searchParams.get('tab') ?? '';
   const activeKind: AssetKind = isAssetKind(tab) ? tab : 'model';
   const [createKind, setCreateKind] = useState<AssetKind | null>(null);
-  const [createdAsset, setCreatedAsset] = useState<Asset | null>(null);
+  const [createdAsset, setCreatedAsset] = useState<{
+    asset: Asset;
+    scopeKey: string;
+  } | null>(null);
   const canCreate = user.roles.includes('platform_admin');
 
   const handleCreateSuccess = async (response: AssetMutationResponse) => {
     setCreateKind(null);
-    setCreatedAsset(response.asset);
+    setCreatedAsset({ asset: response.asset, scopeKey: scope.scopeKey });
     await invalidateAssetQueries(
       queryClient,
       response.asset.kind,
@@ -254,23 +269,23 @@ export function AssetsPage() {
     <div className="assets-page">
       <SnapshotStatusCard />
 
-      {createdAsset && (
+      {createdAsset && createdAsset.scopeKey === scope.scopeKey ? (
         <Alert
           type="success"
           showIcon
           closable
           title="已保存并生效"
-          description={`${assetKindConfigs[createdAsset.kind].title}「${createdAsset.name}」已保存。本实例将按通知与周期机制刷新快照。`}
+          description={`${assetKindConfigs[createdAsset.asset.kind].title}「${createdAsset.asset.name}」已保存。本实例将按通知与周期机制刷新快照。`}
           action={
             <Link
-              to={`/admin/assets/${createdAsset.kind}/${encodeURIComponent(createdAsset.id)}`}
+              to={`/admin/assets/${createdAsset.asset.kind}/${encodeURIComponent(createdAsset.asset.id)}`}
             >
               <Button size="small">查看详情</Button>
             </Link>
           }
           onClose={() => setCreatedAsset(null)}
         />
-      )}
+      ) : null}
 
       <Card
         title="资产管理"
@@ -293,6 +308,8 @@ export function AssetsPage() {
           />
         )}
 
+        <TenantScopeSelect style={{ marginBottom: 16 }} />
+
         <Tabs
           activeKey={activeKind}
           onChange={(key) => {
@@ -306,7 +323,12 @@ export function AssetsPage() {
             key: kind,
             label: assetKindConfigs[kind].title,
             children: (
-              <AssetListView kind={kind} canFilterGroups={canCreate} />
+              <AssetListView
+                key={`${kind}:${scope.scopeKey}`}
+                kind={kind}
+                canFilterGroups={canCreate}
+                tenantId={scope.tenantId}
+              />
             ),
           }))}
         />
@@ -317,6 +339,7 @@ export function AssetsPage() {
           kind={createKind}
           open={true}
           mode="create"
+          tenantId={scope.tenantId}
           onClose={() => setCreateKind(null)}
           onSuccess={handleCreateSuccess}
         />

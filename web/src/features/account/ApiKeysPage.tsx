@@ -20,6 +20,7 @@ import { ApiErrorState } from '../../shared/components/ApiErrorState';
 import { DateTimeText } from '../../shared/components/DateTimeText';
 import { CopyButton } from './CopyButton';
 import { createApiKey, revokeApiKey } from './api';
+import { disambiguateGroupLabels } from '../governance/groupLabels';
 import { expiryToRfc3339 } from './apiKeyExpiry';
 import type { ExpiryValue } from './apiKeyExpiry';
 import {
@@ -82,6 +83,9 @@ function CreateApiKeyModal({ onCreated, onCancel }: CreateApiKeyModalProps) {
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
   const routeGroupsQuery = useApiKeyRouteGroupsQuery();
+  const routeGroupLabels = disambiguateGroupLabels(
+    routeGroupsQuery.data?.items ?? [],
+  );
 
   const submit = async () => {
     if (pending) return;
@@ -198,7 +202,7 @@ function CreateApiKeyModal({ onCreated, onCancel }: CreateApiKeyModalProps) {
                 <Radio value="">跟随我的用户组规则</Radio>
                 {(routeGroupsQuery.data?.items ?? []).map((group) => (
                   <Radio key={group.id} value={group.id}>
-                    {group.name}
+                    {routeGroupLabels.get(group.id) ?? group.name}
                   </Radio>
                 ))}
               </Radio.Group>

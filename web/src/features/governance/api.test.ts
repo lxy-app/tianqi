@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '../../test/http';
 import {
+  createGroup,
   getTenantApiKeyPolicy,
+  getScopedTenantApiKeyPolicy,
   listGroups,
   listRouteSummaries,
   replaceGroupModels,
+  setScopedTenantApiKeyPolicy,
   setTenantApiKeyPolicy,
 } from './api';
 
@@ -77,5 +80,48 @@ describe('governance api', () => {
     expect(parsed.searchParams.has('status')).toBe(false);
     expect(parsed.searchParams.has('group_id')).toBe(false);
     expect(init?.method ?? 'GET').toBe('GET');
+  });
+
+  it('passes tenant_id to scoped groups, create group, routes and tenant policy endpoints', async () => {
+    const tenantId = 'tenant-b-uuid';
+    const listFetch = stubFetch({ items: [] });
+    await listGroups(undefined, tenantId);
+    expect(listFetch.mock.calls[0]?.[0]).toBe(
+      `/api/admin/v1/groups?tenant_id=${tenantId}`,
+    );
+
+    const createFetch = stubFetch({ id: 'g1', name: '新组' });
+    await createGroup('新组', tenantId);
+    expect(createFetch.mock.calls[0]?.[0]).toBe('/api/admin/v1/groups');
+    expect(
+      JSON.parse(String(createFetch.mock.calls[0]?.[1]?.body)),
+    ).toEqual({ name: '新组', tenant_id: tenantId });
+
+    const routeFetch = stubFetch({
+      items: [],
+      page: 1,
+      page_size: 100,
+      total: 0,
+    });
+    await listRouteSummaries(undefined, tenantId);
+    const routeUrl = new URL(
+      String(routeFetch.mock.calls[0]?.[0]),
+      'http://localhost',
+    );
+    expect(routeUrl.searchParams.get('tenant_id')).toBe(tenantId);
+
+    const getPolicyFetch = stubFetch({ enabled: false });
+    await getScopedTenantApiKeyPolicy(tenantId);
+    expect(getPolicyFetch.mock.calls[0]?.[0]).toBe(
+      `/api/admin/v1/tenants/${tenantId}/api-key-policy`,
+    );
+    const setPolicyFetch = stubFetch({ enabled: true });
+    await setScopedTenantApiKeyPolicy(tenantId, true);
+    expect(setPolicyFetch.mock.calls[0]?.[0]).toBe(
+      `/api/admin/v1/tenants/${tenantId}/api-key-policy`,
+    );
+    expect(
+      JSON.parse(String(setPolicyFetch.mock.calls[0]?.[1]?.body)),
+    ).toEqual({ enabled: true });
   });
 });

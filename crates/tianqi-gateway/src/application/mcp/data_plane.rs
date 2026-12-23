@@ -18,7 +18,7 @@ use crate::{
         identity::User,
         mcp::{McpInputSchema, McpRestBaseUrl, McpRestOperationDefinition},
         policy::{McpAction, authorize},
-        snapshot::AssetSnapshot,
+        snapshot::McpSnapshot,
     },
 };
 
@@ -60,8 +60,13 @@ impl McpDataPlaneService {
         user: &User,
         service_name: &str,
     ) -> Result<(), McpError> {
-        let snapshot = self.snapshot.current().map_err(map_snapshot_error)?;
-        let mcp = snapshot.mcp();
+        let snapshot = self
+            .snapshot
+            .current_for_tenant(&user.tenant)
+            .map_err(map_snapshot_error)?;
+        let mcp = snapshot
+            .mcp_for_tenant(&user.tenant)
+            .ok_or(McpError::SnapshotUnavailable)?;
         let service = mcp
             .service_by_name(service_name)
             .ok_or(McpError::ToolUnavailable)?;
@@ -86,8 +91,13 @@ impl McpDataPlaneService {
         user: &User,
         service_name: &str,
     ) -> Result<Vec<McpToolDescriptor>, McpError> {
-        let snapshot = self.snapshot.current().map_err(map_snapshot_error)?;
-        let mcp = snapshot.mcp();
+        let snapshot = self
+            .snapshot
+            .current_for_tenant(&user.tenant)
+            .map_err(map_snapshot_error)?;
+        let mcp = snapshot
+            .mcp_for_tenant(&user.tenant)
+            .ok_or(McpError::SnapshotUnavailable)?;
         let service = mcp
             .service_by_name(service_name)
             .ok_or(McpError::ToolUnavailable)?;
@@ -158,8 +168,14 @@ impl McpDataPlaneService {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<McpInvocationResult, McpError> {
-        let snapshot = self.snapshot.current().map_err(map_snapshot_error)?;
-        let target = resolve_tool(&snapshot, &principal.user, service_name, tool_name)?;
+        let snapshot = self
+            .snapshot
+            .current_for_tenant(&principal.user.tenant)
+            .map_err(map_snapshot_error)?;
+        let mcp = snapshot
+            .mcp_for_tenant(&principal.user.tenant)
+            .ok_or(McpError::SnapshotUnavailable)?;
+        let target = resolve_tool(mcp, &principal.user, service_name, tool_name)?;
         let arguments = target
             .input_schema
             .validate_arguments(arguments)
@@ -279,12 +295,11 @@ impl McpDataPlaneService {
 }
 
 fn resolve_tool(
-    snapshot: &AssetSnapshot,
+    mcp: &McpSnapshot,
     user: &User,
     service_name: &str,
     public_name: &str,
 ) -> Result<ResolvedTool, McpError> {
-    let mcp = snapshot.mcp();
     let service = mcp
         .service_by_name(service_name)
         .ok_or(McpError::ToolUnavailable)?;
@@ -809,5 +824,520 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["invoice.query"]
         );
+    }
+
+    struct TenantMcpIds {
+        service_id: Uuid,
+        service_release_id: Uuid,
+        tool_version_id: Uuid,
+        policy_release_id: Uuid,
+    }
+
+    fn tenant_mcp_part(
+        tenant: &str,
+        base: u128,
+        service_name: &str,
+        base_url: &str,
+    ) -> (crate::domain::snapshot::SnapshotData, TenantMcpIds) {
+        let mut part = snapshot_data(None);
+        let ids = TenantMcpIds {
+            service_id: Uuid::from_u128(base + 10),
+            service_release_id: Uuid::from_u128(base + 11),
+            tool_version_id: Uuid::from_u128(base + 12),
+            policy_release_id: Uuid::from_u128(base + 13),
+        };
+        let rest_api_id = Uuid::from_u128(base + 1);
+        let operation_id = Uuid::from_u128(base + 2);
+        let tool_id = Uuid::from_u128(base + 3);
+
+        let api = &mut part.mcp.rest_apis[0];
+        api.id = rest_api_id;
+        api.tenant = tenant.to_owned();
+        api.base_url = McpRestBaseUrl::parse(base_url).expect("valid base URL");
+
+        let operation = &mut part.mcp.operations[0];
+        operation.id = operation_id;
+        operation.rest_api_id = rest_api_id;
+
+        let tool = &mut part.mcp.tools[0];
+        tool.id = tool_id;
+        tool.tenant = tenant.to_owned();
+
+        let version = &mut part.mcp.tool_versions[0];
+        version.id = ids.tool_version_id;
+        version.tool_id = tool_id;
+        version.definition.rest_operation_id = operation_id;
+
+        let service = &mut part.mcp.services[0];
+        service.id = ids.service_id;
+        service.tenant = tenant.to_owned();
+        service.name = service_name.to_owned();
+        let release = service.current_release.as_mut().expect("service release");
+        release.id = ids.service_release_id;
+        release.exposures[0].tool_id = tool_id;
+        release.exposures[0].tool_version_id = ids.tool_version_id;
+
+        part.mcp.policies.clear();
+        part.tenants = vec![tenant.to_owned()];
+        (part, ids)
+    }
+
+    fn merge_mcp_parts(
+        mut left: crate::domain::snapshot::SnapshotData,
+        right: crate::domain::snapshot::SnapshotData,
+    ) -> crate::domain::snapshot::SnapshotData {
+        for slug in right.tenants {
+            if !left.tenants.contains(&slug) {
+                left.tenants.push(slug);
+            }
+        }
+        left.mcp.rest_apis.extend(right.mcp.rest_apis);
+        left.mcp.operations.extend(right.mcp.operations);
+        left.mcp.tools.extend(right.mcp.tools);
+        left.mcp.tool_versions.extend(right.mcp.tool_versions);
+        left.mcp.services.extend(right.mcp.services);
+        for (slug, policy) in right.mcp.policies {
+            left.mcp.policies.insert(slug, policy);
+        }
+        left
+    }
+
+    fn allow_tenant_policy(ids: &TenantMcpIds, group_id: Uuid) -> McpPolicyRelease {
+        McpPolicyRelease {
+            id: ids.policy_release_id,
+            version: 1,
+            rules: vec![
+                McpPolicyRule {
+                    group_id,
+                    service_id: ids.service_id,
+                    tool_version_id: None,
+                    action: McpAction::ServiceUse,
+                    effect: McpPolicyEffect::Allow,
+                },
+                McpPolicyRule {
+                    group_id,
+                    service_id: ids.service_id,
+                    tool_version_id: Some(ids.tool_version_id),
+                    action: McpAction::ToolDiscover,
+                    effect: McpPolicyEffect::Allow,
+                },
+                McpPolicyRule {
+                    group_id,
+                    service_id: ids.service_id,
+                    tool_version_id: Some(ids.tool_version_id),
+                    action: McpAction::ToolInvoke,
+                    effect: McpPolicyEffect::Allow,
+                },
+            ],
+        }
+    }
+
+    fn principal_in_tenant(tenant: &str, group_ids: Vec<Uuid>) -> DataPlanePrincipal {
+        let mut principal = principal(group_ids);
+        principal.user.tenant = tenant.to_owned();
+        principal
+    }
+
+    #[tokio::test]
+    async fn same_named_services_use_callers_tenant_policy_release_and_targets() {
+        let group_d = Uuid::from_u128(0xd101);
+        let group_b = Uuid::from_u128(0xb101);
+        let (default_part, default_ids) = tenant_mcp_part(
+            "default",
+            0x910_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://default-erp.example.test",
+        );
+        let (tenant_b_part, b_ids) = tenant_mcp_part(
+            "tenant-b",
+            0x920_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://tenant-b-erp.example.test",
+        );
+        let policy_d = allow_tenant_policy(&default_ids, group_d);
+        let policy_b = allow_tenant_policy(&b_ids, group_b);
+        let mut data = merge_mcp_parts(default_part, tenant_b_part);
+        data.mcp.policies.insert("default".to_owned(), policy_d);
+        data.mcp.policies.insert("tenant-b".to_owned(), policy_b);
+
+        let fixture = fixture_from_snapshot(data, success_response(), false).await;
+        let default_principal = principal_in_tenant("default", vec![group_d]);
+        let b_principal = principal_in_tenant("tenant-b", vec![group_b]);
+
+        fixture
+            .service
+            .authorize_service(&default_principal.user, MCP_TEST_SERVICE_NAME)
+            .await
+            .expect("default service authorized");
+        assert_eq!(
+            fixture
+                .service
+                .list_tools(&default_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .expect("default tools")
+                .len(),
+            1
+        );
+        fixture
+            .service
+            .invoke(
+                &default_principal,
+                "req-d".to_owned(),
+                MCP_TEST_SERVICE_NAME,
+                "invoice.query",
+                &arguments(json!({"id": 1})),
+            )
+            .await
+            .expect("default invoke");
+
+        fixture
+            .service
+            .authorize_service(&b_principal.user, MCP_TEST_SERVICE_NAME)
+            .await
+            .expect("tenant-b service authorized");
+        fixture
+            .service
+            .invoke(
+                &b_principal,
+                "req-b".to_owned(),
+                MCP_TEST_SERVICE_NAME,
+                "invoice.query",
+                &arguments(json!({"id": 2})),
+            )
+            .await
+            .expect("tenant-b invoke");
+
+        // Holding default's group UUID does not grant access to tenant-b's service release.
+        let cross_principal = principal_in_tenant("tenant-b", vec![group_d]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&cross_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::Denied)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .invoke(
+                    &cross_principal,
+                    "req-cross".to_owned(),
+                    MCP_TEST_SERVICE_NAME,
+                    "invoice.query",
+                    &arguments(json!({"id": 3})),
+                )
+                .await
+                .err(),
+            Some(McpError::Denied)
+        );
+
+        let executions = fixture.executions.lock().expect("executions");
+        assert_eq!(executions.begins.len(), 2);
+        assert_eq!(executions.begins[0].service_id, default_ids.service_id);
+        assert_eq!(
+            executions.begins[0].service_release_id,
+            default_ids.service_release_id
+        );
+        assert_eq!(
+            executions.begins[0].policy_release_id,
+            Some(default_ids.policy_release_id)
+        );
+        assert_eq!(executions.begins[1].service_id, b_ids.service_id);
+        assert_eq!(
+            executions.begins[1].service_release_id,
+            b_ids.service_release_id
+        );
+        assert_eq!(
+            executions.begins[1].policy_release_id,
+            Some(b_ids.policy_release_id)
+        );
+        drop(executions);
+
+        let calls = fixture.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].base_url.as_str(), calls[1].base_url.as_str());
+    }
+
+    #[tokio::test]
+    async fn missing_tenant_policy_denies_without_inheriting_default_policy() {
+        let group_d = Uuid::from_u128(0xd102);
+        let group_b = Uuid::from_u128(0xb102);
+        let (default_part, default_ids) = tenant_mcp_part(
+            "default",
+            0x930_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://default-erp.example.test",
+        );
+        let (tenant_b_part, _b_ids) = tenant_mcp_part(
+            "tenant-b",
+            0x940_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://tenant-b-erp.example.test",
+        );
+        let policy_d = allow_tenant_policy(&default_ids, group_d);
+        let mut data = merge_mcp_parts(default_part, tenant_b_part);
+        data.mcp.policies.insert("default".to_owned(), policy_d);
+
+        let fixture = fixture_from_snapshot(data, success_response(), false).await;
+        // Even with the group that default's policy allows, tenant-b has no policy -> deny.
+        let b_principal = principal_in_tenant("tenant-b", vec![group_d, group_b]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&b_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::Denied)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .list_tools(&b_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::Denied)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .invoke(
+                    &b_principal,
+                    "req-no-policy".to_owned(),
+                    MCP_TEST_SERVICE_NAME,
+                    "invoice.query",
+                    &arguments(json!({"id": 1})),
+                )
+                .await
+                .err(),
+            Some(McpError::Denied)
+        );
+        assert!(fixture.calls.lock().expect("calls").is_empty());
+        assert!(
+            fixture
+                .executions
+                .lock()
+                .expect("executions")
+                .begins
+                .is_empty()
+        );
+
+        let default_principal = principal_in_tenant("default", vec![group_d]);
+        fixture
+            .service
+            .authorize_service(&default_principal.user, MCP_TEST_SERVICE_NAME)
+            .await
+            .expect("default still has its own policy");
+    }
+
+    #[tokio::test]
+    async fn services_from_another_tenant_are_unavailable_not_resolved_cross_tenant() {
+        let group_d = Uuid::from_u128(0xd103);
+        let group_b = Uuid::from_u128(0xb103);
+        let (default_part, default_ids) = tenant_mcp_part(
+            "default",
+            0x950_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://default-erp.example.test",
+        );
+        let (tenant_b_part, b_ids) = tenant_mcp_part(
+            "tenant-b",
+            0x960_000,
+            "b-only-service",
+            "https://tenant-b-erp.example.test",
+        );
+        let policy_d = allow_tenant_policy(&default_ids, group_d);
+        let policy_b = allow_tenant_policy(&b_ids, group_b);
+        let mut data = merge_mcp_parts(default_part, tenant_b_part);
+        data.mcp.policies.insert("default".to_owned(), policy_d);
+        data.mcp.policies.insert("tenant-b".to_owned(), policy_b);
+
+        let fixture = fixture_from_snapshot(data, success_response(), false).await;
+        let default_principal = principal_in_tenant("default", vec![group_d]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&default_principal.user, "b-only-service")
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+
+        // B does not expose "erp" itself, so B cannot reach default's "erp".
+        let b_principal = principal_in_tenant("tenant-b", vec![group_b]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&b_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .invoke(
+                    &b_principal,
+                    "req-other-svc".to_owned(),
+                    MCP_TEST_SERVICE_NAME,
+                    "invoice.query",
+                    &arguments(json!({"id": 1})),
+                )
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+        assert!(fixture.calls.lock().expect("calls").is_empty());
+    }
+
+    #[tokio::test]
+    async fn declared_empty_tenant_is_tool_unavailable_while_unknown_tenant_is_unavailable() {
+        let group_d = Uuid::from_u128(0xd104);
+        let (mut default_part, default_ids) = tenant_mcp_part(
+            "default",
+            0x970_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://default-erp.example.test",
+        );
+        let policy_d = allow_tenant_policy(&default_ids, group_d);
+        default_part
+            .mcp
+            .policies
+            .insert("default".to_owned(), policy_d);
+        default_part.tenants.push("tenant-empty".to_owned());
+
+        let fixture = fixture_from_snapshot(default_part, success_response(), false).await;
+        let empty_principal = principal_in_tenant("tenant-empty", vec![group_d]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&empty_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .invoke(
+                    &empty_principal,
+                    "req-empty".to_owned(),
+                    MCP_TEST_SERVICE_NAME,
+                    "invoice.query",
+                    &arguments(json!({"id": 1})),
+                )
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+
+        let undeclared = principal_in_tenant("tenant-not-in-loader", vec![group_d]);
+        assert_eq!(
+            fixture
+                .service
+                .authorize_service(&undeclared.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::SnapshotUnavailable)
+        );
+        assert!(fixture.calls.lock().expect("calls").is_empty());
+        assert!(
+            fixture
+                .executions
+                .lock()
+                .expect("executions")
+                .begins
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_tenant_b_assets_do_not_disable_same_named_default_service() {
+        let group_d = Uuid::from_u128(0xd105);
+        let group_b = Uuid::from_u128(0xb105);
+        let (default_part, default_ids) = tenant_mcp_part(
+            "default",
+            0x980_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://default-erp.example.test",
+        );
+        let (tenant_b_part, b_ids) = tenant_mcp_part(
+            "tenant-b",
+            0x990_000,
+            MCP_TEST_SERVICE_NAME,
+            "https://tenant-b-erp.example.test",
+        );
+        let policy_d = allow_tenant_policy(&default_ids, group_d);
+        let policy_b = allow_tenant_policy(&b_ids, group_b);
+        let mut data = merge_mcp_parts(default_part, tenant_b_part);
+        data.mcp.policies.insert("default".to_owned(), policy_d);
+        data.mcp.policies.insert("tenant-b".to_owned(), policy_b);
+
+        let mut disabled_tool = data.clone();
+        disabled_tool
+            .mcp
+            .tools
+            .iter_mut()
+            .find(|tool| tool.tenant == "tenant-b")
+            .expect("tenant-b tool")
+            .disabled = true;
+        let tool_fixture = fixture_from_snapshot(disabled_tool, success_response(), false).await;
+        let default_principal = principal_in_tenant("default", vec![group_d]);
+        let b_principal = principal_in_tenant("tenant-b", vec![group_b]);
+        assert!(
+            tool_fixture
+                .service
+                .list_tools(&b_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .expect("b list")
+                .is_empty()
+        );
+        assert_eq!(
+            tool_fixture
+                .service
+                .invoke(
+                    &b_principal,
+                    "req-b-tool".to_owned(),
+                    MCP_TEST_SERVICE_NAME,
+                    "invoice.query",
+                    &arguments(json!({"id": 1})),
+                )
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+        assert_eq!(
+            tool_fixture
+                .service
+                .list_tools(&default_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .expect("default list")
+                .len(),
+            1
+        );
+
+        let mut disabled_service = data;
+        disabled_service
+            .mcp
+            .services
+            .iter_mut()
+            .find(|service| service.tenant == "tenant-b")
+            .expect("tenant-b service")
+            .disabled = true;
+        let service_fixture =
+            fixture_from_snapshot(disabled_service, success_response(), false).await;
+        assert_eq!(
+            service_fixture
+                .service
+                .authorize_service(&b_principal.user, MCP_TEST_SERVICE_NAME)
+                .await
+                .err(),
+            Some(McpError::ToolUnavailable)
+        );
+        service_fixture
+            .service
+            .authorize_service(&default_principal.user, MCP_TEST_SERVICE_NAME)
+            .await
+            .expect("default service unaffected by tenant-b disable");
     }
 }

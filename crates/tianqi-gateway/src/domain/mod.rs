@@ -6,3 +6,4 @@ pub(crate) mod policy;
 pub(crate) mod pricing;
 pub(crate) mod quota;
 pub(crate) mod snapshot;
+pub(crate) mod tenant;

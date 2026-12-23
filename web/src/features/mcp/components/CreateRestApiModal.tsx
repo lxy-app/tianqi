@@ -6,6 +6,7 @@ import { createMcpRestApi } from '../api';
 import { mcpBaseUrlError, mcpNameError } from '../form';
 
 interface CreateRestApiModalProps {
+  tenantId?: string;
   onClose: () => void;
   onCreated: () => void | Promise<void>;
 }
@@ -16,6 +17,7 @@ interface RestApiValues {
 }
 
 export function CreateRestApiModal({
+  tenantId,
   onClose,
   onCreated,
 }: CreateRestApiModalProps) {
@@ -100,6 +102,7 @@ export function CreateRestApiModal({
             mutation.mutate({
               name: values.name.trim(),
               base_url: values.base_url.trim(),
+              ...(tenantId ? { tenant_id: tenantId } : {}),
             });
           }}
         >

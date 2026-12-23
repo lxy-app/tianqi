@@ -2,12 +2,15 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   getApiKeyPolicy,
   getQuota,
+  getUsageSummary,
   listAccountModels,
   listApiKeys,
   listApiKeyRouteGroups,
+  listFilteredUsage,
   listUsage,
 } from './api';
-import type { UsageQuery } from './types';
+import type { AccountUsageSummary, UsagePageResponse, UsageQuery } from './types';
+import type { UsageListFilters, UsageRangeValue } from '../usage/types';
 
 const accountQueryRoot = ['account'] as const;
 export const accountModelsQueryKey = [...accountQueryRoot, 'models'] as const;
@@ -56,10 +59,13 @@ export function useApiKeyRouteGroupsQuery(enabled = true) {
   });
 }
 
-export function useQuotaQuery() {
+export function useQuotaQuery(refreshInterval: number | false = false) {
   return useQuery({
     queryKey: quotaQueryKey,
     queryFn: ({ signal }) => getQuota(signal),
+    refetchInterval: refreshInterval,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -68,5 +74,49 @@ export function useUsageQuery(query: UsageQuery) {
     queryKey: usageQueryKey(query),
     queryFn: ({ signal }) => listUsage(query, signal),
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useFilteredUsageQuery(
+  query: UsageQuery,
+  filters: UsageListFilters,
+  enabled = true,
+  refreshInterval: number | false = false,
+  onSuccess?: (data: UsagePageResponse) => void,
+) {
+  return useQuery({
+    queryKey: [...accountQueryRoot, 'usage', query, filters] as const,
+    queryFn: async ({ signal }) => {
+      const data = await listFilteredUsage(query, filters, signal);
+      onSuccess?.(data);
+      return data;
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: refreshInterval,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    enabled,
+  });
+}
+
+export function useUsageSummaryQuery(
+  range: UsageRangeValue,
+  enabled = true,
+  refreshInterval: number | false = false,
+  onSuccess?: (data: AccountUsageSummary) => void,
+) {
+  return useQuery({
+    queryKey: [...accountQueryRoot, 'usage-summary', range] as const,
+    queryFn: async ({ signal }) => {
+      const data = await getUsageSummary(range, signal);
+      onSuccess?.(data);
+      return data;
+    },
+    placeholderData: keepPreviousData,
+    staleTime: refreshInterval === false ? 60_000 : Math.min(30_000, refreshInterval),
+    refetchInterval: refreshInterval,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    enabled,
   });
 }

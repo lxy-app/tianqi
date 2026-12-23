@@ -39,5 +39,22 @@ export function parseSignedMicros(input: string): number | null {
 
 export function formatAmount(micros: number, currency: string): string {
   const symbol = currencySymbols[currency] ?? '';
-  return `${symbol}${formatMicros(micros)}`;
+  const sign = micros < 0 ? '-' : '';
+  const absolute = Math.abs(micros);
+  const whole = Math.floor(absolute / MICRO_SCALE);
+  const fraction = absolute % MICRO_SCALE;
+  const wholeText = whole.toLocaleString('zh-CN');
+  // Keep tiny charges visible instead of rounding them to zero. Larger amounts
+  // use two decimals so adjacent cards and table rows scan consistently.
+  const fractionText =
+    absolute > 0 && absolute < 10_000
+      ? String(fraction).padStart(6, '0').replace(/0+$/, '')
+      : String(Math.round(fraction / 10_000)).padStart(2, '0');
+  const roundedWhole = fractionText === '100' ? whole + 1 : whole;
+  const normalizedFraction = fractionText === '100' ? '00' : fractionText;
+  const displayWhole =
+    roundedWhole === whole ? wholeText : roundedWhole.toLocaleString('zh-CN');
+  return `${sign}${symbol}${displayWhole}${
+    normalizedFraction ? `.${normalizedFraction}` : ''
+  }`;
 }

@@ -16,6 +16,7 @@ interface GroupRouteCoverageProps {
   modelIds: readonly string[];
   resolveModelLabel: (modelId: string) => string;
   enabled?: boolean;
+  tenantId?: string;
 }
 
 function formatPriority(priority: number | null | undefined) {
@@ -38,8 +39,9 @@ export function GroupRouteCoverage({
   modelIds,
   resolveModelLabel,
   enabled = true,
+  tenantId,
 }: GroupRouteCoverageProps) {
-  const routesQuery = useRouteCoverageQuery(enabled);
+  const routesQuery = useRouteCoverageQuery(enabled, tenantId);
 
   if (!enabled) {
     return null;

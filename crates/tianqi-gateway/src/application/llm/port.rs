@@ -7,8 +7,10 @@ use uuid::Uuid;
 
 use super::{
     AccountModelView, ApiKeyPolicyView, ApiKeyView, BalanceView, BeginMessage, BegunMessage,
-    FinishMessage, GroupView, InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey,
-    QuotaAdjustment, ThinkingConfig, ToolDefinition, UsagePage, VerifiedAccessToken,
+    FinishMessage, GroupMemberPage, GroupMemberQuery, GroupView, InputMessage, LlmError,
+    MessageResult, MessageTarget, NewApiKey, QuotaAdjustment, ThinkingConfig, ToolDefinition,
+    UsageBreakdownPage, UsageBreakdownQuery, UsageListQuery, UsagePage, UsageSummary,
+    UsageSummaryQuery, VerifiedAccessToken,
 };
 use crate::{
     application::asset::ChannelApiKey,
@@ -147,10 +149,11 @@ pub(crate) trait GovernanceStore: Send + Sync {
         route_group_id: Option<Uuid>,
     ) -> Result<Vec<AccountModelView>, LlmError>;
     async fn api_key_policy(&self, user_id: Uuid) -> Result<ApiKeyPolicyView, LlmError>;
-    async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError>;
+    async fn tenant_api_keys_enabled(&self, tenant_id: Option<Uuid>) -> Result<bool, LlmError>;
     async fn set_tenant_api_keys_enabled(
         &self,
         actor_user_id: Uuid,
+        tenant_id: Option<Uuid>,
         enabled: bool,
         request_id: String,
     ) -> Result<(), LlmError>;
@@ -161,7 +164,39 @@ pub(crate) trait GovernanceStore: Send + Sync {
         enabled: bool,
         request_id: String,
     ) -> Result<(), LlmError>;
-    async fn list_groups(&self) -> Result<Vec<GroupView>, LlmError>;
+    async fn list_groups(&self, tenant_id: Option<Uuid>) -> Result<Vec<GroupView>, LlmError>;
+    async fn create_group(
+        &self,
+        actor_user_id: Uuid,
+        tenant_id: Option<Uuid>,
+        name: String,
+        request_id: String,
+    ) -> Result<GroupView, LlmError>;
+    async fn update_group(
+        &self,
+        actor_user_id: Uuid,
+        group_id: Uuid,
+        name: String,
+        request_id: String,
+    ) -> Result<GroupView, LlmError>;
+    async fn delete_group(
+        &self,
+        actor_user_id: Uuid,
+        group_id: Uuid,
+        request_id: String,
+    ) -> Result<(), LlmError>;
+    async fn group_members(
+        &self,
+        group_id: Uuid,
+        query: GroupMemberQuery,
+    ) -> Result<GroupMemberPage, LlmError>;
+    async fn replace_group_members(
+        &self,
+        actor_user_id: Uuid,
+        group_id: Uuid,
+        user_ids: Vec<Uuid>,
+        request_id: String,
+    ) -> Result<GroupView, LlmError>;
     async fn replace_group_models(
         &self,
         actor_user_id: Uuid,
@@ -172,7 +207,15 @@ pub(crate) trait GovernanceStore: Send + Sync {
     async fn quota(&self, user_id: Uuid) -> Result<Vec<BalanceView>, LlmError>;
     async fn adjust_quota(&self, adjustment: QuotaAdjustment)
     -> Result<Vec<BalanceView>, LlmError>;
-    async fn usage(&self, user_id: Uuid, page: u64, page_size: u64) -> Result<UsagePage, LlmError>;
+    /// One user's call page, newest first, narrowed by the optional filters.
+    async fn usage(&self, query: UsageListQuery) -> Result<UsagePage, LlmError>;
+    /// Aggregated totals and time buckets for the requested scope.
+    async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, LlmError>;
+    /// Paginated ranking of one dimension over the requested scope.
+    async fn usage_breakdown(
+        &self,
+        query: UsageBreakdownQuery,
+    ) -> Result<UsageBreakdownPage, LlmError>;
 }
 
 #[derive(Clone, Copy, Debug)]

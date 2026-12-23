@@ -17,6 +17,7 @@ import {
 import { ApiError, getErrorMessage } from '../../shared/api/errors';
 import { SessionContext } from '../auth/session-context';
 import { useGroupsQuery } from '../governance/queries';
+import { disambiguateGroupLabels } from '../governance/groupLabels';
 import { createAsset, discoverChannelModels, updateAsset } from './api';
 import { ChannelModelEditor } from './ChannelModelEditor';
 import { ModelDiscoveryModal } from './ModelDiscoveryModal';
@@ -100,6 +101,9 @@ export interface AssetFormModalProps {
   open: boolean;
   mode: 'create' | 'edit';
   asset?: Asset;
+  tenantId?: string;
+  routeGroupId?: string;
+  routePriority?: number | null;
   onClose: () => void;
   onSuccess: (mutation: AssetMutationResponse) => void;
 }
@@ -194,15 +198,33 @@ function emptyValues(): AssetFormValues {
   };
 }
 
+interface RouteCreatePreset {
+  routeGroupId?: string;
+  routePriority?: number | null;
+}
+
 function initialFormState(
   kind: AssetKind,
   mode: 'create' | 'edit',
   asset?: Asset,
+  routePreset?: RouteCreatePreset,
 ): InitialFormState {
   const values = emptyValues();
   values.name = mode === 'edit' ? (asset?.name ?? '') : '';
 
-  if (mode === 'create') return { values, error: null };
+  if (mode === 'create') {
+    // Presets only apply when creating a Route; editing always uses the definition.
+    if (kind === 'route' && routePreset) {
+      if (routePreset.routeGroupId) {
+        values.route_scope = 'group';
+        values.group_id = routePreset.routeGroupId;
+        values.priority = routePreset.routePriority ?? 10;
+      } else if (routePreset.routePriority != null) {
+        values.priority = routePreset.routePriority;
+      }
+    }
+    return { values, error: null };
+  }
   if (!asset) return { values, error: '缺少要编辑的资产，请关闭后重试。' };
 
   const definition = asset.definition;
@@ -453,6 +475,7 @@ interface RouteFieldsProps {
   errors: AssetFormErrors;
   onChange: (values: AssetFormValues) => void;
   canWrite: boolean;
+  tenantId?: string;
   channelOptions: EnabledChannelOption[];
   channelOptionsPending: boolean;
   channelOptionsError: unknown;
@@ -464,23 +487,27 @@ function RouteFields({
   errors,
   onChange,
   canWrite,
+  tenantId,
   channelOptions,
   channelOptionsPending,
   channelOptionsError,
   onRetryChannelOptions,
 }: RouteFieldsProps) {
-  const modelsQuery = useEnabledAssetsQuery('model');
-  const providersQuery = useEnabledAssetsQuery('provider');
+  const modelsQuery = useEnabledAssetsQuery('model', true, tenantId);
+  const providersQuery = useEnabledAssetsQuery('provider', true, tenantId);
   const groupsQuery = useGroupsQuery(
     canWrite && values.route_scope === 'group',
+    tenantId,
   );
   const nextCandidateKey = useRef(values.candidates.length);
   const channelLookup = new Map(
     channelOptions.map((channel) => [channel.id, channel] as const),
   );
-  const groupOptions = (groupsQuery.data?.items ?? []).map((group) => ({
+  const groupItems = groupsQuery.data?.items ?? [];
+  const groupLabels = disambiguateGroupLabels(groupItems);
+  const groupOptions = groupItems.map((group) => ({
     value: group.id,
-    label: group.name,
+    label: groupLabels.get(group.id) ?? group.name,
   }));
   if (
     values.group_id &&
@@ -558,7 +585,7 @@ function RouteFields({
             validateStatus={errors.group_id ? 'error' : undefined}
             help={
               errors.group_id ??
-              '组成员来自 IdP 登录同步；组的模型授权在「访问治理」中维护。'
+              'IdP 组成员来自登录同步，本地组成员在「分组管理」维护；组的模型授权可在组详情或「访问治理」中维护。'
             }
           >
             <Select
@@ -879,12 +906,27 @@ function RouteFields({
 }
 
 function AssetFormModalSession(props: AssetFormModalProps) {
-  const { kind, open, mode, asset, onClose, onSuccess } = props;
+  const {
+    kind,
+    open,
+    mode,
+    asset,
+    tenantId,
+    routeGroupId,
+    routePriority,
+    onClose,
+    onSuccess,
+  } = props;
   const session = useContext(SessionContext);
   const canWrite = session
     ? session.user.roles.includes('platform_admin')
     : true;
-  const [initial] = useState(() => initialFormState(kind, mode, asset));
+  const [initial] = useState(() =>
+    initialFormState(kind, mode, asset, {
+      routeGroupId,
+      routePriority,
+    }),
+  );
   const [values, setValues] = useState<AssetFormValues>(initial.values);
   const [channelProviderTouched, setChannelProviderTouched] = useState(false);
   const [validated, setValidated] = useState(false);
@@ -911,8 +953,12 @@ function AssetFormModalSession(props: AssetFormModalProps) {
   const enabledProvidersQuery = useEnabledAssetsQuery(
     'provider',
     kind === 'channel',
+    tenantId,
   );
-  const enabledChannelsQuery = useEnabledChannelOptionsQuery(kind === 'route');
+  const enabledChannelsQuery = useEnabledChannelOptionsQuery(
+    kind === 'route',
+    tenantId,
+  );
 
   const providerDetail = providerDetailQuery.data;
   const channelProviderDefinition =
@@ -1156,7 +1202,10 @@ function AssetFormModalSession(props: AssetFormModalProps) {
             })),
           };
         }
-        mutation = await createAsset(kind, body);
+        mutation = await createAsset(
+          kind,
+          tenantId ? { ...body, tenant_id: tenantId } : body,
+        );
       } else {
         let body: UpdateAssetRequest;
         if (kind === 'model') {
@@ -1708,6 +1757,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
               errors={errors}
               onChange={updateValues}
               canWrite={canWrite}
+              tenantId={tenantId}
               channelOptions={enabledChannelsQuery.data ?? []}
               channelOptionsPending={
                 enabledChannelsQuery.isPending ||
@@ -1726,6 +1776,6 @@ function AssetFormModalSession(props: AssetFormModalProps) {
 }
 
 export function AssetFormModal(props: AssetFormModalProps) {
-  const sessionKey = `${props.open ? 'open' : 'closed'}:${props.kind}:${props.mode}:${props.asset?.id ?? 'new'}`;
+  const sessionKey = `${props.open ? 'open' : 'closed'}:${props.kind}:${props.mode}:${props.asset?.id ?? 'new'}:${props.tenantId ?? ''}:${props.routeGroupId ?? ''}:${props.routePriority ?? ''}`;
   return <AssetFormModalSession key={sessionKey} {...props} />;
 }

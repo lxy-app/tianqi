@@ -241,3 +241,234 @@ async fn mcp_admin_rejects_write_tools_and_invalid_policy_rules_before_storage()
     assert_eq!(body["release"]["version"], 7);
     assert_eq!(body["release"]["rules"][0]["action"], "service.use");
 }
+
+#[tokio::test]
+async fn mcp_admin_lists_and_creates_are_scoped_by_optional_tenant_id() {
+    let (state, admin) = authenticated_mcp_admin_state(&["platform_admin"]).await;
+    let app = build_router(state);
+    let tenant_a = "00000000-0000-0000-0000-0000000000a1";
+    let tenant_b = "00000000-0000-0000-0000-0000000000b2";
+
+    let default_api = call(
+        &app,
+        "POST",
+        "/api/admin/v1/mcp/rest-apis",
+        Some(&admin),
+        Some(json!({"name": "shared", "base_url": "http://127.0.0.1:18081"})),
+        true,
+    )
+    .await;
+    assert_eq!(default_api.status(), StatusCode::OK);
+
+    for tenant_id in [tenant_a, tenant_b] {
+        let response = call(
+            &app,
+            "POST",
+            "/api/admin/v1/mcp/rest-apis",
+            Some(&admin),
+            Some(json!({
+                "name": "shared",
+                "base_url": "http://127.0.0.1:18082",
+                "tenant_id": tenant_id
+            })),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let tool = call(
+            &app,
+            "POST",
+            "/api/admin/v1/mcp/tools",
+            Some(&admin),
+            Some(json!({"name": format!("tool-{tenant_id}"), "tenant_id": tenant_id})),
+            true,
+        )
+        .await;
+        assert_eq!(tool.status(), StatusCode::OK);
+
+        let service = call(
+            &app,
+            "POST",
+            "/api/admin/v1/mcp/services",
+            Some(&admin),
+            Some(json!({"name": format!("svc-{tenant_id}"), "tenant_id": tenant_id})),
+            true,
+        )
+        .await;
+        assert_eq!(service.status(), StatusCode::OK);
+    }
+
+    let default_list = call(
+        &app,
+        "GET",
+        "/api/admin/v1/mcp/rest-apis",
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(default_list).await;
+    assert_eq!(body["items"].as_array().expect("items").len(), 2);
+
+    let tenant_a_list = call(
+        &app,
+        "GET",
+        &format!("/api/admin/v1/mcp/rest-apis?tenant_id={tenant_a}"),
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(tenant_a_list).await;
+    assert_eq!(body["items"].as_array().expect("items").len(), 1);
+    assert_eq!(body["items"][0]["base_url"], "http://127.0.0.1:18082/");
+
+    let tools_a = call(
+        &app,
+        "GET",
+        &format!("/api/admin/v1/mcp/tools?tenant_id={tenant_a}"),
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(tools_a).await;
+    assert_eq!(body["items"].as_array().expect("items").len(), 1);
+    assert_eq!(body["items"][0]["name"], format!("tool-{tenant_a}"));
+
+    let tools_default = call(
+        &app,
+        "GET",
+        "/api/admin/v1/mcp/tools",
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(tools_default).await;
+    assert!(body["items"].as_array().expect("items").is_empty());
+
+    let services_b = call(
+        &app,
+        "GET",
+        &format!("/api/admin/v1/mcp/services?tenant_id={tenant_b}"),
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(services_b).await;
+    assert_eq!(body["items"].as_array().expect("items").len(), 1);
+    assert_eq!(body["items"][0]["name"], format!("svc-{tenant_b}"));
+
+    let invalid_query = call(
+        &app,
+        "GET",
+        "/api/admin/v1/mcp/rest-apis?tenant_id=not-a-uuid",
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(invalid_query.status(), StatusCode::BAD_REQUEST);
+
+    let invalid_policy_query = call(
+        &app,
+        "GET",
+        "/api/admin/v1/mcp/policies/current?tenant_id=not-a-uuid",
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(invalid_policy_query.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn mcp_admin_policy_publish_and_current_are_independent_per_tenant_query() {
+    let (state, admin) = authenticated_mcp_admin_state(&["platform_admin"]).await;
+    let app = build_router(state);
+    let tenant_a = "00000000-0000-0000-0000-0000000000a1";
+    let rule_a = json!({
+        "rules": [{
+            "group_id": "00000000-0000-0000-0000-000000000601",
+            "service_id": "00000000-0000-0000-0000-000000000301",
+            "action": "service.use",
+            "effect": "allow"
+        }]
+    });
+
+    let publish_a = call(
+        &app,
+        "PUT",
+        &format!("/api/admin/v1/mcp/policies/current?tenant_id={tenant_a}"),
+        Some(&admin),
+        Some(rule_a),
+        true,
+    )
+    .await;
+    assert_eq!(publish_a.status(), StatusCode::OK);
+
+    let current_a = call(
+        &app,
+        "GET",
+        &format!("/api/admin/v1/mcp/policies/current?tenant_id={tenant_a}"),
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(current_a.status(), StatusCode::OK);
+    let body = json_body(current_a).await;
+    assert_eq!(body["release"]["version"], 7);
+    assert_eq!(body["release"]["rules"].as_array().expect("rules").len(), 1);
+
+    // default (missing query) must not inherit tenant A's policy
+    let current_default = call(
+        &app,
+        "GET",
+        "/api/admin/v1/mcp/policies/current",
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    assert_eq!(current_default.status(), StatusCode::OK);
+    let body = json_body(current_default).await;
+    assert!(body["release"].is_null());
+
+    // publishing default policy must not overwrite tenant A
+    let publish_default = call(
+        &app,
+        "PUT",
+        "/api/admin/v1/mcp/policies/current",
+        Some(&admin),
+        Some(json!({
+            "rules": [{
+                "group_id": "00000000-0000-0000-0000-000000000602",
+                "service_id": "00000000-0000-0000-0000-000000000302",
+                "action": "service.use",
+                "effect": "deny"
+            }]
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(publish_default.status(), StatusCode::OK);
+    let body = json_body(publish_default).await;
+    assert_eq!(body["release"]["version"], 7);
+
+    let current_a_again = call(
+        &app,
+        "GET",
+        &format!("/api/admin/v1/mcp/policies/current?tenant_id={tenant_a}"),
+        Some(&admin),
+        None,
+        false,
+    )
+    .await;
+    let body = json_body(current_a_again).await;
+    assert_eq!(body["release"]["version"], 7);
+    assert_eq!(body["release"]["rules"][0]["effect"], "allow");
+}

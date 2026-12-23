@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { AssetSummary } from '../assets/types';
 import { SessionContext } from '../auth/session-context';
@@ -8,12 +9,18 @@ import { jsonResponse } from '../../test/http';
 import { renderWithProviders } from '../../test/render';
 import { AccessGovernancePage } from './AccessGovernancePage';
 import { apiKeyPolicyRule } from './policy';
+import {
+  groupsQueryKeyFor,
+  routeCoverageQueryKeyFor,
+  scopedTenantApiKeyPolicyQueryKey,
+} from './queries';
 import type { Group, RouteScopeSummary } from './types';
 
 const enabledModel: AssetSummary = {
   id: 'model-enabled',
   kind: 'model',
   name: 'model-enabled',
+  tenant: 'default',
   status: 'enabled',
   created_at: '2026-12-12T00:00:00Z',
   updated_at: '2026-12-12T00:00:00Z',
@@ -36,7 +43,11 @@ const thirdModel: AssetSummary = {
 const financeGroup: Group = {
   id: 'group-finance',
   name: '财务组',
+  source: 'idp',
+  member_count: 0,
   model_ids: ['model-disabled'],
+  created_at: '2026-12-12T00:00:00Z',
+  updated_at: '2026-12-12T00:00:00Z',
 };
 
 function makeRoute(
@@ -47,6 +58,7 @@ function makeRoute(
     id,
     kind: 'route',
     name: id,
+    tenant: 'default',
     status: 'enabled',
     model_id: null,
     group_id: null,
@@ -118,16 +130,36 @@ function stubGovernanceFetch(
         total: options?.routesTotal ?? items.length,
       });
     }
+    if (url.pathname === '/api/admin/v1/tenants') {
+      return jsonResponse({
+        items: [
+          {
+            id: 'tenant-default-id',
+            slug: 'default',
+            name: '默认租户',
+            status: 'active',
+          },
+        ],
+        page: 1,
+        page_size: 100,
+        total: 1,
+      });
+    }
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
   });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
 
-function renderPage(roles: Role[] = ['platform_admin']) {
+function renderPage(
+  roles: Role[] = ['platform_admin'],
+  initialEntry = '/admin/access',
+) {
   return renderWithProviders(
     <SessionContext.Provider value={sessionWithRoles(roles)}>
-      <AccessGovernancePage />
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <AccessGovernancePage />
+      </MemoryRouter>
     </SessionContext.Provider>,
   );
 }
@@ -326,6 +358,7 @@ describe('AccessGovernancePage', () => {
       model_ids: ['model-enabled', 'model-disabled', 'model-third'],
     };
     const ops: Group = {
+      ...financeGroup,
       id: 'group-ops',
       name: '运维组',
       model_ids: ['model-enabled'],
@@ -598,8 +631,13 @@ describe('AccessGovernancePage', () => {
       },
       {
         groups: [
-          { id: 'g-empty', name: '空授权组', model_ids: [] },
-          { id: 'g-grant', name: '仅授权组', model_ids: ['model-enabled'] },
+          { ...financeGroup, id: 'g-empty', name: '空授权组', model_ids: [] },
+          {
+            ...financeGroup,
+            id: 'g-grant',
+            name: '仅授权组',
+            model_ids: ['model-enabled'],
+          },
         ],
       },
     );
@@ -675,5 +713,142 @@ describe('AccessGovernancePage', () => {
     expect(
       within(coverage).queryByText('已授权但未覆盖'),
     ).not.toBeInTheDocument();
+  });
+
+  it('scopes groups/models/routes, group creation and tenant policy to URL tenant_id', async () => {
+    const tenantId = 'tenant-b-uuid';
+    const createdGroup: Group = {
+      ...financeGroup,
+      id: 'group-new-b',
+      name: '新租户组',
+      model_ids: [],
+    };
+    let policyEnabled = false;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), 'http://localhost');
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/api/admin/v1/tenants') {
+          return jsonResponse({
+            items: [
+              {
+                id: 'tenant-default-id',
+                slug: 'default',
+                name: '默认租户',
+                status: 'active',
+              },
+              {
+                id: tenantId,
+                slug: 'tenant-b',
+                name: '租户B',
+                status: 'active',
+              },
+            ],
+            page: 1,
+            page_size: 100,
+            total: 2,
+          });
+        }
+        if (
+          url.pathname === `/api/admin/v1/tenants/${tenantId}/api-key-policy`
+        ) {
+          if (method === 'PUT') {
+            const body = JSON.parse(String(init?.body)) as {
+              enabled: boolean;
+            };
+            policyEnabled = body.enabled;
+          }
+          return jsonResponse({ enabled: policyEnabled });
+        }
+        if (url.pathname === '/api/admin/v1/groups' && method === 'POST') {
+          return jsonResponse(createdGroup);
+        }
+        if (url.pathname === '/api/admin/v1/groups' && method === 'GET') {
+          return jsonResponse({ items: [financeGroup] });
+        }
+        if (url.pathname === '/api/admin/v1/models') {
+          return jsonResponse({
+            items: [enabledModel],
+            page: 1,
+            page_size: 100,
+            total: 1,
+          });
+        }
+        if (url.pathname === '/api/admin/v1/routes') {
+          return jsonResponse({
+            items: [],
+            page: 1,
+            page_size: 100,
+            total: 0,
+          });
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderPage(['platform_admin'], `/admin/access?tenant_id=${tenantId}`);
+
+    expect(await screen.findByLabelText('租户 API Key 策略')).toBeInTheDocument();
+    await groupCoverage('财务组');
+
+    const urls = fetchMock.mock.calls.map(
+      (call) => new URL(String(call[0]), 'http://localhost'),
+    );
+    for (const path of [
+      '/api/admin/v1/groups',
+      '/api/admin/v1/models',
+      '/api/admin/v1/routes',
+    ]) {
+      const matching = urls.filter((url) => url.pathname === path);
+      expect(matching.length).toBeGreaterThan(0);
+      expect(
+        matching.every(
+          (url) => url.searchParams.get('tenant_id') === tenantId,
+        ),
+      ).toBe(true);
+    }
+    expect(
+      urls.some(
+        (url) => url.pathname === '/api/admin/v1/tenant/api-key-policy',
+      ),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByLabelText('租户 API Key 策略'));
+    await screen.findByText('租户策略已由后端确认更新');
+    const policyPut = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === 'PUT',
+    );
+    expect(String(policyPut?.[0])).toBe(
+      `/api/admin/v1/tenants/${tenantId}/api-key-policy`,
+    );
+
+    fireEvent.change(screen.getByLabelText('新建用户组名称'), {
+      target: { value: '新租户组' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建用户组' }));
+    await screen.findByText('用户组「新租户组」已创建');
+    const groupPost = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === 'POST',
+    );
+    expect(String(groupPost?.[0])).toBe('/api/admin/v1/groups');
+    expect(JSON.parse(String(groupPost?.[1]?.body))).toEqual({
+      name: '新租户组',
+      tenant_id: tenantId,
+    });
+  });
+});
+
+describe('governance query keys include tenant_id', () => {
+  it('separates default and per-tenant caches', () => {
+    expect(groupsQueryKeyFor()).not.toEqual(groupsQueryKeyFor('tenant-a'));
+    expect(groupsQueryKeyFor('tenant-a')).not.toEqual(
+      groupsQueryKeyFor('tenant-b'),
+    );
+    expect(routeCoverageQueryKeyFor()).not.toEqual(
+      routeCoverageQueryKeyFor('tenant-a'),
+    );
+    expect(scopedTenantApiKeyPolicyQueryKey('tenant-a')).not.toEqual(
+      scopedTenantApiKeyPolicyQueryKey('tenant-b'),
+    );
   });
 });

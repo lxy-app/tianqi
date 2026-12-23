@@ -6,9 +6,12 @@ import { assetsRoutes } from '../features/assets/routes';
 import { auditRoutes } from '../features/audit/routes';
 import { RequireAuth } from '../features/auth/RequireAuth';
 import { governanceRoutes } from '../features/governance/routes';
+import { groupsRoutes } from '../features/groups/routes';
 import { mcpRoutes } from '../features/mcp/routes';
 import { overviewRoutes } from '../features/overview/routes';
 import { usersRoutes } from '../features/users/routes';
+import { usageRoutes } from '../features/usage/routes';
+import { tenantsRoutes } from '../features/tenants/routes';
 import { NotFoundPage } from '../shared/components/NotFoundPage';
 import { HomeRedirect } from './HomeRedirect';
 import { AdminLayout } from './layouts/AdminLayout';
@@ -52,10 +55,13 @@ const appRoutes: RouteObject[] = [
             element: <Navigate to="overview" replace />,
           },
           overviewRoutes,
+          usageRoutes,
           assetsRoutes,
           mcpRoutes,
           governanceRoutes,
+          groupsRoutes,
           usersRoutes,
+          tenantsRoutes,
           auditRoutes,
           {
             path: '*',

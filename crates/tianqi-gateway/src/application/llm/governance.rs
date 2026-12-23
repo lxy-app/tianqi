@@ -1,11 +1,13 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    AccountModelPage, AccountModelQuery, AccountModelView, BalanceView, GovernanceStore, GroupView,
-    LlmError, MAX_MODEL_LIST_LIMIT, QuotaAdjustment, UsagePage,
+    AccountModelPage, AccountModelQuery, AccountModelView, BalanceView, GovernanceStore,
+    GroupMemberPage, GroupMemberQuery, GroupView, LlmError, MAX_MODEL_LIST_LIMIT, QuotaAdjustment,
+    UsageBreakdownOrder, UsageBreakdownPage, UsageBreakdownQuery, UsageListFilter, UsageListQuery,
+    UsagePage, UsageRange, UsageScope, UsageSummary, UsageSummaryQuery,
 };
 use crate::domain::{
     identity::{ManagementRole, Principal},
@@ -16,6 +18,11 @@ use crate::domain::{
 pub(crate) struct GovernanceService {
     store: Arc<dyn GovernanceStore>,
 }
+
+// Analytics share the gateway's PostgreSQL pool with the data plane. Bound a
+// slow range query so a reporting request cannot wait indefinitely; dropping
+// the query future also cancels its in-flight SQLx operation.
+const USAGE_ANALYTICS_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl GovernanceService {
     pub(crate) const fn new(store: Arc<dyn GovernanceStore>) -> Self {
@@ -69,8 +76,30 @@ impl GovernanceService {
             .user_enabled)
     }
 
+    pub(crate) async fn admin_user_tenant_api_key_policy(
+        &self,
+        principal: &Principal,
+        target_user_id: Uuid,
+    ) -> Result<bool, LlmError> {
+        require_admin(principal)?;
+        Ok(self
+            .store
+            .api_key_policy(target_user_id)
+            .await?
+            .tenant_enabled)
+    }
+
     pub(crate) async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError> {
-        self.store.tenant_api_keys_enabled().await
+        self.store.tenant_api_keys_enabled(None).await
+    }
+
+    pub(crate) async fn tenant_api_keys_enabled_for(
+        &self,
+        principal: &Principal,
+        tenant_id: Uuid,
+    ) -> Result<bool, LlmError> {
+        require_admin(principal)?;
+        self.store.tenant_api_keys_enabled(Some(tenant_id)).await
     }
 
     pub(crate) async fn set_tenant_api_keys_enabled(
@@ -81,7 +110,20 @@ impl GovernanceService {
     ) -> Result<(), LlmError> {
         require_admin(principal)?;
         self.store
-            .set_tenant_api_keys_enabled(principal.user_id, enabled, request_id)
+            .set_tenant_api_keys_enabled(principal.user_id, None, enabled, request_id)
+            .await
+    }
+
+    pub(crate) async fn set_tenant_api_keys_enabled_for(
+        &self,
+        principal: &Principal,
+        tenant_id: Uuid,
+        enabled: bool,
+        request_id: String,
+    ) -> Result<(), LlmError> {
+        require_admin(principal)?;
+        self.store
+            .set_tenant_api_keys_enabled(principal.user_id, Some(tenant_id), enabled, request_id)
             .await
     }
 
@@ -101,9 +143,79 @@ impl GovernanceService {
     pub(crate) async fn list_groups(
         &self,
         principal: &Principal,
+        tenant_id: Option<Uuid>,
     ) -> Result<Vec<GroupView>, LlmError> {
         require_admin(principal)?;
-        self.store.list_groups().await
+        self.store.list_groups(tenant_id).await
+    }
+
+    pub(crate) async fn create_group(
+        &self,
+        principal: &Principal,
+        name: &str,
+        tenant_id: Option<Uuid>,
+        request_id: String,
+    ) -> Result<GroupView, LlmError> {
+        require_admin(principal)?;
+        let name = validate_group_name(name)?;
+        self.store
+            .create_group(principal.user_id, tenant_id, name, request_id)
+            .await
+    }
+
+    pub(crate) async fn update_group(
+        &self,
+        principal: &Principal,
+        group_id: Uuid,
+        name: &str,
+        request_id: String,
+    ) -> Result<GroupView, LlmError> {
+        require_admin(principal)?;
+        let name = validate_group_name(name)?;
+        self.store
+            .update_group(principal.user_id, group_id, name, request_id)
+            .await
+    }
+
+    pub(crate) async fn delete_group(
+        &self,
+        principal: &Principal,
+        group_id: Uuid,
+        request_id: String,
+    ) -> Result<(), LlmError> {
+        require_admin(principal)?;
+        self.store
+            .delete_group(principal.user_id, group_id, request_id)
+            .await
+    }
+
+    pub(crate) async fn group_members(
+        &self,
+        principal: &Principal,
+        group_id: Uuid,
+        query: GroupMemberQuery,
+    ) -> Result<GroupMemberPage, LlmError> {
+        require_admin(principal)?;
+        let query = validate_member_query(query)?;
+        self.store.group_members(group_id, query).await
+    }
+
+    pub(crate) async fn replace_group_members(
+        &self,
+        principal: &Principal,
+        group_id: Uuid,
+        mut user_ids: Vec<Uuid>,
+        request_id: String,
+    ) -> Result<GroupView, LlmError> {
+        require_admin(principal)?;
+        user_ids.sort_unstable();
+        user_ids.dedup();
+        if user_ids.iter().any(Uuid::is_nil) || user_ids.len() > 1000 {
+            return Err(LlmError::InvalidRequest);
+        }
+        self.store
+            .replace_group_members(principal.user_id, group_id, user_ids, request_id)
+            .await
     }
 
     pub(crate) async fn replace_group_models(
@@ -166,22 +278,93 @@ impl GovernanceService {
     pub(crate) async fn own_usage(
         &self,
         user_id: Uuid,
+        filter: UsageListFilter,
         page: u64,
         page_size: u64,
     ) -> Result<UsagePage, LlmError> {
         validate_page(page, page_size)?;
-        self.store.usage(user_id, page, page_size).await
+        filter.validate()?;
+        self.store
+            .usage(UsageListQuery {
+                user_id,
+                filter,
+                page,
+                page_size,
+            })
+            .await
     }
 
     pub(crate) async fn admin_usage(
         &self,
         principal: &Principal,
         target_user_id: Uuid,
+        filter: UsageListFilter,
         page: u64,
         page_size: u64,
     ) -> Result<UsagePage, LlmError> {
         require_reader(principal)?;
-        self.own_usage(target_user_id, page, page_size).await
+        self.own_usage(target_user_id, filter, page, page_size)
+            .await
+    }
+
+    /// The current user's own totals, buckets and per-model usage.
+    pub(crate) async fn own_usage_summary(
+        &self,
+        user_id: Uuid,
+        range: UsageRange,
+    ) -> Result<UsageSummary, LlmError> {
+        tokio::time::timeout(
+            USAGE_ANALYTICS_TIMEOUT,
+            self.store.usage_summary(UsageSummaryQuery {
+                range,
+                scope: UsageScope {
+                    user_id: Some(user_id),
+                    logical_model_id: None,
+                    tenant_id: None,
+                },
+                include_models: true,
+            }),
+        )
+        .await
+        .map_err(|_| LlmError::StoreUnavailable)?
+    }
+
+    /// Management totals and buckets. Per-model detail is served by the
+    /// breakdown query so the summary stays cheap.
+    pub(crate) async fn admin_usage_summary(
+        &self,
+        principal: &Principal,
+        range: UsageRange,
+        scope: UsageScope,
+    ) -> Result<UsageSummary, LlmError> {
+        require_reader(principal)?;
+        scope.validate()?;
+        tokio::time::timeout(
+            USAGE_ANALYTICS_TIMEOUT,
+            self.store.usage_summary(UsageSummaryQuery {
+                range,
+                scope,
+                include_models: false,
+            }),
+        )
+        .await
+        .map_err(|_| LlmError::StoreUnavailable)?
+    }
+
+    pub(crate) async fn admin_usage_breakdown(
+        &self,
+        principal: &Principal,
+        query: UsageBreakdownQuery,
+    ) -> Result<UsageBreakdownPage, LlmError> {
+        require_reader(principal)?;
+        validate_page(query.page, query.page_size)?;
+        query.scope.validate()?;
+        if query.order == UsageBreakdownOrder::Charged && query.currency.is_none() {
+            return Err(LlmError::InvalidRequest);
+        }
+        tokio::time::timeout(USAGE_ANALYTICS_TIMEOUT, self.store.usage_breakdown(query))
+            .await
+            .map_err(|_| LlmError::StoreUnavailable)?
     }
 }
 
@@ -201,6 +384,31 @@ fn require_reader(principal: &Principal) -> Result<(), LlmError> {
     } else {
         Err(LlmError::Forbidden)
     }
+}
+
+fn validate_group_name(name: &str) -> Result<String, LlmError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 100 || trimmed.chars().any(char::is_control) {
+        return Err(LlmError::InvalidRequest);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_member_query(query: GroupMemberQuery) -> Result<GroupMemberQuery, LlmError> {
+    validate_page(query.page, query.page_size)?;
+    let search = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if search.is_some_and(|value| value.len() > 200) {
+        return Err(LlmError::InvalidRequest);
+    }
+    Ok(GroupMemberQuery {
+        page: query.page,
+        page_size: query.page_size,
+        query: search.map(str::to_owned),
+    })
 }
 
 fn validate_page(page: u64, page_size: u64) -> Result<(), LlmError> {
@@ -274,7 +482,12 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::{application::llm::ApiKeyPolicyView, domain::pricing::ModelPricing};
+    use crate::{
+        application::llm::{
+            ApiKeyPolicyView, GroupSource, UsageBreakdownDimension, UsageGranularity,
+        },
+        domain::pricing::ModelPricing,
+    };
 
     fn pricing() -> ModelPricing {
         ModelPricing {
@@ -289,6 +502,7 @@ mod tests {
     struct FakeStore {
         calls: Mutex<usize>,
         models: Mutex<Vec<Uuid>>,
+        member_user_ids: Mutex<Vec<Uuid>>,
         account_models: Mutex<Vec<AccountModelView>>,
         policy: Mutex<ApiKeyPolicyView>,
     }
@@ -298,12 +512,25 @@ mod tests {
             Self {
                 calls: Mutex::new(0),
                 models: Mutex::new(Vec::new()),
+                member_user_ids: Mutex::new(Vec::new()),
                 account_models: Mutex::new(Vec::new()),
                 policy: Mutex::new(ApiKeyPolicyView {
                     tenant_enabled: false,
                     user_enabled: false,
                 }),
             }
+        }
+    }
+
+    fn fake_group(name: String, source: GroupSource, member_count: u64) -> GroupView {
+        GroupView {
+            id: Uuid::from_u128(0x5001),
+            name,
+            source,
+            member_count,
+            model_ids: Vec::new(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
 
@@ -323,13 +550,14 @@ mod tests {
             Ok(*self.policy.lock().expect("API key policy"))
         }
 
-        async fn tenant_api_keys_enabled(&self) -> Result<bool, LlmError> {
+        async fn tenant_api_keys_enabled(&self, _: Option<Uuid>) -> Result<bool, LlmError> {
             Ok(false)
         }
 
         async fn set_tenant_api_keys_enabled(
             &self,
             _: Uuid,
+            _: Option<Uuid>,
             _: bool,
             _: String,
         ) -> Result<(), LlmError> {
@@ -348,9 +576,66 @@ mod tests {
             Ok(())
         }
 
-        async fn list_groups(&self) -> Result<Vec<GroupView>, LlmError> {
+        async fn list_groups(&self, _: Option<Uuid>) -> Result<Vec<GroupView>, LlmError> {
             *self.calls.lock().expect("calls") += 1;
             Ok(Vec::new())
+        }
+
+        async fn create_group(
+            &self,
+            _: Uuid,
+            _: Option<Uuid>,
+            name: String,
+            _: String,
+        ) -> Result<GroupView, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Ok(fake_group(name, GroupSource::Local, 0))
+        }
+
+        async fn update_group(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            name: String,
+            _: String,
+        ) -> Result<GroupView, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Ok(fake_group(name, GroupSource::Local, 0))
+        }
+
+        async fn delete_group(&self, _: Uuid, _: Uuid, _: String) -> Result<(), LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Ok(())
+        }
+
+        async fn group_members(
+            &self,
+            _: Uuid,
+            query: GroupMemberQuery,
+        ) -> Result<GroupMemberPage, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Ok(GroupMemberPage {
+                items: Vec::new(),
+                page: query.page,
+                page_size: query.page_size,
+                total: 0,
+            })
+        }
+
+        async fn replace_group_members(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            user_ids: Vec<Uuid>,
+            _: String,
+        ) -> Result<GroupView, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            *self.member_user_ids.lock().expect("member user ids") = user_ids.clone();
+            Ok(fake_group(
+                "local".to_owned(),
+                GroupSource::Local,
+                user_ids.len() as u64,
+            ))
         }
 
         async fn replace_group_models(
@@ -382,14 +667,27 @@ mod tests {
             }])
         }
 
-        async fn usage(&self, _: Uuid, _: u64, _: u64) -> Result<UsagePage, LlmError> {
+        async fn usage(&self, query: UsageListQuery) -> Result<UsagePage, LlmError> {
             *self.calls.lock().expect("calls") += 1;
             Ok(UsagePage {
                 items: Vec::new(),
-                page: 1,
-                page_size: 20,
+                page: query.page,
+                page_size: query.page_size,
                 total: 0,
             })
+        }
+
+        async fn usage_summary(&self, _: UsageSummaryQuery) -> Result<UsageSummary, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Err(LlmError::NotFound)
+        }
+
+        async fn usage_breakdown(
+            &self,
+            _: UsageBreakdownQuery,
+        ) -> Result<UsageBreakdownPage, LlmError> {
+            *self.calls.lock().expect("calls") += 1;
+            Err(LlmError::NotFound)
         }
     }
 
@@ -497,7 +795,7 @@ mod tests {
             Some(LlmError::Forbidden)
         );
         assert_eq!(
-            service.list_groups(&viewer).await.err(),
+            service.list_groups(&viewer, None).await.err(),
             Some(LlmError::Forbidden)
         );
         assert_eq!(
@@ -533,7 +831,7 @@ mod tests {
             10
         );
         assert_eq!(
-            service.list_groups(&auditor).await.err(),
+            service.list_groups(&auditor, None).await.err(),
             Some(LlmError::Forbidden)
         );
         assert_eq!(*store.calls.lock().expect("calls"), 0);
@@ -560,14 +858,119 @@ mod tests {
         expected.dedup();
         assert_eq!(*store.models.lock().expect("models"), expected);
         assert_eq!(
-            service.own_usage(Uuid::new_v4(), 0, 20).await.err(),
+            service
+                .own_usage(Uuid::new_v4(), UsageListFilter::default(), 0, 20)
+                .await
+                .err(),
             Some(LlmError::InvalidRequest)
         );
         assert_eq!(
-            service.own_usage(Uuid::new_v4(), 1, 101).await.err(),
+            service
+                .own_usage(Uuid::new_v4(), UsageListFilter::default(), 1, 101)
+                .await
+                .err(),
+            Some(LlmError::InvalidRequest)
+        );
+        assert_eq!(
+            service
+                .own_usage(
+                    Uuid::new_v4(),
+                    UsageListFilter {
+                        from: Some(OffsetDateTime::UNIX_EPOCH),
+                        to: None,
+                        ..UsageListFilter::default()
+                    },
+                    1,
+                    20,
+                )
+                .await
+                .err(),
             Some(LlmError::InvalidRequest)
         );
         assert_eq!(*store.calls.lock().expect("calls"), 1);
+    }
+
+    #[tokio::test]
+    async fn usage_analytics_requires_a_reader_and_a_validated_query() {
+        let store = std::sync::Arc::new(FakeStore::default());
+        let service = GovernanceService::new(store.clone());
+        let viewer = principal(ManagementRole::Viewer);
+        let auditor = principal(ManagementRole::Auditor);
+        let from = OffsetDateTime::parse(
+            "2026-12-01T00:00:00+08:00",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("aligned test range start");
+        let range = UsageRange::new(from, from + time::Duration::days(7), UsageGranularity::Day)
+            .expect("aligned range");
+        let breakdown = |order, currency| UsageBreakdownQuery {
+            range,
+            scope: UsageScope::default(),
+            dimension: UsageBreakdownDimension::User,
+            order,
+            currency,
+            page: 1,
+            page_size: 20,
+        };
+
+        assert_eq!(
+            service
+                .admin_usage_summary(&viewer, range, UsageScope::default())
+                .await
+                .err(),
+            Some(LlmError::Forbidden)
+        );
+        assert_eq!(
+            service
+                .admin_usage_breakdown(&viewer, breakdown(UsageBreakdownOrder::Tokens, None))
+                .await
+                .err(),
+            Some(LlmError::Forbidden)
+        );
+        assert_eq!(*store.calls.lock().expect("calls"), 0);
+
+        // The fake store has no analytics data, so a reader reaches the store.
+        assert_eq!(
+            service
+                .admin_usage_summary(&auditor, range, UsageScope::default())
+                .await
+                .err(),
+            Some(LlmError::NotFound)
+        );
+        assert_eq!(
+            service
+                .admin_usage_breakdown(&auditor, breakdown(UsageBreakdownOrder::Charged, None))
+                .await
+                .err(),
+            Some(LlmError::InvalidRequest)
+        );
+        assert_eq!(
+            service
+                .admin_usage_breakdown(
+                    &auditor,
+                    breakdown(UsageBreakdownOrder::Charged, Some(Currency::Cny))
+                )
+                .await
+                .err(),
+            Some(LlmError::NotFound)
+        );
+        assert_eq!(
+            service
+                .admin_usage_summary(
+                    &auditor,
+                    range,
+                    UsageScope {
+                        user_id: Some(Uuid::nil()),
+                        logical_model_id: None,
+                        tenant_id: None,
+                    },
+                )
+                .await
+                .err(),
+            Some(LlmError::InvalidRequest)
+        );
+        // Only the two reader queries that passed validation reached the store.
+        assert_eq!(*store.calls.lock().expect("calls"), 2);
     }
 
     #[tokio::test]
@@ -668,5 +1071,183 @@ mod tests {
                 Some(LlmError::InvalidRequest)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn group_management_requires_platform_admin_before_store_access() {
+        let store = std::sync::Arc::new(FakeStore::default());
+        let service = GovernanceService::new(store.clone());
+        let group_id = Uuid::new_v4();
+        let query = GroupMemberQuery {
+            page: 1,
+            page_size: 20,
+            query: None,
+        };
+        for role in [ManagementRole::Viewer, ManagementRole::Auditor] {
+            let principal = principal(role);
+            assert_eq!(
+                service
+                    .create_group(&principal, "研发一组", None, "req".to_owned())
+                    .await
+                    .err(),
+                Some(LlmError::Forbidden)
+            );
+            assert_eq!(
+                service
+                    .update_group(&principal, group_id, "新名称", "req".to_owned())
+                    .await
+                    .err(),
+                Some(LlmError::Forbidden)
+            );
+            assert_eq!(
+                service
+                    .delete_group(&principal, group_id, "req".to_owned())
+                    .await
+                    .err(),
+                Some(LlmError::Forbidden)
+            );
+            assert_eq!(
+                service
+                    .group_members(&principal, group_id, query.clone())
+                    .await
+                    .err(),
+                Some(LlmError::Forbidden)
+            );
+            assert_eq!(
+                service
+                    .replace_group_members(
+                        &principal,
+                        group_id,
+                        vec![Uuid::new_v4()],
+                        "req".to_owned(),
+                    )
+                    .await
+                    .err(),
+                Some(LlmError::Forbidden)
+            );
+        }
+        assert_eq!(*store.calls.lock().expect("calls"), 0);
+    }
+
+    #[tokio::test]
+    async fn local_group_name_and_member_inputs_are_validated_and_normalized() {
+        let store = std::sync::Arc::new(FakeStore::default());
+        let service = GovernanceService::new(store.clone());
+        let admin = principal(ManagementRole::PlatformAdmin);
+        let group_id = Uuid::new_v4();
+
+        for invalid in [
+            "",
+            "   ",
+            "bad\nname",
+            "bad\tname",
+            "bad\rname",
+            "bad\u{0000}name",
+            &"a".repeat(101),
+            &"研".repeat(34), // 102 UTF-8 bytes exceeds the 100-byte limit.
+        ] {
+            assert_eq!(
+                service
+                    .create_group(&admin, invalid, None, "req".to_owned())
+                    .await
+                    .err(),
+                Some(LlmError::InvalidRequest),
+                "name: {invalid:?}"
+            );
+            assert_eq!(
+                service
+                    .update_group(&admin, group_id, invalid, "req".to_owned())
+                    .await
+                    .err(),
+                Some(LlmError::InvalidRequest),
+                "rename: {invalid:?}"
+            );
+        }
+        assert_eq!(*store.calls.lock().expect("calls"), 0);
+
+        let hundred_bytes = "研".repeat(33) + "a"; // 100 UTF-8 bytes.
+        assert_eq!(hundred_bytes.len(), 100);
+        let created = service
+            .create_group(
+                &admin,
+                &format!("  {hundred_bytes}  "),
+                None,
+                "req".to_owned(),
+            )
+            .await
+            .expect("valid trimmed name within 100 bytes");
+        assert_eq!(created.name, hundred_bytes);
+        assert_eq!(created.source, GroupSource::Local);
+
+        for query in [
+            GroupMemberQuery {
+                page: 0,
+                page_size: 20,
+                query: None,
+            },
+            GroupMemberQuery {
+                page: 1,
+                page_size: 0,
+                query: None,
+            },
+            GroupMemberQuery {
+                page: 1,
+                page_size: 101,
+                query: None,
+            },
+            GroupMemberQuery {
+                page: u64::MAX,
+                page_size: 100,
+                query: None,
+            },
+            GroupMemberQuery {
+                page: 1,
+                page_size: 20,
+                query: Some("x".repeat(201)),
+            },
+        ] {
+            assert_eq!(
+                service.group_members(&admin, group_id, query).await.err(),
+                Some(LlmError::InvalidRequest)
+            );
+        }
+        assert_eq!(*store.calls.lock().expect("calls"), 1);
+
+        let first = Uuid::from_u128(10);
+        let second = Uuid::from_u128(20);
+        let updated = service
+            .replace_group_members(
+                &admin,
+                group_id,
+                vec![second, first, second],
+                "req".to_owned(),
+            )
+            .await
+            .expect("deduplicated member replacement");
+        assert_eq!(updated.member_count, 2);
+        let mut expected = vec![first, second];
+        expected.sort_unstable();
+        assert_eq!(
+            *store.member_user_ids.lock().expect("member user ids"),
+            expected
+        );
+
+        let calls = *store.calls.lock().expect("calls");
+        assert_eq!(
+            service
+                .replace_group_members(&admin, group_id, vec![Uuid::nil()], "req".to_owned())
+                .await
+                .err(),
+            Some(LlmError::InvalidRequest)
+        );
+        let over_limit = (1..=1001).map(Uuid::from_u128).collect();
+        assert_eq!(
+            service
+                .replace_group_members(&admin, group_id, over_limit, "req".to_owned())
+                .await
+                .err(),
+            Some(LlmError::InvalidRequest)
+        );
+        assert_eq!(*store.calls.lock().expect("calls"), calls);
     }
 }

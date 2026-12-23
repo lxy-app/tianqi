@@ -87,9 +87,13 @@ impl MessagesService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| LlmError::RateLimited)?;
-        let snapshot = self.snapshot.current().map_err(map_snapshot_error)?;
+        let tenant = principal.user.tenant.as_str();
+        let snapshot = self
+            .snapshot
+            .current_for_tenant(tenant)
+            .map_err(map_snapshot_error)?;
         let model = snapshot
-            .model_target(&command.logical_model)
+            .model_target_for_tenant(tenant, &command.logical_model)
             .ok_or(LlmError::NotFound)?;
         validate_command(&command, model)?;
         let request_bytes =
@@ -119,6 +123,7 @@ impl MessagesService {
         let prepared = self
             .prepare(
                 &snapshot,
+                tenant,
                 &command,
                 model,
                 &begun,
@@ -237,6 +242,7 @@ impl MessagesService {
     async fn prepare(
         &self,
         snapshot: &crate::domain::snapshot::AssetSnapshot,
+        tenant: &str,
         command: &MessageCommand,
         model: ModelTarget,
         begun: &BegunMessage,
@@ -245,7 +251,8 @@ impl MessagesService {
         let ticket = self.route_counter.fetch_add(1, Ordering::Relaxed);
         let required_modalities = required_input_modalities(command);
         let target = snapshot
-            .select_route_for_groups(
+            .select_route_for_groups_in_tenant(
+                tenant,
                 &command.logical_model,
                 ticket,
                 &required_modalities,
@@ -931,6 +938,7 @@ mod tests {
             ));
         }
         SnapshotData {
+            tenants: Vec::new(),
             revision: 7,
             assets,
             mcp: McpSnapshotData::default(),
@@ -1619,5 +1627,260 @@ mod tests {
                 "{status:?} delivered={delivered}"
             );
         }
+    }
+
+    struct TwoTenantModels {
+        data: SnapshotData,
+        default_model_id: Uuid,
+        default_channel_id: Uuid,
+        default_route_id: Uuid,
+        tenant_b_model_id: Uuid,
+        tenant_b_channel_id: Uuid,
+        tenant_b_group_route_id: Uuid,
+    }
+
+    fn two_tenant_models(tenant_b_group: Uuid) -> TwoTenantModels {
+        let mut data = snapshot_data(true);
+        let default_model_id = data.assets[0].id;
+        let default_channel_id = data.assets[2].id;
+        let default_route_id = data.assets[3].id;
+
+        let mut tenant_b = snapshot_data(true);
+        for asset in &mut tenant_b.assets {
+            asset.tenant = "tenant-b".to_owned();
+            if let AssetDefinition::Channel(channel) = &mut asset.definition {
+                for model in &mut channel.models {
+                    model.upstream_model = "upstream-b".to_owned();
+                }
+            }
+        }
+        let tenant_b_model_id = tenant_b.assets[0].id;
+        let tenant_b_channel_id = tenant_b.assets[2].id;
+        let mut group_route = tenant_b.assets[3].clone();
+        group_route.id = Uuid::from_u128(0x7777_0001);
+        if let AssetDefinition::Route(route) = &mut group_route.definition {
+            route.group_id = Some(tenant_b_group);
+            route.priority = Some(10);
+        }
+        let tenant_b_group_route_id = group_route.id;
+        tenant_b.assets.push(group_route);
+        data.assets.extend(tenant_b.assets);
+
+        TwoTenantModels {
+            data,
+            default_model_id,
+            default_channel_id,
+            default_route_id,
+            tenant_b_model_id,
+            tenant_b_channel_id,
+            tenant_b_group_route_id,
+        }
+    }
+
+    fn principal_for_tenant(tenant: &str) -> DataPlanePrincipal {
+        let mut principal = principal();
+        principal.user.tenant = tenant.to_owned();
+        principal
+    }
+
+    #[tokio::test]
+    async fn same_model_name_in_two_tenants_uses_only_callers_model_and_routes() {
+        let group_b = Uuid::from_u128(0xbbb1);
+        let setup = two_tenant_models(group_b);
+
+        let default_fixture = fixture(setup.data.clone(), None, None, complete_reply()).await;
+        default_fixture
+            .service
+            .invoke(
+                principal_for_tenant("default"),
+                "req-default".to_owned(),
+                command(false),
+            )
+            .await
+            .expect("default tenant invocation");
+        {
+            let begins = default_fixture.store.begins.lock().expect("begins");
+            assert_eq!(begins[0].model_id, setup.default_model_id);
+        }
+        assert_eq!(
+            default_fixture.store.targets.lock().expect("targets")[0].channel_id,
+            setup.default_channel_id
+        );
+        assert_eq!(
+            default_fixture
+                .provider
+                .models
+                .lock()
+                .expect("models")
+                .as_slice(),
+            &[("upstream-chat".to_owned(), "chat-default".to_owned())]
+        );
+
+        // Tenant B binds its own group route; default's model cannot select it.
+        let group_fixture = fixture(setup.data.clone(), None, None, complete_reply()).await;
+        group_fixture
+            .store
+            .authorized_group_ids
+            .lock()
+            .expect("groups")
+            .insert(group_b);
+        group_fixture
+            .service
+            .invoke(
+                principal_for_tenant("tenant-b"),
+                "req-b".to_owned(),
+                command(false),
+            )
+            .await
+            .expect("tenant-b group invocation");
+        {
+            let begins = group_fixture.store.begins.lock().expect("begins");
+            assert_eq!(begins[0].model_id, setup.tenant_b_model_id);
+        }
+        {
+            let targets = group_fixture.store.targets.lock().expect("targets");
+            assert_eq!(targets[0].route_id, setup.tenant_b_group_route_id);
+            assert_eq!(targets[0].channel_id, setup.tenant_b_channel_id);
+            assert_eq!(targets[0].matched_group_id, Some(group_b));
+            assert_eq!(
+                targets[0].route_selection,
+                RouteSelectionKind::GroupPriority
+            );
+        }
+        assert_eq!(
+            group_fixture
+                .provider
+                .models
+                .lock()
+                .expect("models")
+                .as_slice(),
+            &[("upstream-b".to_owned(), "chat-default".to_owned())]
+        );
+
+        // A default caller holding B's group UUID still cannot hit B's group route.
+        let cross_group_fixture = fixture(setup.data, None, None, complete_reply()).await;
+        cross_group_fixture
+            .store
+            .authorized_group_ids
+            .lock()
+            .expect("groups")
+            .insert(group_b);
+        cross_group_fixture
+            .service
+            .invoke(
+                principal_for_tenant("default"),
+                "req-default-foreign-group".to_owned(),
+                command(false),
+            )
+            .await
+            .expect("default route invocation");
+        let targets = cross_group_fixture.store.targets.lock().expect("targets");
+        assert_eq!(targets[0].route_id, setup.default_route_id);
+        assert_eq!(targets[0].channel_id, setup.default_channel_id);
+        assert_eq!(targets[0].matched_group_id, None);
+        assert_eq!(targets[0].route_selection, RouteSelectionKind::Default);
+    }
+
+    #[tokio::test]
+    async fn missing_tenant_snapshot_or_model_never_falls_back_to_default() {
+        // Tenant B is absent from the snapshot altogether: fails before reservation.
+        let absent_tenant = fixture(snapshot_data(true), None, None, complete_reply()).await;
+        assert_eq!(
+            absent_tenant
+                .service
+                .invoke(
+                    principal_for_tenant("tenant-b"),
+                    "req-absent".to_owned(),
+                    command(false)
+                )
+                .await
+                .err(),
+            Some(LlmError::SnapshotUnavailable)
+        );
+        assert!(
+            absent_tenant
+                .store
+                .begins
+                .lock()
+                .expect("begins")
+                .is_empty()
+        );
+        assert_eq!(absent_tenant.credentials.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(absent_tenant.provider.calls.load(Ordering::SeqCst), 0);
+
+        // Declared empty tenant with zero assets: materialized partition -> 404 NotFound,
+        // not the unknown-tenant snapshot_unavailable error.
+        let mut empty_tenant_data = snapshot_data(true);
+        empty_tenant_data.tenants.push("tenant-empty".to_owned());
+        let empty_tenant = fixture(empty_tenant_data, None, None, complete_reply()).await;
+        assert_eq!(
+            empty_tenant
+                .service
+                .invoke(
+                    principal_for_tenant("tenant-empty"),
+                    "req-empty-tenant".to_owned(),
+                    command(false),
+                )
+                .await
+                .err(),
+            Some(LlmError::NotFound)
+        );
+        assert!(empty_tenant.store.begins.lock().expect("begins").is_empty());
+        assert_eq!(empty_tenant.provider.calls.load(Ordering::SeqCst), 0);
+
+        // Tenant B exists (with its own different model) but requests default's model name,
+        // then successfully calls its own model.
+        let mut data = snapshot_data(true);
+        let mut tenant_b_data = snapshot_data(true);
+        let tenant_b_model_id = tenant_b_data.assets[0].id;
+        for asset in &mut tenant_b_data.assets {
+            asset.tenant = "tenant-b".to_owned();
+        }
+        tenant_b_data.assets[0].name = "b-only-chat".to_owned();
+        data.assets.extend(tenant_b_data.assets);
+
+        let own_model_fixture = fixture(data.clone(), None, None, complete_reply()).await;
+        assert_eq!(
+            own_model_fixture
+                .service
+                .invoke(
+                    principal_for_tenant("tenant-b"),
+                    "req-other-model".to_owned(),
+                    command(false),
+                )
+                .await
+                .err(),
+            Some(LlmError::NotFound)
+        );
+        assert!(
+            own_model_fixture
+                .store
+                .begins
+                .lock()
+                .expect("begins")
+                .is_empty()
+        );
+        assert_eq!(own_model_fixture.provider.calls.load(Ordering::SeqCst), 0);
+
+        let mut own_model_command = command(false);
+        own_model_command.logical_model = "b-only-chat".to_owned();
+        own_model_fixture
+            .store
+            .authorized_group_ids
+            .lock()
+            .expect("groups")
+            .insert(Uuid::from_u128(0xb01));
+        own_model_fixture
+            .service
+            .invoke(
+                principal_for_tenant("tenant-b"),
+                "req-own-model".to_owned(),
+                own_model_command,
+            )
+            .await
+            .expect("tenant-b can call its own model");
+        let begins = own_model_fixture.store.begins.lock().expect("begins");
+        assert_eq!(begins.len(), 1);
+        assert_eq!(begins[0].model_id, tenant_b_model_id);
     }
 }

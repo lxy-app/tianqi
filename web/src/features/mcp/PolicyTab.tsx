@@ -33,7 +33,7 @@ import {
 } from './form';
 import type { PolicyRuleDraft } from './form';
 import {
-  mcpPolicyQueryKey,
+  mcpCurrentPolicyQueryKey,
   useMcpPolicyQuery,
   useMcpServicesQuery,
   useMcpToolsQuery,
@@ -41,10 +41,12 @@ import {
 import type {
   McpCurrentPolicy,
   McpPolicyRelease,
+  PublishMcpPolicyRequest,
 } from './types';
 
 interface PolicyTabProps {
   canWrite: boolean;
+  tenantId?: string;
 }
 
 interface SelectOption {
@@ -74,22 +76,23 @@ function releaseRules(release: McpPolicyRelease | null): PolicyRuleDraft[] {
   );
 }
 
-export function PolicyTab({ canWrite }: PolicyTabProps) {
+export function PolicyTab({ canWrite, tenantId }: PolicyTabProps) {
   const queryClient = useQueryClient();
-  const policyQuery = useMcpPolicyQuery();
-  const groupsQuery = useGroupsQuery(canWrite);
-  const servicesQuery = useMcpServicesQuery();
-  const toolsQuery = useMcpToolsQuery();
+  const policyQuery = useMcpPolicyQuery(tenantId);
+  const groupsQuery = useGroupsQuery(canWrite, tenantId);
+  const servicesQuery = useMcpServicesQuery(tenantId);
+  const toolsQuery = useMcpToolsQuery(tenantId);
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const nextRuleKey = useRef(0);
   const mutation = useMutation({
-    mutationFn: publishMcpPolicy,
+    mutationFn: (body: PublishMcpPolicyRequest) =>
+      publishMcpPolicy(body, tenantId),
     retry: false,
     onSuccess: (response, variables) => {
       queryClient.setQueryData<McpCurrentPolicy>(
-        mcpPolicyQueryKey,
+        mcpCurrentPolicyQueryKey(tenantId),
         response,
       );
       setDraft(null);

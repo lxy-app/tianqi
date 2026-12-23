@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '../../test/http';
@@ -80,7 +80,17 @@ function stubPolicyFetch(options: {
           );
         }
         return jsonResponse({
-          items: [{ id: 'group-1', name: '财务组', model_ids: [] }],
+          items: [
+            {
+              id: 'group-1',
+              name: '财务组',
+              source: 'idp',
+              member_count: 0,
+              model_ids: [],
+              created_at: '2026-12-12T00:00:00Z',
+              updated_at: '2026-12-12T00:00:00Z',
+            },
+          ],
         });
       }
       if (url === '/api/admin/v1/mcp/services' && method === 'GET') {
@@ -230,5 +240,82 @@ describe('PolicyTab', () => {
         String(url).startsWith('/api/admin/v1/groups'),
       ),
     ).toBe(false);
+  });
+
+  it('loads and publishes policy with tenant_id query for the scoped tenantId', async () => {
+    const tenantId = 'tenant-b-uuid';
+    const release: McpPolicyRelease = {
+      id: 'policy-b-1',
+      version: 1,
+      published_at: '2026-12-18T00:00:00Z',
+      rules: [initialRule],
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), 'http://localhost');
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/api/admin/v1/mcp/policies/current') {
+          if (method === 'PUT') {
+            return jsonResponse({ release: { ...release, version: 2 } });
+          }
+          return jsonResponse({ release });
+        }
+        if (url.pathname === '/api/admin/v1/groups' && method === 'GET') {
+          return jsonResponse({
+            items: [
+              {
+                id: 'group-1',
+                name: '财务组',
+                source: 'idp',
+                member_count: 0,
+                model_ids: [],
+                created_at: '2026-12-12T00:00:00Z',
+                updated_at: '2026-12-12T00:00:00Z',
+              },
+            ],
+          });
+        }
+        if (url.pathname === '/api/admin/v1/mcp/services' && method === 'GET') {
+          return jsonResponse({ items: services });
+        }
+        if (url.pathname === '/api/admin/v1/mcp/tools' && method === 'GET') {
+          return jsonResponse({ items: tools });
+        }
+        throw new Error(`Unexpected fetch ${method} ${url}`);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderWithProviders(<PolicyTab canWrite tenantId={tenantId} />);
+
+    expect(await screen.findByText('财务组')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: '发布策略 Release' }),
+    );
+
+    expect(
+      await screen.findByText('策略 Release v2 已发布，共 1 条规则。'),
+    ).toBeInTheDocument();
+
+    const scopedUrls = fetchMock.mock.calls.map(([input]) =>
+      new URL(String(input), 'http://localhost'),
+    );
+    for (const path of [
+      '/api/admin/v1/mcp/policies/current',
+      '/api/admin/v1/groups',
+      '/api/admin/v1/mcp/services',
+      '/api/admin/v1/mcp/tools',
+    ]) {
+      const matches = scopedUrls.filter((url) => url.pathname === path);
+      expect(matches.length).toBeGreaterThan(0);
+      expect(
+        matches.every((url) => url.searchParams.get('tenant_id') === tenantId),
+      ).toBe(true);
+    }
+    const putCall = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === 'PUT',
+    );
+    expect(String(putCall?.[0])).toBe(
+      `/api/admin/v1/mcp/policies/current?tenant_id=${tenantId}`,
+    );
   });
 });

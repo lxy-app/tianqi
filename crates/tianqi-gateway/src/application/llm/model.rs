@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::domain::{
-    identity::User,
+    identity::{User, UserStatus},
     pricing::{Currency, ModelPricing},
     quota::TokenUsage,
     snapshot::RouteSelectionKind,
@@ -80,11 +80,61 @@ pub(crate) struct CreatedApiKey {
     pub(crate) secret: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GroupSource {
+    Idp,
+    Local,
+}
+
+impl GroupSource {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idp => "idp",
+            Self::Local => "local",
+        }
+    }
+
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "idp" => Some(Self::Idp),
+            "local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct GroupView {
     pub(crate) id: Uuid,
     pub(crate) name: String,
+    pub(crate) source: GroupSource,
+    pub(crate) member_count: u64,
     pub(crate) model_ids: Vec<Uuid>,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) updated_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GroupMemberView {
+    pub(crate) id: Uuid,
+    pub(crate) display_name: String,
+    pub(crate) email: Option<String>,
+    pub(crate) status: UserStatus,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GroupMemberQuery {
+    pub(crate) page: u64,
+    pub(crate) page_size: u64,
+    pub(crate) query: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GroupMemberPage {
+    pub(crate) items: Vec<GroupMemberView>,
+    pub(crate) page: u64,
+    pub(crate) page_size: u64,
+    pub(crate) total: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -83,6 +83,8 @@ base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计�
 - UserInfo 必须返回合法 `sub`；若返回 `iss`，必须与配置的 issuer 精确一致。issuer 缺失时使用启动配置中的已审核 issuer。
 - 网关用 `(issuer, sub)` 查找现有本地 `active` 用户；数据面不即时创建用户。用户需先通过现有登录链完成本地身份同步。
 - 不使用 Token 或请求 Header 中自报的用户、组或租户。组成员关系以 PostgreSQL 中已同步关系为准。
+- 数据面租户由本地用户归属决定。新 OIDC 身份可由 `platform_admin` 通过 `(issuer, subject)` 预绑定到指定租户；未绑定身份继续进入 `default` 以兼容存量，既有用户不因绑定变化而迁移。登录同步只重建该用户实际租户内的 IdP 组，保留本地组。
+- 会话认证、OIDC UserInfo 映射、API Key 认证和 Messages 预留均要求用户所属租户为 `active`。禁用租户优先于用户状态及租户/用户 API Key 的 OR 策略；已开始调用的流式中断与对账不在禁用事务内承诺。
 - 当前每次数据面请求都访问 UserInfo，没有 OIDC 验证缓存；Dex/UserInfo 不可用时请求失败关闭。
 
 ### 2.2 自助网关 API Key
@@ -118,7 +120,9 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 | 路径 | 用途与权限 |
 |---|---|
-| `GET/PUT /api/admin/v1/tenant/api-key-policy` | default 租户 API Key 策略；读取允许管理角色，修改仅 `platform_admin` |
+| `GET/PUT /api/admin/v1/tenant/api-key-policy` | default 租户 API Key 兼容入口；读取允许管理角色，修改仅 `platform_admin` |
+| `GET/PUT /api/admin/v1/tenants/{id}/api-key-policy` | 指定租户 API Key 原始策略；仅 `platform_admin` |
+| `GET /api/admin/v1/users/{id}/tenant-api-key-policy` | 目标用户实际所属租户的原始策略；仅 `platform_admin` |
 | `GET/PUT /api/admin/v1/users/{id}/api-key-policy` | 用户级 API Key 允许开关的读取与修改；仅 `platform_admin` |
 | `GET /api/admin/v1/groups` | 组及模型授权列表；仅 `platform_admin` |
 | `PUT /api/admin/v1/groups/{id}/model-grants` | 全量替换组授权 `model_ids`；仅 `platform_admin` |
@@ -150,6 +154,14 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 - `message_calls` 记录调用开始时的币种与四档冻结单价（`currency`、`price_*_micros`）、请求输出上限 `max_tokens`、预留金额 `reserved_micros`、结算金额 `charged_micros` 与依据 `charge_basis`（`usage` / `reservation` / `none`，未结算为 `NULL`）；模型改价只影响后续调用。行内还保存主体、认证方式、API Key ID、逻辑模型、路由/快照/Channel/ChannelModel/Credential ID、命中组、`route_selection`（`api_key_group` / `group_priority` / `default`）、组路由优先级、状态、错误分类、usage、首字节、TTFT 和耗时，不保存 Prompt、响应正文、Authorization 或 Key。历史行的组路由归因字段为 NULL；管理端用量查询返回这些非秘密归因字段。
 - `money_ledger` 保存每次预留、释放、结算和人工调整的 `currency`、balance/reserved delta 及事后值。结束操作按调用 ID 幂等，避免重复结算。崩溃时尚未结束的记录保持 `unknown`，需后续对账；当前没有自动对账任务。
 - 迁移 `20261219000011_currency_billing.sql` 用货币账户、余额调整和货币账本替换旧 Token 表；该功能未上线，不保留或折算存量 Token 余额。
+
+### 4.1 用量统计与查询
+
+- `GET /api/me/v1/usage/summary` 返回当前用户的请求计数、已确认 Token、按币种扣费、成功率、缓存命中率、成功调用的 TTFT/耗时百分位，以及按 UTC+8 对齐的时间桶和按模型分布。`from`/`to` 为 RFC3339，范围左闭右开；按天最多 90 个自然日，按小时最多 7 天，边界必须对齐 UTC+8 的日/小时。
+- `GET /api/admin/v1/usage/summary` 提供相同汇总，可用 `user_id`、`logical_model_id` 缩小范围；`GET /api/admin/v1/usage/breakdown?dimension=user|model` 提供分页榜单，支持 `tokens_total`、`calls`、`charged` 排序，按扣费排序必须提供 `currency`。两者要求 `platform_admin` 或 `auditor`。
+- `GET /api/me/v1/usage` 与 `GET /api/admin/v1/users/{id}/usage` 支持 `from`、`to`、`logical_model`、`status`、`charge_basis` 筛选，原分页和响应字段保持兼容。查询只返回调用元数据，不返回 Prompt、响应正文或凭证。
+- 统计口径：缺失的 Token 字段不按零补写，缺失用量只计入 `missing_usage`；`pending`/`unknown` 不进入成功率分母，预留金额单独计入 `reserved_outstanding_micros`；CNY/USD 不合并；`charge_basis=reservation` 的金额单独计入 `charged_by_reservation_micros`，不能与按实际用量扣费混作实际成本。模型榜单按 `logical_model_id` 聚合，保留调用时的逻辑模型 ID 和当前显示名。
+- 迁移 `20261222000014_usage_analytics.sql` 增加全局时间、模型时间和未结算调用的索引。汇总和榜单使用实时 PostgreSQL 聚合，没有预聚合表或定时任务；应用层统计请求有 5 秒超时，超时返回存储不可用而不是空成功。
 
 ## 5. 上游与 SSE 工程边界
 

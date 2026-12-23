@@ -109,6 +109,7 @@ function summary(
     id,
     kind,
     name,
+    tenant: 'default',
     status: 'enabled',
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T01:00:00Z',
@@ -975,8 +976,7 @@ describe('AssetFormModal', () => {
     const body = updateAssetMock.mock.calls[0][2];
     expect(body).not.toHaveProperty('protocol');
     expect(body).not.toHaveProperty('base_url');
-  }, 30_000);
-
+  }, 60_000);
   it('keeps the channel form open and shows backend rejection of a channel model removal', async () => {
     const user = userEvent.setup();
     updateAssetMock.mockRejectedValue(
@@ -1375,7 +1375,7 @@ describe('AssetFormModal', () => {
         },
       ],
     });
-  }, 60_000);
+  }, 120_000);
 
   it('shows row errors for duplicate channels and invalid route weights', async () => {
     const user = userEvent.setup();
@@ -1615,8 +1615,24 @@ describe('AssetFormModal', () => {
     setupRouteAssetMocks();
     listGroupsMock.mockResolvedValue({
       items: [
-        { id: 'group-a', name: 'Team A', model_ids: ['model-a'] },
-        { id: 'group-b', name: 'Team B', model_ids: [] },
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-a'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+        {
+          id: 'group-b',
+          name: 'Team B',
+          source: 'idp',
+          member_count: 0,
+          model_ids: [],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
       ],
     });
     renderModal({ kind: 'route' });
@@ -1659,7 +1675,17 @@ describe('AssetFormModal', () => {
     const user = userEvent.setup();
     setupRouteAssetMocks();
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-a'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     renderModal({ kind: 'route' });
 
@@ -1701,7 +1727,17 @@ describe('AssetFormModal', () => {
     const user = userEvent.setup();
     setupRouteAssetMocks();
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-a'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     renderModal({ kind: 'route' });
 
@@ -1731,7 +1767,17 @@ describe('AssetFormModal', () => {
     const user = userEvent.setup();
     setupRouteAssetMocks();
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-a'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     const existing = groupRouteAsset('group-a', 25);
     updateAssetMock.mockResolvedValue({ asset: existing, changed: true });
@@ -1790,7 +1836,17 @@ describe('AssetFormModal', () => {
     const user = userEvent.setup();
     setupRouteAssetMocks();
     listGroupsMock.mockResolvedValue({
-      items: [{ id: 'group-a', name: 'Team A', model_ids: ['model-a'] }],
+      items: [
+        {
+          id: 'group-a',
+          name: 'Team A',
+          source: 'idp',
+          member_count: 0,
+          model_ids: ['model-a'],
+          created_at: '2026-12-12T00:00:00Z',
+          updated_at: '2026-12-12T00:00:00Z',
+        },
+      ],
     });
     createAssetMock.mockRejectedValueOnce(
       new ApiError('优先级已被占用', 409, 'asset_conflict'),

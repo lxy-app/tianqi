@@ -1,8 +1,8 @@
 use axum::{
     Extension, Json,
     extract::{
-        Path, State,
-        rejection::{JsonRejection, PathRejection},
+        Path, Query, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
     },
     http::HeaderMap,
 };
@@ -15,7 +15,7 @@ use super::{
         CreateServiceVersionRequest, CreateToolRequest, CreateToolVersionRequest,
         CurrentPolicyResponse, PublishPolicyRequest, RestApiListResponse, RestApiResponse,
         RestOperationResponse, ServiceListResponse, ServiceResponse, ServiceVersionResponse,
-        ToolListResponse, ToolResponse, ToolVersionResponse,
+        TenantQueryParams, ToolListResponse, ToolResponse, ToolVersionResponse,
     },
 };
 use crate::{
@@ -29,6 +29,7 @@ use crate::{
     get,
     path = "/api/admin/v1/mcp/rest-apis",
     tag = "MCP",
+    params(TenantQueryParams),
     responses(
         (status = 200, description = "Registered REST API assets", body = RestApiListResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
@@ -39,8 +40,13 @@ use crate::{
 pub(crate) async fn list_rest_apis(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
+    query: Result<Query<TenantQueryParams>, QueryRejection>,
 ) -> Result<Json<RestApiListResponse>, ApiError> {
-    let apis = state.mcp_control()?.list_rest_apis(&principal).await?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let apis = state
+        .mcp_control()?
+        .list_rest_apis(&principal, query.tenant_id)
+        .await?;
     Ok(Json(apis.into()))
 }
 
@@ -54,6 +60,7 @@ pub(crate) async fn list_rest_apis(
         (status = 400, description = "Invalid REST API name or target", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or inactive", body = ErrorResponse),
         (status = 409, description = "Unsafe target or duplicate name", body = ErrorResponse),
         (status = 503, description = "MCP storage or target validation unavailable", body = ErrorResponse)
     )
@@ -71,6 +78,7 @@ pub(crate) async fn create_rest_api(
             &principal,
             request.name,
             request.base_url,
+            request.tenant_id,
             request_id(&headers),
         )
         .await?;
@@ -179,6 +187,7 @@ pub(crate) async fn create_operation(
     get,
     path = "/api/admin/v1/mcp/tools",
     tag = "MCP",
+    params(TenantQueryParams),
     responses(
         (status = 200, description = "Registered MCP tools and their versions", body = ToolListResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
@@ -189,8 +198,13 @@ pub(crate) async fn create_operation(
 pub(crate) async fn list_tools(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
+    query: Result<Query<TenantQueryParams>, QueryRejection>,
 ) -> Result<Json<ToolListResponse>, ApiError> {
-    let tools = state.mcp_control()?.list_tools(&principal).await?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let tools = state
+        .mcp_control()?
+        .list_tools(&principal, query.tenant_id)
+        .await?;
     Ok(Json(tools.into()))
 }
 
@@ -204,6 +218,7 @@ pub(crate) async fn list_tools(
         (status = 400, description = "Invalid tool name", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or inactive", body = ErrorResponse),
         (status = 409, description = "Tool name conflict", body = ErrorResponse),
         (status = 503, description = "MCP storage unavailable", body = ErrorResponse)
     )
@@ -217,7 +232,12 @@ pub(crate) async fn create_tool(
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
     let tool = state
         .mcp_control()?
-        .create_tool(&principal, request.name, request_id(&headers))
+        .create_tool(
+            &principal,
+            request.name,
+            request.tenant_id,
+            request_id(&headers),
+        )
         .await?;
     Ok(Json(tool.into()))
 }
@@ -358,6 +378,7 @@ pub(crate) async fn enable_tool(
     get,
     path = "/api/admin/v1/mcp/services",
     tag = "MCP",
+    params(TenantQueryParams),
     responses(
         (status = 200, description = "Registered MCP services and releases", body = ServiceListResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
@@ -368,8 +389,13 @@ pub(crate) async fn enable_tool(
 pub(crate) async fn list_services(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
+    query: Result<Query<TenantQueryParams>, QueryRejection>,
 ) -> Result<Json<ServiceListResponse>, ApiError> {
-    let services = state.mcp_control()?.list_services(&principal).await?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let services = state
+        .mcp_control()?
+        .list_services(&principal, query.tenant_id)
+        .await?;
     Ok(Json(services.into()))
 }
 
@@ -383,6 +409,7 @@ pub(crate) async fn list_services(
         (status = 400, description = "Invalid service name", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found or inactive", body = ErrorResponse),
         (status = 409, description = "Service name conflict", body = ErrorResponse),
         (status = 503, description = "MCP storage unavailable", body = ErrorResponse)
     )
@@ -396,7 +423,12 @@ pub(crate) async fn create_service(
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
     let service = state
         .mcp_control()?
-        .create_service(&principal, request.name, request_id(&headers))
+        .create_service(
+            &principal,
+            request.name,
+            request.tenant_id,
+            request_id(&headers),
+        )
         .await?;
     Ok(Json(service.into()))
 }
@@ -537,18 +569,25 @@ pub(crate) async fn enable_service(
     get,
     path = "/api/admin/v1/mcp/policies/current",
     tag = "MCP",
+    params(TenantQueryParams),
     responses(
         (status = 200, description = "Current published MCP policy release", body = CurrentPolicyResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "No management role", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found", body = ErrorResponse),
         (status = 503, description = "MCP storage unavailable", body = ErrorResponse)
     )
 )]
 pub(crate) async fn current_policy(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
+    query: Result<Query<TenantQueryParams>, QueryRejection>,
 ) -> Result<Json<CurrentPolicyResponse>, ApiError> {
-    let release = state.mcp_control()?.current_policy(&principal).await?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
+    let release = state
+        .mcp_control()?
+        .current_policy(&principal, query.tenant_id)
+        .await?;
     Ok(Json(CurrentPolicyResponse {
         release: release.map(Into::into),
     }))
@@ -558,12 +597,14 @@ pub(crate) async fn current_policy(
     put,
     path = "/api/admin/v1/mcp/policies/current",
     tag = "MCP",
+    params(TenantQueryParams),
     request_body = PublishPolicyRequest,
     responses(
         (status = 200, description = "Published complete MCP policy release", body = CurrentPolicyResponse),
         (status = 400, description = "Invalid policy rules or references", body = ErrorResponse),
         (status = 401, description = "No valid session", body = ErrorResponse),
         (status = 403, description = "Platform administrator required", body = ErrorResponse),
+        (status = 404, description = "Target tenant not found", body = ErrorResponse),
         (status = 409, description = "Policy publication conflict", body = ErrorResponse),
         (status = 503, description = "MCP storage unavailable", body = ErrorResponse)
     )
@@ -572,14 +613,17 @@ pub(crate) async fn publish_policy(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
+    query: Result<Query<TenantQueryParams>, QueryRejection>,
     request: Result<Json<PublishPolicyRequest>, JsonRejection>,
 ) -> Result<Json<CurrentPolicyResponse>, ApiError> {
+    let Query(query) = query.map_err(|_| ApiError::invalid_query())?;
     let Json(request) = request.map_err(|_| ApiError::invalid_body())?;
     let release = state
         .mcp_control()?
         .publish_policy(
             &principal,
             request.rules.into_iter().map(Into::into).collect(),
+            query.tenant_id,
             request_id(&headers),
         )
         .await?;

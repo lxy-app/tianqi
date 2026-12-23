@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App as AntdApp } from 'antd';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../shared/api/errors';
@@ -240,6 +240,58 @@ describe('ApiKeysPage', () => {
     expect(await within(dialog).findByText(/结果可能未知/)).toBeInTheDocument();
     expect(createKeyMock).toHaveBeenCalledTimes(1);
     expect(groupRadio).toBeChecked();
+  });
+
+  it('disambiguates duplicate group names with short IDs and submits by group ID', async () => {
+    const user = userEvent.setup();
+    routeGroupsMock.mockResolvedValue({
+      items: [
+        { id: '11111111-local', name: '研发组' },
+        { id: '22222222-idp', name: '研发组' },
+      ],
+    });
+    createKeyMock.mockResolvedValue({
+      api_key: apiKey({
+        route_group_id: '22222222-idp',
+        route_group_name: '研发组',
+      }),
+      secret: 'secret-value',
+    });
+    renderWithProviders(<ApiKeysPage />);
+
+    const createButton = await screen.findByRole('button', {
+      name: '创建访问密钥',
+    });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+
+    const dialog = await screen.findByRole('dialog');
+    const localRadio = await within(dialog).findByRole('radio', {
+      name: '研发组（11111111）',
+    });
+    const idpRadio = within(dialog).getByRole('radio', {
+      name: '研发组（22222222）',
+    });
+    expect(within(dialog).queryByRole('radio', { name: '研发组' })).toBeNull();
+
+    await user.click(idpRadio);
+    expect(idpRadio).toBeChecked();
+    expect(localRadio).not.toBeChecked();
+
+    fireEvent.change(within(dialog).getByLabelText('密钥标签'), {
+      target: { value: '绑定同名 IdP 组' },
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: '创建密钥' }),
+    );
+
+    await waitFor(() =>
+      expect(createKeyMock).toHaveBeenCalledWith({
+        label: '绑定同名 IdP 组',
+        expires_at: null,
+        route_group_id: '22222222-idp',
+      }),
+    );
   });
 
   it('shows group catalog load failure without treating it as no groups and allows manual retry', async () => {

@@ -37,6 +37,7 @@ import type {
 
 interface ToolsTabProps {
   canWrite: boolean;
+  tenantId?: string;
 }
 
 type ToolAction =
@@ -178,10 +179,10 @@ function VersionTable({
   );
 }
 
-export function ToolsTab({ canWrite }: ToolsTabProps) {
+export function ToolsTab({ canWrite, tenantId }: ToolsTabProps) {
   const queryClient = useQueryClient();
-  const toolsQuery = useMcpToolsQuery();
-  const restApisQuery = useMcpRestApisQuery();
+  const toolsQuery = useMcpToolsQuery(tenantId);
+  const restApisQuery = useMcpRestApisQuery(tenantId);
   const [createToolOpen, setCreateToolOpen] = useState(false);
   const [versionTool, setVersionTool] = useState<McpTool | null>(null);
   const [action, setAction] = useState<ToolAction | null>(null);
@@ -391,7 +392,12 @@ export function ToolsTab({ canWrite }: ToolsTabProps) {
           placeholder="invoice.query"
           help="稳定工具身份，不随版本变化；服务版本通过公开工具名暴露具体版本。"
           okText="创建工具"
-          create={(name) => createMcpTool({ name })}
+          create={(name) =>
+            createMcpTool({
+              name,
+              ...(tenantId ? { tenant_id: tenantId } : {}),
+            })
+          }
           onClose={() => setCreateToolOpen(false)}
           onCreated={async () => {
             await invalidateMcpQueries(queryClient);

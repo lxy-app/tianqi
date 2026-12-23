@@ -22,19 +22,37 @@ const assetsQueryRoot = ['admin', 'assets'] as const;
 const snapshotQueryKey = [...assetsQueryRoot, 'snapshot'] as const;
 
 export function assetListQueryKey(kind: AssetKind, query: AssetListQuery) {
-  return [...assetsQueryRoot, 'list', kind, query] as const;
+  return [
+    ...assetsQueryRoot,
+    'list',
+    kind,
+    { ...query, tenant_id: query.tenant_id ?? null },
+  ] as const;
 }
 
-export function enabledAssetsQueryKey(kind: AssetKind) {
-  return [...assetsQueryRoot, 'enabled-options', kind] as const;
+export function enabledAssetsQueryKey(kind: AssetKind, tenantId?: string) {
+  return [
+    ...assetsQueryRoot,
+    'enabled-options',
+    kind,
+    { tenant_id: tenantId ?? null },
+  ] as const;
 }
 
-export function allModelsQueryKey() {
-  return [...assetsQueryRoot, 'all-models'] as const;
+export function allModelsQueryKey(tenantId?: string) {
+  return [
+    ...assetsQueryRoot,
+    'all-models',
+    { tenant_id: tenantId ?? null },
+  ] as const;
 }
 
-export function enabledChannelOptionsQueryKey() {
-  return [...assetsQueryRoot, 'enabled-channel-options'] as const;
+export function enabledChannelOptionsQueryKey(tenantId?: string) {
+  return [
+    ...assetsQueryRoot,
+    'enabled-channel-options',
+    { tenant_id: tenantId ?? null },
+  ] as const;
 }
 
 export function assetDetailQueryKey(kind: AssetKind, id: string) {
@@ -49,10 +67,11 @@ async function fetchAssetPages(
   kind: AssetKind,
   signal?: AbortSignal,
   status?: AssetStatus,
+  tenantId?: string,
 ): Promise<AssetListResponse> {
   const first = await listAssets(
     kind,
-    { page: 1, page_size: 100, status },
+    { page: 1, page_size: 100, status, tenant_id: tenantId },
     signal,
   );
   const items = [...first.items];
@@ -60,7 +79,7 @@ async function fetchAssetPages(
   for (let page = 2; page <= pageCount; page += 1) {
     const next = await listAssets(
       kind,
-      { page, page_size: first.page_size, status },
+      { page, page_size: first.page_size, status, tenant_id: tenantId },
       signal,
     );
     items.push(...next.items);
@@ -71,8 +90,9 @@ async function fetchAssetPages(
 async function fetchEnabledAssets(
   kind: AssetKind,
   signal?: AbortSignal,
+  tenantId?: string,
 ): Promise<AssetListResponse> {
-  return fetchAssetPages(kind, signal, 'enabled');
+  return fetchAssetPages(kind, signal, 'enabled', tenantId);
 }
 
 export function useAssetsQuery(kind: AssetKind, query: AssetListQuery) {
@@ -83,19 +103,23 @@ export function useAssetsQuery(kind: AssetKind, query: AssetListQuery) {
   });
 }
 
-export function useEnabledAssetsQuery(kind: AssetKind, enabled = true) {
+export function useEnabledAssetsQuery(
+  kind: AssetKind,
+  enabled = true,
+  tenantId?: string,
+) {
   return useQuery({
-    queryKey: enabledAssetsQueryKey(kind),
+    queryKey: enabledAssetsQueryKey(kind, tenantId),
     enabled,
-    queryFn: ({ signal }) => fetchEnabledAssets(kind, signal),
+    queryFn: ({ signal }) => fetchEnabledAssets(kind, signal, tenantId),
   });
 }
 
-export function useAllModelsQuery(enabled = true) {
+export function useAllModelsQuery(enabled = true, tenantId?: string) {
   return useQuery({
-    queryKey: allModelsQueryKey(),
+    queryKey: allModelsQueryKey(tenantId),
     enabled,
-    queryFn: ({ signal }) => fetchAssetPages('model', signal),
+    queryFn: ({ signal }) => fetchAssetPages('model', signal, undefined, tenantId),
   });
 }
 
@@ -106,12 +130,15 @@ export interface EnabledChannelOption {
   models: ChannelModel[];
 }
 
-export function useEnabledChannelOptionsQuery(enabled = true) {
+export function useEnabledChannelOptionsQuery(
+  enabled = true,
+  tenantId?: string,
+) {
   return useQuery({
-    queryKey: enabledChannelOptionsQueryKey(),
+    queryKey: enabledChannelOptionsQueryKey(tenantId),
     enabled,
     queryFn: async ({ signal }) => {
-      const list = await fetchEnabledAssets('channel', signal);
+      const list = await fetchEnabledAssets('channel', signal, tenantId);
       const options = await Promise.all(
         list.items.map(async (item) => {
           const asset = await getAsset('channel', item.id, signal);

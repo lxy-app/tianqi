@@ -58,6 +58,7 @@ pub(crate) struct UserQuery {
     pub(crate) page_size: u64,
     pub(crate) query: Option<String>,
     pub(crate) status: Option<UserStatus>,
+    pub(crate) tenant_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +75,7 @@ pub(crate) struct AuditQuery {
     pub(crate) page_size: u64,
     pub(crate) user_id: Option<Uuid>,
     pub(crate) actor_id: Option<Uuid>,
+    pub(crate) tenant_id: Option<Uuid>,
     pub(crate) from: Option<OffsetDateTime>,
     pub(crate) to: Option<OffsetDateTime>,
 }

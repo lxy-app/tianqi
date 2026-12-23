@@ -157,6 +157,54 @@ export interface paths {
         };
         get: operations["list_groups"];
         put?: never;
+        post: operations["create_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_group"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/groups/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["delete_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/groups/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_group_members"];
+        put: operations["replace_group_members"];
         post?: never;
         delete?: never;
         options?: never;
@@ -597,6 +645,150 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/tenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_tenants"];
+        put?: never;
+        post: operations["create_tenant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_tenant"];
+        put: operations["update_tenant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}/api-key-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_scoped_tenant_api_key_policy"];
+        put: operations["set_scoped_tenant_api_key_policy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["disable_tenant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enable_tenant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}/identity-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_identity_bindings"];
+        put?: never;
+        post: operations["create_identity_binding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/tenants/{id}/identity-bindings/{binding_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_identity_binding"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/usage/breakdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_usage_breakdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/usage/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_admin_usage_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/users": {
         parameters: {
             query?: never;
@@ -702,6 +894,22 @@ export interface paths {
         };
         get?: never;
         put: operations["update_user_status"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/users/{id}/tenant-api-key-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_user_tenant_api_key_policy"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -837,6 +1045,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/v1/usage/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_account_usage_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/callback": {
         parameters: {
             query?: never;
@@ -949,6 +1173,21 @@ export interface components {
             name: string;
             pricing: components["schemas"]["PricingDto"];
         };
+        /**
+         * @description The account perspective does not expose the internal asset UUID. A user
+         *     only needs the logical model name to filter their own call list.
+         */
+        AccountUsageModelUsageResponse: {
+            amounts: components["schemas"]["UsageAmountsResponse"][];
+            /** Format: double */
+            cache_hit_rate?: number | null;
+            /** Format: int64 */
+            calls: number;
+            logical_model: string;
+            model_display_name?: string | null;
+            performance: components["schemas"]["UsagePerformanceResponse"];
+            tokens: components["schemas"]["UsageTokenTotalsResponse"];
+        };
         AccountUsageResponse: {
             auth_method: string;
             charge_basis?: string | null;
@@ -975,6 +1214,14 @@ export interface components {
             ttft_ms?: number | null;
             usage: components["schemas"]["TokenUsageResponse"];
             usage_source: string;
+        };
+        /** @description The current user's summary additionally carries the per-model breakdown. */
+        AccountUsageSummaryResponse: {
+            by_model: components["schemas"]["AccountUsageModelUsageResponse"][];
+            generated_at: string;
+            range: components["schemas"]["UsageRangeResponse"];
+            series: components["schemas"]["UsageBucketResponse"][];
+            totals: components["schemas"]["UsageTotalsResponse"];
         };
         AdjustQuotaRequest: {
             currency: components["schemas"]["CurrencyDto"];
@@ -1154,6 +1401,7 @@ export interface components {
             /** Format: int32 */
             route_priority?: number | null;
             status: components["schemas"]["AssetStatusDto"];
+            tenant: string;
             updated_at: string;
         };
         AuditEventResponse: {
@@ -1253,6 +1501,17 @@ export interface components {
             plan_label?: string | null;
             /** Format: uuid */
             provider_id: string;
+            /** Format: uuid */
+            tenant_id?: string | null;
+        };
+        CreateGroupRequest: {
+            name: string;
+            /** Format: uuid */
+            tenant_id?: string | null;
+        };
+        CreateIdentityBindingRequest: {
+            issuer: string;
+            subject: string;
         };
         CreateModelRequest: {
             display_name?: string | null;
@@ -1262,6 +1521,8 @@ export interface components {
             max_request_bytes: number;
             name: string;
             pricing: components["schemas"]["PricingDto"];
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateOperationRequest: {
             method: components["schemas"]["HttpMethodDto"];
@@ -1275,10 +1536,14 @@ export interface components {
             models?: components["schemas"]["ProviderModelRequest"][];
             name: string;
             protocol: components["schemas"]["ProviderProtocolDto"];
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateRestApiRequest: {
             base_url: string;
             name: string;
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateRouteRequest: {
             candidates: components["schemas"]["RouteCandidateRequest"][];
@@ -1289,15 +1554,26 @@ export interface components {
             name: string;
             /** Format: int32 */
             priority?: number | null;
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateServiceRequest: {
             name: string;
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateServiceVersionRequest: {
             tools: components["schemas"]["ToolExposureRequest"][];
         };
+        CreateTenantRequest: {
+            description?: string | null;
+            name: string;
+            slug: string;
+        };
         CreateToolRequest: {
             name: string;
+            /** Format: uuid */
+            tenant_id?: string | null;
         };
         CreateToolVersionRequest: {
             description?: string | null;
@@ -1324,14 +1600,49 @@ export interface components {
         GroupListResponse: {
             items: components["schemas"]["GroupResponse"][];
         };
-        GroupResponse: {
+        GroupMemberListResponse: {
+            items: components["schemas"]["GroupMemberResponse"][];
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            page_size: number;
+            /** Format: int64 */
+            total: number;
+        };
+        GroupMemberResponse: {
+            display_name: string;
+            email?: string | null;
             /** Format: uuid */
             id: string;
+            status: components["schemas"]["UserStatusDto"];
+        };
+        GroupResponse: {
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            member_count: number;
             model_ids: string[];
             name: string;
+            source: components["schemas"]["GroupSourceDto"];
+            updated_at: string;
         };
         /** @enum {string} */
+        GroupSourceDto: "idp" | "local";
+        /** @enum {string} */
         HttpMethodDto: "GET";
+        IdentityBindingListResponse: {
+            items: components["schemas"]["IdentityBindingResponse"][];
+        };
+        IdentityBindingResponse: {
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            issuer: string;
+            subject: string;
+            /** Format: uuid */
+            tenant_id: string;
+        };
         /** @enum {string} */
         ImageMediaTypeInput: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
         ImageSourceInput: {
@@ -1636,6 +1947,45 @@ export interface components {
         SnapshotFailureDto: "load" | "validation" | "target";
         /** @enum {string} */
         SnapshotHealthDto: "ready" | "stale" | "unavailable";
+        TenantCountsResponse: {
+            /** Format: int64 */
+            active_user_count: number;
+            /** Format: int64 */
+            channel_count: number;
+            /** Format: int64 */
+            mcp_service_count: number;
+            /** Format: int64 */
+            model_count: number;
+            /** Format: int64 */
+            user_count: number;
+        };
+        TenantListResponse: {
+            items: components["schemas"]["TenantResponse"][];
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            page_size: number;
+            /** Format: int64 */
+            total: number;
+        };
+        TenantMutationResponse: {
+            tenant: components["schemas"]["TenantResponse"];
+        };
+        TenantResponse: {
+            api_keys_enabled: boolean;
+            counts: components["schemas"]["TenantCountsResponse"];
+            created_at: string;
+            description?: string | null;
+            disabled_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            slug: string;
+            status: components["schemas"]["TenantStatusDto"];
+            updated_at: string;
+        };
+        /** @enum {string} */
+        TenantStatusDto: "active" | "disabled";
         TextBlockInput: {
             /**
              * @description Accepted for Anthropic prompt-cache compatibility; the gateway does not
@@ -1737,8 +2087,14 @@ export interface components {
             provider_id: string;
             provider_model_additions?: components["schemas"]["ProviderModelRequest"][];
         };
+        UpdateGroupMembersRequest: {
+            user_ids: string[];
+        };
         UpdateGroupModelsRequest: {
             model_ids: string[];
+        };
+        UpdateGroupRequest: {
+            name: string;
         };
         UpdateModelRequest: {
             display_name?: string | null;
@@ -1770,6 +2126,75 @@ export interface components {
         UpdateStatusRequest: {
             status: components["schemas"]["UserStatusDto"];
         };
+        UpdateTenantRequest: {
+            description?: string | null;
+            name: string;
+        };
+        UsageAmountsResponse: {
+            /** Format: int64 */
+            calls_charged_none: number;
+            /** Format: int64 */
+            calls_unsettled: number;
+            /** Format: int64 */
+            charged_by_reservation_micros: number;
+            /** Format: int64 */
+            charged_by_usage_micros: number;
+            /** Format: int64 */
+            charged_micros: number;
+            currency: components["schemas"]["CurrencyDto"];
+            /** Format: int64 */
+            reserved_outstanding_micros: number;
+        };
+        UsageBreakdownItemResponse: components["schemas"]["UsageUserUsageResponse"] | components["schemas"]["UsageModelUsageResponse"];
+        UsageBreakdownResponse: {
+            dimension: string;
+            items: components["schemas"]["UsageBreakdownItemResponse"][];
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            page_size: number;
+            /** Format: int64 */
+            total: number;
+        };
+        UsageBucketResponse: {
+            amounts: components["schemas"]["UsageAmountsResponse"][];
+            bucket_start: string;
+            /** Format: int64 */
+            calls: number;
+            tokens: components["schemas"]["UsageTokenTotalsResponse"];
+        };
+        UsageCallCountsResponse: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            incomplete: number;
+            /** Format: int64 */
+            missing_usage: number;
+            /** Format: int64 */
+            partial_usage: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            succeeded: number;
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            unknown: number;
+        };
+        UsageModelUsageResponse: {
+            amounts: components["schemas"]["UsageAmountsResponse"][];
+            /** Format: double */
+            cache_hit_rate?: number | null;
+            /** Format: int64 */
+            calls: number;
+            logical_model: string;
+            /** Format: uuid */
+            logical_model_id: string;
+            model_display_name?: string | null;
+            model_name?: string | null;
+            performance: components["schemas"]["UsagePerformanceResponse"];
+            tokens: components["schemas"]["UsageTokenTotalsResponse"];
+        };
         UsagePageResponse: {
             items: components["schemas"]["AccountUsageResponse"][];
             /** Format: int64 */
@@ -1778,6 +2203,22 @@ export interface components {
             page_size: number;
             /** Format: int64 */
             total: number;
+        };
+        UsagePerformanceResponse: {
+            /** Format: double */
+            duration_p50_ms?: number | null;
+            /** Format: double */
+            duration_p95_ms?: number | null;
+            /** Format: double */
+            ttft_p50_ms?: number | null;
+            /** Format: double */
+            ttft_p95_ms?: number | null;
+        };
+        UsageRangeResponse: {
+            from: string;
+            granularity: string;
+            timezone: string;
+            to: string;
         };
         UsageResponse: {
             /** Format: int64 */
@@ -1788,6 +2229,49 @@ export interface components {
             input_tokens?: number | null;
             /** Format: int64 */
             output_tokens?: number | null;
+        };
+        /** @description Totals and buckets shared by both perspectives. */
+        UsageSummaryResponse: {
+            generated_at: string;
+            range: components["schemas"]["UsageRangeResponse"];
+            series: components["schemas"]["UsageBucketResponse"][];
+            totals: components["schemas"]["UsageTotalsResponse"];
+        };
+        UsageTokenTotalsResponse: {
+            /** Format: int64 */
+            cache_creation_input: number;
+            /** Format: int64 */
+            cache_read_input: number;
+            /** Format: int64 */
+            calls_with_usage: number;
+            /** Format: int64 */
+            input: number;
+            /** Format: int64 */
+            output: number;
+            /** Format: int64 */
+            total: number;
+        };
+        UsageTotalsResponse: {
+            amounts: components["schemas"]["UsageAmountsResponse"][];
+            /** Format: double */
+            cache_hit_rate?: number | null;
+            calls: components["schemas"]["UsageCallCountsResponse"];
+            performance: components["schemas"]["UsagePerformanceResponse"];
+            /** Format: double */
+            success_rate?: number | null;
+            tokens: components["schemas"]["UsageTokenTotalsResponse"];
+        };
+        UsageUserUsageResponse: {
+            amounts: components["schemas"]["UsageAmountsResponse"][];
+            calls: components["schemas"]["UsageCallCountsResponse"];
+            display_name: string;
+            email?: string | null;
+            status: string;
+            /** Format: double */
+            success_rate?: number | null;
+            tokens: components["schemas"]["UsageTokenTotalsResponse"];
+            /** Format: uuid */
+            user_id: string;
         };
         UserDetailResponse: {
             audit_events: components["schemas"]["AuditEventResponse"][];
@@ -1885,6 +2369,7 @@ export interface operations {
                 page_size?: number;
                 user_id?: string;
                 actor_id?: string;
+                tenant_id?: string;
                 from?: string;
                 to?: string;
             };
@@ -1950,6 +2435,7 @@ export interface operations {
                 status?: components["schemas"]["AssetStatusDto"];
                 model_id?: string;
                 group_id?: string;
+                tenant_id?: string;
             };
             header?: never;
             path?: never;
@@ -2046,6 +2532,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or not active */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2671,7 +3166,9 @@ export interface operations {
     };
     list_groups: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2687,6 +3184,299 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGroupRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGroupRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_group_members: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                query?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMemberListResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    replace_group_members: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGroupMembersRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2739,7 +3529,9 @@ export interface operations {
     };
     current_policy: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2773,6 +3565,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Target tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description MCP storage unavailable */
             503: {
                 headers: {
@@ -2786,7 +3587,9 @@ export interface operations {
     };
     publish_policy: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2833,6 +3636,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Target tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Policy publication conflict */
             409: {
                 headers: {
@@ -2855,7 +3667,9 @@ export interface operations {
     };
     list_rest_apis: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2942,6 +3756,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or inactive */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3188,7 +4011,9 @@ export interface operations {
     };
     list_services: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3275,6 +4100,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or inactive */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3600,7 +4434,9 @@ export interface operations {
     };
     list_tools: {
         parameters: {
-            query?: never;
+            query?: {
+                tenant_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3687,6 +4523,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or inactive */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4019,6 +4864,7 @@ export interface operations {
                 status?: components["schemas"]["AssetStatusDto"];
                 model_id?: string;
                 group_id?: string;
+                tenant_id?: string;
             };
             header?: never;
             path?: never;
@@ -4115,6 +4961,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or not active */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4415,6 +5270,7 @@ export interface operations {
                 status?: components["schemas"]["AssetStatusDto"];
                 model_id?: string;
                 group_id?: string;
+                tenant_id?: string;
             };
             header?: never;
             path?: never;
@@ -4511,6 +5367,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or not active */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4764,6 +5629,7 @@ export interface operations {
                 status?: components["schemas"]["AssetStatusDto"];
                 model_id?: string;
                 group_id?: string;
+                tenant_id?: string;
             };
             header?: never;
             path?: never;
@@ -4860,6 +5726,15 @@ export interface operations {
             };
             /** @description Platform administrator required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Target tenant not found or not active */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5178,6 +6053,866 @@ export interface operations {
             };
         };
     };
+    list_tenants: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                query?: string;
+                status?: components["schemas"]["TenantStatusDto"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenants page with summary counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantListResponse"];
+                };
+            };
+            /** @description Invalid query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_tenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTenantRequest"];
+            };
+        };
+        responses: {
+            /** @description Created tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantMutationResponse"];
+                };
+            };
+            /** @description Invalid body or tenant definition */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant slug conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_tenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tenant detail with summary counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantResponse"];
+                };
+            };
+            /** @description Invalid tenant ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_tenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTenantRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantMutationResponse"];
+                };
+            };
+            /** @description Invalid body or tenant update */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_scoped_tenant_api_key_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPolicyResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    set_scoped_tenant_api_key_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApiKeyPolicyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPolicyResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disable_tenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disabled tenant; sessions revoked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantMutationResponse"];
+                };
+            };
+            /** @description Invalid tenant ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No active platform administrator left in other active tenants */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    enable_tenant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled tenant; revoked sessions are not restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantMutationResponse"];
+                };
+            };
+            /** @description Invalid tenant ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_identity_bindings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Identity pre-bindings for the tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityBindingListResponse"];
+                };
+            };
+            /** @description Invalid tenant ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_identity_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateIdentityBindingRequest"];
+            };
+        };
+        responses: {
+            /** @description Created identity pre-binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityBindingResponse"];
+                };
+            };
+            /** @description Invalid issuer or subject */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Identity already bound or user belongs to another tenant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_identity_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Tenant ID */
+                id: string;
+                /** @description Identity binding ID */
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Identity binding deleted; existing users are unchanged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid tenant or binding ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Platform administrator required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant or binding not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Tenant storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_usage_breakdown: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                granularity?: string;
+                /** @description `user` or `model`. */
+                dimension: string;
+                /** @description `tokens_total` (default), `calls` or `charged`. */
+                order_by?: string;
+                /** @description Required when `order_by=charged`. */
+                currency?: components["schemas"]["CurrencyDto"];
+                user_id?: string;
+                logical_model_id?: string;
+                tenant_id?: string;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated usage ranking by user or by model */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageBreakdownResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_admin_usage_summary: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                granularity?: string;
+                user_id?: string;
+                logical_model_id?: string;
+                tenant_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Usage totals and UTC+8 buckets for the selected scope */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageSummaryResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_users: {
         parameters: {
             query?: {
@@ -5185,6 +6920,7 @@ export interface operations {
                 page_size?: number;
                 query?: string;
                 status?: components["schemas"]["UserStatusDto"];
+                tenant_id?: string;
             };
             header?: never;
             path?: never;
@@ -5650,11 +7386,78 @@ export interface operations {
             };
         };
     };
+    get_user_tenant_api_key_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Raw policy of the target user's actual tenant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPolicyResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_user_usage: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
+                from?: string;
+                to?: string;
+                logical_model?: string;
+                status?: string;
+                charge_basis?: string;
             };
             header?: never;
             path: {
@@ -5670,6 +7473,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminUsagePageResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             403: {
@@ -6012,6 +7823,11 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                from?: string;
+                to?: string;
+                logical_model?: string;
+                status?: string;
+                charge_basis?: string;
             };
             header?: never;
             path?: never;
@@ -6028,7 +7844,58 @@ export interface operations {
                     "application/json": components["schemas"]["UsagePageResponse"];
                 };
             };
-            /** @description Invalid pagination */
+            /** @description Invalid pagination or filters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No valid session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_account_usage_summary: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                granularity?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current user's usage totals, UTC+8 buckets and per-model usage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountUsageSummaryResponse"];
+                };
+            };
+            /** @description Invalid or unaligned time range */
             400: {
                 headers: {
                     [name: string]: unknown;

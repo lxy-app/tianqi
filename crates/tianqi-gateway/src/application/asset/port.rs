@@ -61,6 +61,7 @@ pub(crate) trait AssetWriteTransaction: Send {
     async fn create_asset(
         &mut self,
         context: AuditContext,
+        tenant_id: Option<Uuid>,
         name: String,
         definition: AssetDefinition,
     ) -> Result<Asset, AssetApplicationError>;
@@ -92,7 +93,11 @@ pub(crate) trait AssetWriteTransaction: Send {
         excluded_route_id: Uuid,
     ) -> Result<bool, AssetApplicationError>;
 
-    async fn user_group_exists(&mut self, group_id: Uuid) -> Result<bool, AssetApplicationError>;
+    async fn user_group_exists(
+        &mut self,
+        group_id: Uuid,
+        tenant: &str,
+    ) -> Result<bool, AssetApplicationError>;
 
     async fn provider_models_in_use(
         &mut self,
