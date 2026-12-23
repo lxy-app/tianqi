@@ -142,6 +142,7 @@ mod tests {
                     messages: &messages,
                     system: None,
                     tools: &tools,
+                    thinking: None,
                     max_tokens: 32,
                     stream: false,
                 })

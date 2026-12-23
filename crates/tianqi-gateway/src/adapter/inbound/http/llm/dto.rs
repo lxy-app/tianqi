@@ -6,7 +6,8 @@ use crate::{
     application::llm::{
         AccountModelPage, AccountModelQuery, AccountModelView, ContentBlock,
         DEFAULT_MODEL_LIST_LIMIT, ImageMediaType, InputMessage, MessageCommand, MessageResult,
-        MessageRole, ResponseBlock, ToolDefinition, is_valid_base64_image,
+        MessageRole, ResponseBlock, ThinkingConfig, ThinkingDisplay, ToolDefinition,
+        is_valid_base64_image,
     },
     domain::quota::TokenUsage,
 };
@@ -91,6 +92,45 @@ pub(crate) struct MessagesRequest {
     pub(crate) stream: bool,
     #[serde(default)]
     pub(crate) tools: Vec<ToolInput>,
+    #[serde(default)]
+    pub(crate) thinking: Option<ThinkingInput>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ThinkingInput {
+    Disabled,
+    Enabled {
+        budget_tokens: u32,
+        #[serde(default)]
+        display: ThinkingDisplayInput,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThinkingDisplayInput {
+    #[default]
+    Summarized,
+    Omitted,
+}
+
+impl From<ThinkingInput> for ThinkingConfig {
+    fn from(thinking: ThinkingInput) -> Self {
+        match thinking {
+            ThinkingInput::Disabled => Self::Disabled,
+            ThinkingInput::Enabled {
+                budget_tokens,
+                display,
+            } => Self::Enabled {
+                budget_tokens,
+                display: match display {
+                    ThinkingDisplayInput::Summarized => ThinkingDisplay::Summarized,
+                    ThinkingDisplayInput::Omitted => ThinkingDisplay::Omitted,
+                },
+            },
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -166,6 +206,10 @@ pub(crate) enum MessageBlockInput {
         #[serde(default)]
         cache_control: Option<serde_json::Value>,
     },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String, signature: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
     #[serde(rename = "tool_result")]
     ToolResult {
         tool_use_id: String,
@@ -276,9 +320,14 @@ impl MessagesRequest {
                         )
                     }))
                 || (role == MessageRole::User
-                    && content
-                        .iter()
-                        .any(|block| matches!(block, ContentBlock::ToolUse { .. })))
+                    && content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ContentBlock::Thinking { .. }
+                                | ContentBlock::RedactedThinking { .. }
+                                | ContentBlock::ToolUse { .. }
+                        )
+                    }))
             {
                 return Err(());
             }
@@ -299,6 +348,7 @@ impl MessagesRequest {
             messages,
             system,
             tools,
+            thinking: self.thinking.map(Into::into),
             max_tokens: self.max_tokens,
             stream: self.stream,
             request_bytes,
@@ -341,6 +391,26 @@ fn convert_message_block(block: MessageBlockInput) -> Result<ContentBlock, ()> {
                 Err(())
             } else {
                 Ok(ContentBlock::ToolUse { id, name, input })
+            }
+        }
+        MessageBlockInput::Thinking {
+            thinking,
+            signature,
+        } => {
+            if signature.is_empty() {
+                Err(())
+            } else {
+                Ok(ContentBlock::Thinking {
+                    thinking,
+                    signature,
+                })
+            }
+        }
+        MessageBlockInput::RedactedThinking { data } => {
+            if data.is_empty() {
+                Err(())
+            } else {
+                Ok(ContentBlock::RedactedThinking { data })
             }
         }
         MessageBlockInput::ToolResult {
@@ -525,6 +595,58 @@ mod request_tests {
     }
 
     #[test]
+    fn dsh_high_thinking_and_signed_history_are_preserved() {
+        let request: MessagesRequest = serde_json::from_value(serde_json::json!({
+            "model":"chat-default",
+            "messages":[
+                {"role":"user","content":"hello"},
+                {"role":"assistant","content":[
+                    {"type":"thinking","thinking":"considering","signature":"signed"},
+                    {"type":"redacted_thinking","data":"opaque"},
+                    {"type":"text","text":"answer"}
+                ]},
+                {"role":"user","content":"continue"}
+            ],
+            "max_tokens":4096,
+            "stream":true,
+            "thinking":{"type":"enabled","budget_tokens":3072,"display":"summarized"}
+        }))
+        .expect("DSH high-thinking request");
+        let command = request.try_into_command(2048).expect("command");
+        assert_eq!(
+            command.thinking,
+            Some(ThinkingConfig::Enabled {
+                budget_tokens: 3072,
+                display: ThinkingDisplay::Summarized,
+            })
+        );
+        assert_eq!(
+            command.messages[1].content[..2],
+            [
+                ContentBlock::Thinking {
+                    thinking: "considering".to_owned(),
+                    signature: "signed".to_owned(),
+                },
+                ContentBlock::RedactedThinking {
+                    data: "opaque".to_owned(),
+                },
+            ]
+        );
+
+        let disabled: MessagesRequest = serde_json::from_value(serde_json::json!({
+            "model":"chat-default",
+            "messages":[{"role":"user","content":"hello"}],
+            "max_tokens":2048,
+            "thinking":{"type":"disabled"}
+        }))
+        .expect("disabled thinking");
+        assert_eq!(
+            disabled.try_into_command(256).expect("command").thinking,
+            Some(ThinkingConfig::Disabled)
+        );
+    }
+
+    #[test]
     fn image_request_accepts_supported_base64_media_types() {
         for (media_type, expected) in [
             ("image/jpeg", ImageMediaType::Jpeg),
@@ -621,6 +743,26 @@ mod request_tests {
             }),
             serde_json::json!({
                 "model":"chat-default",
+                "messages":[{"role":"user","content":[
+                    {"type":"thinking","thinking":"not valid here","signature":"signed"}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"assistant","content":[
+                    {"type":"thinking","thinking":"missing signature","signature":""}
+                ]}],
+                "max_tokens":64
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":"hello"}],
+                "max_tokens":64,
+                "thinking":{"type":"adaptive"}
+            }),
+            serde_json::json!({
+                "model":"chat-default",
                 "messages":[{"role":"user","content":"hello"}],
                 "max_tokens":64,
                 "tools":[{"name":"bash","input_schema":{"type":"object"},"unknown":true}]
@@ -653,6 +795,10 @@ pub(crate) struct MessageResponse {
 pub(crate) enum MessageBlockResponse {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String, signature: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -696,6 +842,16 @@ impl From<MessageResult> for MessageResponse {
                 .into_iter()
                 .map(|block| match block {
                     ResponseBlock::Text { text } => MessageBlockResponse::Text { text },
+                    ResponseBlock::Thinking {
+                        thinking,
+                        signature,
+                    } => MessageBlockResponse::Thinking {
+                        thinking,
+                        signature,
+                    },
+                    ResponseBlock::RedactedThinking { data } => {
+                        MessageBlockResponse::RedactedThinking { data }
+                    }
                     ResponseBlock::ToolUse { id, name, input } => {
                         MessageBlockResponse::ToolUse { id, name, input }
                     }

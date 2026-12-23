@@ -7440,6 +7440,46 @@
           {
             "type": "object",
             "required": [
+              "thinking",
+              "signature",
+              "type"
+            ],
+            "properties": {
+              "signature": {
+                "type": "string"
+              },
+              "thinking": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "thinking"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "redacted_thinking"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "tool_use_id",
               "content",
               "type"
@@ -7484,6 +7524,46 @@
                 "type": "string",
                 "enum": [
                   "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "thinking",
+              "signature",
+              "type"
+            ],
+            "properties": {
+              "signature": {
+                "type": "string"
+              },
+              "thinking": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "thinking"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "redacted_thinking"
                 ]
               }
             }
@@ -7625,6 +7705,16 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/TextInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thinking": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingInput"
               },
               {
                 "type": "null"
@@ -8499,6 +8589,54 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TextBlockInput"
+            }
+          }
+        ]
+      },
+      "ThinkingDisplayInput": {
+        "type": "string",
+        "enum": [
+          "summarized",
+          "omitted"
+        ]
+      },
+      "ThinkingInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "disabled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "budget_tokens",
+              "type"
+            ],
+            "properties": {
+              "budget_tokens": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "display": {
+                "$ref": "#/components/schemas/ThinkingDisplayInput"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "enabled"
+                ]
+              }
             }
           }
         ]

@@ -213,6 +213,13 @@ fn encode_event(logical_model: &str, event: MessageEvent) -> Result<Event, LlmEr
         MessageEvent::ContentBlockStart { index, start } => {
             let content_block = match start {
                 BlockStart::Text => json!({"type":"text","text":""}),
+                BlockStart::Thinking {
+                    thinking,
+                    signature,
+                } => json!({"type":"thinking","thinking":thinking,"signature":signature}),
+                BlockStart::RedactedThinking { data } => {
+                    json!({"type":"redacted_thinking","data":data})
+                }
                 BlockStart::ToolUse { id, name } => {
                     json!({"type":"tool_use","id":id,"name":name,"input":{}})
                 }
@@ -229,6 +236,12 @@ fn encode_event(logical_model: &str, event: MessageEvent) -> Result<Event, LlmEr
         MessageEvent::ContentBlockDelta { index, delta } => {
             let delta = match delta {
                 BlockDelta::Text { text } => json!({"type":"text_delta","text":text}),
+                BlockDelta::Thinking { thinking } => {
+                    json!({"type":"thinking_delta","thinking":thinking})
+                }
+                BlockDelta::Signature { signature } => {
+                    json!({"type":"signature_delta","signature":signature})
+                }
                 BlockDelta::InputJson { partial_json } => {
                     json!({"type":"input_json_delta","partial_json":partial_json})
                 }
@@ -348,6 +361,55 @@ mod tests {
         let delta = format!("{delta:?}");
         assert!(delta.contains("input_json_delta"));
         assert!(delta.contains("partial_json"));
+    }
+
+    #[test]
+    fn thinking_blocks_encode_as_standard_anthropic_sse_events() {
+        let start = encode_event(
+            "logical-chat",
+            MessageEvent::ContentBlockStart {
+                index: 0,
+                start: BlockStart::Thinking {
+                    thinking: String::new(),
+                    signature: String::new(),
+                },
+            },
+        )
+        .expect("encode thinking start");
+        let start = format!("{start:?}");
+        assert!(start.contains("thinking"));
+        assert!(start.contains(r#"signature\""#));
+
+        for delta in [
+            BlockDelta::Thinking {
+                thinking: "reasoning".to_owned(),
+            },
+            BlockDelta::Signature {
+                signature: "signed".to_owned(),
+            },
+        ] {
+            let event = encode_event(
+                "logical-chat",
+                MessageEvent::ContentBlockDelta { index: 0, delta },
+            )
+            .expect("encode thinking delta");
+            let rendered = format!("{event:?}");
+            assert!(rendered.contains("content_block_delta"));
+        }
+
+        let redacted = encode_event(
+            "logical-chat",
+            MessageEvent::ContentBlockStart {
+                index: 1,
+                start: BlockStart::RedactedThinking {
+                    data: "opaque".to_owned(),
+                },
+            },
+        )
+        .expect("encode redacted thinking");
+        let rendered = format!("{redacted:?}");
+        assert!(rendered.contains("redacted_thinking"));
+        assert!(rendered.contains("opaque"));
     }
 
     mod openai_end_to_end {

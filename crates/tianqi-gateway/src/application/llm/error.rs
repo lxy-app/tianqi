@@ -12,6 +12,8 @@ pub(crate) enum LlmError {
     RequestBodyTooLarge,
     #[error("no route supports the request input modalities")]
     UnsupportedInputModality,
+    #[error("the selected route does not support extended thinking")]
+    UnsupportedThinking,
     #[error("self-service API keys are disabled for this user")]
     ApiKeyCreationDisabled,
     #[error("the balance for the model pricing currency is insufficient")]
@@ -51,6 +53,7 @@ impl LlmError {
             Self::InvalidRequest => "invalid_request_error",
             Self::RequestBodyTooLarge => "request_body_too_large",
             Self::UnsupportedInputModality => "unsupported_input_modality",
+            Self::UnsupportedThinking => "unsupported_thinking",
             Self::ApiKeyCreationDisabled => "api_key_creation_disabled",
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limit_error",

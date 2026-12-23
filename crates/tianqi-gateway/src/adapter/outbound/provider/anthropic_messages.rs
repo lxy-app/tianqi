@@ -12,7 +12,7 @@ use crate::{
         AnthropicProvider, AnthropicRequest, AnthropicResponse, AnthropicStream,
         AnthropicStreamItem, BlockDelta, BlockStart, ContentBlock, InputMessage, MessageEvent,
         MessageResult, MessageRole, ProviderError, ProviderErrorKind, ResponseBlock,
-        ToolDefinition,
+        ThinkingConfig, ToolDefinition,
     },
     domain::{quota::TokenUsage, snapshot::RouteSelection},
 };
@@ -141,9 +141,13 @@ struct UpstreamRequest<'a> {
 }
 
 #[derive(Serialize)]
-struct UpstreamThinking {
-    #[serde(rename = "type")]
-    kind: &'static str,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum UpstreamThinking {
+    Disabled,
+    Enabled {
+        budget_tokens: u32,
+        display: &'static str,
+    },
 }
 
 #[derive(Serialize)]
@@ -165,6 +169,13 @@ struct UpstreamTool<'a> {
 enum UpstreamBlock<'a> {
     #[serde(rename = "text")]
     Text { text: &'a str },
+    #[serde(rename = "thinking")]
+    Thinking {
+        thinking: &'a str,
+        signature: &'a str,
+    },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: &'a str },
     #[serde(rename = "image")]
     Image { source: UpstreamImageSource<'a> },
     #[serde(rename = "tool_use")]
@@ -197,10 +208,18 @@ impl<'a> From<&AnthropicRequest<'a>> for UpstreamRequest<'a> {
             system: request.system,
             max_tokens: request.max_tokens,
             stream: request.stream,
-            // Extended thinking is not part of the gateway contract. Some
-            // Anthropic-compatible providers enable it by default, which would
-            // otherwise return content blocks this adapter must reject.
-            thinking: UpstreamThinking { kind: "disabled" },
+            // Keep the prior safe default for callers that do not request
+            // Extended Thinking; an explicit request retains its full meaning.
+            thinking: match request.thinking {
+                None | Some(ThinkingConfig::Disabled) => UpstreamThinking::Disabled,
+                Some(ThinkingConfig::Enabled {
+                    budget_tokens,
+                    display,
+                }) => UpstreamThinking::Enabled {
+                    budget_tokens,
+                    display: display.as_str(),
+                },
+            },
             tools: request.tools.iter().map(UpstreamTool::from).collect(),
         }
     }
@@ -232,6 +251,14 @@ impl<'a> From<&'a ContentBlock> for UpstreamBlock<'a> {
     fn from(block: &'a ContentBlock) -> Self {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+            } => Self::Thinking {
+                thinking,
+                signature,
+            },
+            ContentBlock::RedactedThinking { data } => Self::RedactedThinking { data },
             ContentBlock::Image { media_type, data } => Self::Image {
                 source: UpstreamImageSource {
                     kind: "base64",
@@ -341,6 +368,10 @@ struct CompleteMessage {
 enum CompleteBlock {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String, signature: String },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -360,6 +391,19 @@ fn parse_complete_message(
         .into_iter()
         .map(|block| match block {
             CompleteBlock::Text { text } => Ok(ResponseBlock::Text { text }),
+            CompleteBlock::Thinking {
+                thinking,
+                signature,
+            } => Ok(ResponseBlock::Thinking {
+                thinking,
+                signature,
+            }),
+            CompleteBlock::RedactedThinking { data } => {
+                if data.is_empty() {
+                    return Err(invalid_response());
+                }
+                Ok(ResponseBlock::RedactedThinking { data })
+            }
             CompleteBlock::ToolUse { id, name, input } => {
                 validate_tool_call(&id, &name, &input)?;
                 Ok(ResponseBlock::ToolUse { id, name, input })
@@ -572,6 +616,8 @@ struct StreamProtocol {
 #[derive(Clone, Copy)]
 enum OpenBlockKind {
     Text,
+    Thinking,
+    RedactedThinking,
     ToolUse,
 }
 
@@ -632,6 +678,25 @@ impl StreamProtocol {
                 }
                 (BlockStart::Text, OpenBlockKind::Text)
             }
+            StartBlock::Thinking {
+                thinking,
+                signature,
+            } => (
+                BlockStart::Thinking {
+                    thinking,
+                    signature: signature.unwrap_or_default(),
+                },
+                OpenBlockKind::Thinking,
+            ),
+            StartBlock::RedactedThinking { data } => {
+                if data.is_empty() {
+                    return Err(invalid_response());
+                }
+                (
+                    BlockStart::RedactedThinking { data },
+                    OpenBlockKind::RedactedThinking,
+                )
+            }
             StartBlock::ToolUse { id, name, input } => {
                 if id.is_empty()
                     || name.is_empty()
@@ -670,6 +735,18 @@ impl StreamProtocol {
                     return Err(invalid_response());
                 }
                 BlockDelta::Text { text }
+            }
+            StreamDelta::Thinking { thinking } => {
+                if !matches!(kind, OpenBlockKind::Thinking) {
+                    return Err(invalid_response());
+                }
+                BlockDelta::Thinking { thinking }
+            }
+            StreamDelta::Signature { signature } => {
+                if !matches!(kind, OpenBlockKind::Thinking) {
+                    return Err(invalid_response());
+                }
+                BlockDelta::Signature { signature }
             }
             StreamDelta::InputJson { partial_json } => {
                 if !matches!(kind, OpenBlockKind::ToolUse) {
@@ -765,6 +842,14 @@ struct ContentBlockDeltaEvent {
 enum StartBlock {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking {
+        thinking: String,
+        #[serde(default)]
+        signature: Option<String>,
+    },
+    #[serde(rename = "redacted_thinking")]
+    RedactedThinking { data: String },
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -779,6 +864,10 @@ enum StartBlock {
 enum StreamDelta {
     #[serde(rename = "text_delta")]
     Text { text: String },
+    #[serde(rename = "thinking_delta")]
+    Thinking { thinking: String },
+    #[serde(rename = "signature_delta")]
+    Signature { signature: String },
     #[serde(rename = "input_json_delta")]
     InputJson { partial_json: String },
 }
@@ -979,6 +1068,7 @@ mod tests {
                 messages: &messages,
                 system: Some("Be concise"),
                 tools: &tools,
+                thinking: None,
                 max_tokens: 64,
                 stream,
             })
@@ -1380,6 +1470,7 @@ mod tests {
                 messages: &messages,
                 system: Some("Be concise"),
                 tools: &tools,
+                thinking: None,
                 max_tokens: 64,
                 stream: false,
             })
@@ -1446,6 +1537,7 @@ mod tests {
             messages: &messages,
             system: None,
             tools: &tools,
+            thinking: None,
             max_tokens: 64,
             stream: false,
         };
@@ -1465,6 +1557,177 @@ mod tests {
                 {"type": "text", "text": "describe this image"}
             ])
         );
+    }
+
+    #[test]
+    fn upstream_request_preserves_enabled_thinking_and_signed_history() {
+        let messages = vec![InputMessage {
+            role: MessageRole::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "considering".to_owned(),
+                    signature: "signed".to_owned(),
+                },
+                ContentBlock::RedactedThinking {
+                    data: "opaque".to_owned(),
+                },
+                ContentBlock::Text {
+                    text: "answer".to_owned(),
+                },
+            ],
+        }];
+        let tools = Vec::new();
+        let target = target("https://provider.example.com");
+        let credential = ChannelApiKey::new("sk-upstream-test".to_owned());
+        let request = AnthropicRequest {
+            target: &target,
+            logical_model: "logical-chat",
+            credential: &credential,
+            messages: &messages,
+            system: None,
+            tools: &tools,
+            thinking: Some(ThinkingConfig::Enabled {
+                budget_tokens: 3072,
+                display: crate::application::llm::ThinkingDisplay::Omitted,
+            }),
+            max_tokens: 4096,
+            stream: true,
+        };
+
+        let body = serde_json::to_value(UpstreamRequest::from(&request))
+            .expect("serialize enabled thinking request");
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"enabled","budget_tokens":3072,"display":"omitted"})
+        );
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type":"thinking","thinking":"considering","signature":"signed"},
+                {"type":"redacted_thinking","data":"opaque"},
+                {"type":"text","text":"answer"}
+            ])
+        );
+    }
+
+    #[test]
+    fn complete_parser_preserves_thinking_signatures_and_redacted_blocks() {
+        let mut message = complete_json();
+        message["content"] = json!([
+            {"type":"thinking","thinking":"considering","signature":"signed"},
+            {"type":"redacted_thinking","data":"opaque"},
+            {"type":"text","text":"answer"}
+        ]);
+        let result = parse_complete_message(
+            &serde_json::to_vec(&message).expect("response JSON"),
+            "logical-chat",
+        )
+        .expect("thinking response");
+        assert_eq!(
+            result.content,
+            vec![
+                ResponseBlock::Thinking {
+                    thinking: "considering".to_owned(),
+                    signature: "signed".to_owned(),
+                },
+                ResponseBlock::RedactedThinking {
+                    data: "opaque".to_owned(),
+                },
+                ResponseBlock::Text {
+                    text: "answer".to_owned(),
+                },
+            ]
+        );
+
+        message["content"] = json!([{"type":"thinking","thinking":"missing signature"}]);
+        assert!(
+            parse_complete_message(
+                &serde_json::to_vec(&message).expect("response JSON"),
+                "logical-chat",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stream_protocol_tracks_thinking_signature_and_redacted_blocks() {
+        let mut protocol = StreamProtocol::default();
+        let mut apply = |event_type: &str, data: Value| {
+            protocol.apply(RawSseEvent {
+                event_type: event_type.to_owned(),
+                data: serde_json::to_vec(&data).expect("event JSON"),
+            })
+        };
+        let events = vec![
+            apply(
+                "message_start",
+                json!({"type":"message_start","message":{
+                    "id":"msg-thinking","type":"message","role":"assistant",
+                    "model":"upstream","content":[],
+                    "usage":{"input_tokens":3,"output_tokens":0}
+                }}),
+            ),
+            apply(
+                "content_block_start",
+                json!({"type":"content_block_start","index":0,"content_block":{
+                    "type":"thinking","thinking":"","signature":""
+                }}),
+            ),
+            apply(
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{
+                    "type":"thinking_delta","thinking":"reasoning"
+                }}),
+            ),
+            apply(
+                "content_block_delta",
+                json!({"type":"content_block_delta","index":0,"delta":{
+                    "type":"signature_delta","signature":"signed"
+                }}),
+            ),
+            apply(
+                "content_block_stop",
+                json!({"type":"content_block_stop","index":0}),
+            ),
+            apply(
+                "content_block_start",
+                json!({"type":"content_block_start","index":1,"content_block":{
+                    "type":"redacted_thinking","data":"opaque"
+                }}),
+            ),
+            apply(
+                "content_block_stop",
+                json!({"type":"content_block_stop","index":1}),
+            ),
+            apply(
+                "message_delta",
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},
+                    "usage":{"output_tokens":4}}),
+            ),
+            apply("message_stop", json!({"type":"message_stop"})),
+        ];
+        assert!(events.iter().all(Result::is_ok), "events: {events:?}");
+        assert!(matches!(
+            &events[2],
+            Ok(MessageEvent::ContentBlockDelta {
+                delta: BlockDelta::Thinking { thinking },
+                ..
+            }) if thinking == "reasoning"
+        ));
+        assert!(matches!(
+            &events[3],
+            Ok(MessageEvent::ContentBlockDelta {
+                delta: BlockDelta::Signature { signature },
+                ..
+            }) if signature == "signed"
+        ));
+        assert!(matches!(
+            &events[5],
+            Ok(MessageEvent::ContentBlockStart {
+                start: BlockStart::RedactedThinking { data },
+                ..
+            }) if data == "opaque"
+        ));
     }
 
     #[test]

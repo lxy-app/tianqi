@@ -336,6 +336,55 @@ async fn tool_calling_messages_pass_the_http_contract_before_route_lookup() {
 }
 
 #[tokio::test]
+async fn dsh_high_thinking_and_signed_history_pass_the_http_contract() {
+    let (state, api_key) = authenticated_data_plane_state();
+    let response = build_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("anthropic-version", "2023-06-01")
+                .header("x-api-key", &api_key)
+                .body(Body::from(
+                    serde_json::json!({
+                        "model": "chat-default",
+                        "max_tokens": 4096,
+                        "stream": true,
+                        "thinking": {
+                            "type": "enabled",
+                            "budget_tokens": 3072,
+                            "display": "summarized"
+                        },
+                        "messages": [
+                            {"role": "user", "content": "hello"},
+                            {"role": "assistant", "content": [
+                                {
+                                    "type": "thinking",
+                                    "thinking": "considering",
+                                    "signature": "signed"
+                                },
+                                {"type": "text", "text": "answer"}
+                            ]},
+                            {"role": "user", "content": "continue"}
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("router");
+    // Passing parsing and command conversion reaches route lookup. The
+    // isolated fixture intentionally has no loaded route snapshot.
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json_body(response).await["error"]["type"],
+        "overloaded_error"
+    );
+}
+
+#[tokio::test]
 async fn base64_image_messages_pass_the_http_contract_before_route_lookup() {
     let (state, api_key) = authenticated_data_plane_state();
     let response = build_router(state)

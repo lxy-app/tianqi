@@ -17,12 +17,13 @@ use super::{
     ContentBlock, DataPlanePrincipal, FinishMessage, LlmError, MessageCommand,
     MessageCredentialResolver, MessageEvent, MessageResult, MessageRole, MessageStore,
     MessageTarget, MessageTerminalStatus, MessagesTimeouts, ProviderError, ProviderErrorKind,
-    is_valid_base64_image,
+    ThinkingConfig, is_valid_base64_image,
 };
 use crate::{
     application::asset::{AssetSnapshotService, SnapshotUseError},
     domain::{
         asset::InputModality,
+        asset::ProviderProtocol,
         quota::TokenUsage,
         snapshot::{ModelTarget, RouteSelection, SnapshotResolveError},
     },
@@ -151,6 +152,7 @@ impl MessagesService {
                 messages: &command.messages,
                 system: command.system.as_deref(),
                 tools: &command.tools,
+                thinking: command.thinking,
                 max_tokens: command.max_tokens,
                 stream: command.stream,
             })
@@ -260,6 +262,18 @@ impl MessagesService {
             })?;
         if target.model_id != model.id {
             return Err(LlmError::RouteUnavailable);
+        }
+        let requires_thinking = command.thinking.is_some_and(ThinkingConfig::is_enabled)
+            || command.messages.iter().any(|message| {
+                message.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+                    )
+                })
+            });
+        if requires_thinking && target.protocol != ProviderProtocol::AnthropicMessages {
+            return Err(LlmError::UnsupportedThinking);
         }
         if command.max_tokens > target.max_output_tokens
             || command.max_tokens >= target.max_context_tokens
@@ -440,8 +454,19 @@ fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), 
                         .content
                         .iter()
                         .any(|block| matches!(block, ContentBlock::Image { .. })))
+                || (message.role == MessageRole::User
+                    && message.content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ContentBlock::Thinking { .. }
+                                | ContentBlock::RedactedThinking { .. }
+                                | ContentBlock::ToolUse { .. }
+                        )
+                    }))
                 || message.content.iter().any(|block| match block {
                     ContentBlock::Text { text } => text.is_empty(),
+                    ContentBlock::Thinking { signature, .. } => signature.is_empty(),
+                    ContentBlock::RedactedThinking { data } => data.is_empty(),
                     ContentBlock::Image { data, .. } => !is_valid_base64_image(data),
                     ContentBlock::ToolUse { id, name, input } => {
                         id.is_empty()
@@ -458,6 +483,12 @@ fn validate_command(command: &MessageCommand, model: ModelTarget) -> Result<(), 
                 })
         })
         || command.system.as_ref().is_some_and(String::is_empty)
+        || command.thinking.is_some_and(|thinking| match thinking {
+            ThinkingConfig::Disabled => false,
+            ThinkingConfig::Enabled { budget_tokens, .. } => {
+                budget_tokens < 1024 || budget_tokens >= command.max_tokens
+            }
+        })
         || command.tools.len() > MAX_TOOLS
         || command.tools.iter().any(|tool| {
             tool.name.is_empty()
@@ -482,6 +513,8 @@ fn required_input_modalities(command: &MessageCommand) -> BTreeSet<InputModality
             modalities.insert(match block {
                 ContentBlock::Image { .. } => InputModality::Image,
                 ContentBlock::Text { .. }
+                | ContentBlock::Thinking { .. }
+                | ContentBlock::RedactedThinking { .. }
                 | ContentBlock::ToolUse { .. }
                 | ContentBlock::ToolResult { .. } => InputModality::Text,
             });
@@ -497,6 +530,12 @@ fn block_delta_has_output(event: &MessageEvent) -> bool {
             delta: BlockDelta::Text { text },
             ..
         } if !text.is_empty()
+    ) || matches!(
+        event,
+        MessageEvent::ContentBlockDelta {
+            delta: BlockDelta::Thinking { thinking },
+            ..
+        } if !thinking.is_empty()
     ) || matches!(
         event,
         MessageEvent::ContentBlockDelta {
@@ -679,6 +718,7 @@ mod tests {
         calls: AtomicUsize,
         models: Mutex<Vec<(String, String)>>,
         messages: Mutex<Vec<Vec<InputMessage>>>,
+        thinking: Mutex<Vec<Option<ThinkingConfig>>>,
     }
 
     impl FakeProvider {
@@ -688,6 +728,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 models: Mutex::new(Vec::new()),
                 messages: Mutex::new(Vec::new()),
+                thinking: Mutex::new(Vec::new()),
             }
         }
     }
@@ -708,6 +749,10 @@ mod tests {
                 .lock()
                 .expect("messages")
                 .push(request.messages.to_vec());
+            self.thinking
+                .lock()
+                .expect("thinking")
+                .push(request.thinking);
             match self
                 .reply
                 .lock()
@@ -937,6 +982,7 @@ mod tests {
             }],
             system: None,
             tools: Vec::new(),
+            thinking: None,
             max_tokens: 32,
             stream,
             request_bytes: 64,
@@ -1135,6 +1181,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enabled_thinking_reaches_anthropic_and_is_rejected_for_openai() {
+        let enabled = ThinkingConfig::Enabled {
+            budget_tokens: 1024,
+            display: crate::application::llm::ThinkingDisplay::Summarized,
+        };
+        let mut high = command(false);
+        high.max_tokens = 2048;
+        high.thinking = Some(enabled);
+
+        let anthropic = routed_fixture(complete_reply()).await;
+        anthropic
+            .service
+            .invoke(principal(), "request-thinking".to_owned(), high.clone())
+            .await
+            .expect("Anthropic extended thinking");
+        assert_eq!(
+            anthropic
+                .provider
+                .thinking
+                .lock()
+                .expect("thinking")
+                .as_slice(),
+            &[Some(enabled)]
+        );
+
+        let mut data = snapshot_data(true);
+        for asset in &mut data.assets {
+            if let AssetDefinition::Provider(provider) = &mut asset.definition {
+                provider.protocol = ProviderProtocol::OpenAiCompatible;
+            }
+        }
+        let openai = fixture(data, None, None, complete_reply()).await;
+        assert_eq!(
+            openai
+                .service
+                .invoke(principal(), "request-thinking".to_owned(), high)
+                .await
+                .err(),
+            Some(LlmError::UnsupportedThinking)
+        );
+        assert_eq!(openai.credentials.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(openai.provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            openai.store.finishes.lock().expect("finishes")[0].error_code,
+            Some("unsupported_thinking")
+        );
+
+        let mut history = command(false);
+        history.messages.push(InputMessage {
+            role: MessageRole::Assistant,
+            content: vec![ContentBlock::Thinking {
+                thinking: "reasoning".to_owned(),
+                signature: "signed".to_owned(),
+            }],
+        });
+        assert_eq!(
+            openai
+                .service
+                .invoke(principal(), "request-thinking-history".to_owned(), history)
+                .await
+                .err(),
+            Some(LlmError::UnsupportedThinking)
+        );
+        assert_eq!(openai.provider.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_thinking_budget_is_rejected_before_reservation() {
+        let fixture = routed_fixture(complete_reply()).await;
+        for budget_tokens in [0, 1023, 2048] {
+            let mut invalid = command(false);
+            invalid.max_tokens = 2048;
+            invalid.thinking = Some(ThinkingConfig::Enabled {
+                budget_tokens,
+                display: crate::application::llm::ThinkingDisplay::Summarized,
+            });
+            assert_eq!(
+                fixture
+                    .service
+                    .invoke(principal(), "request-thinking".to_owned(), invalid)
+                    .await
+                    .err(),
+                Some(LlmError::InvalidRequest)
+            );
+        }
+        assert!(fixture.store.begins.lock().expect("begins").is_empty());
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn invalid_base64_image_data_is_rejected_before_reservation() {
         let fixture = fixture(
             snapshot_data_with_modalities(
@@ -1175,6 +1311,16 @@ mod tests {
             required_input_modalities(&command),
             BTreeSet::from([InputModality::Image])
         );
+    }
+
+    #[test]
+    fn thinking_delta_counts_as_stream_output_for_ttft() {
+        assert!(block_delta_has_output(&MessageEvent::ContentBlockDelta {
+            index: 0,
+            delta: BlockDelta::Thinking {
+                thinking: "reasoning".to_owned(),
+            },
+        }));
     }
 
     #[tokio::test]

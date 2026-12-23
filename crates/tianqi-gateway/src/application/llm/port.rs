@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{
     AccountModelView, ApiKeyPolicyView, ApiKeyView, BalanceView, BeginMessage, BegunMessage,
     FinishMessage, GroupView, InputMessage, LlmError, MessageResult, MessageTarget, NewApiKey,
-    QuotaAdjustment, ToolDefinition, UsagePage, VerifiedAccessToken,
+    QuotaAdjustment, ThinkingConfig, ToolDefinition, UsagePage, VerifiedAccessToken,
 };
 use crate::{
     application::asset::ChannelApiKey,
@@ -114,6 +114,7 @@ pub(crate) struct AnthropicRequest<'a> {
     pub(crate) messages: &'a [InputMessage],
     pub(crate) system: Option<&'a str>,
     pub(crate) tools: &'a [ToolDefinition],
+    pub(crate) thinking: Option<ThinkingConfig>,
     pub(crate) max_tokens: u32,
     pub(crate) stream: bool,
 }

@@ -1363,6 +1363,15 @@ export interface components {
             /** @enum {string} */
             type: "tool_use";
         } | {
+            signature: string;
+            thinking: string;
+            /** @enum {string} */
+            type: "thinking";
+        } | {
+            data: string;
+            /** @enum {string} */
+            type: "redacted_thinking";
+        } | {
             cache_control?: unknown;
             content: components["schemas"]["ToolResultContentInput"];
             is_error?: boolean | null;
@@ -1374,6 +1383,15 @@ export interface components {
             text: string;
             /** @enum {string} */
             type: "text";
+        } | {
+            signature: string;
+            thinking: string;
+            /** @enum {string} */
+            type: "thinking";
+        } | {
+            data: string;
+            /** @enum {string} */
+            type: "redacted_thinking";
         } | {
             id: string;
             input: unknown;
@@ -1405,6 +1423,7 @@ export interface components {
             model: string;
             stream?: boolean;
             system?: components["schemas"]["TextInput"] | null;
+            thinking?: components["schemas"]["ThinkingInput"] | null;
             tools?: components["schemas"]["ToolInput"][];
         };
         ModelDefinitionResponse: {
@@ -1629,6 +1648,18 @@ export interface components {
         /** @enum {string} */
         TextBlockType: "text";
         TextInput: string | components["schemas"]["TextBlockInput"][];
+        /** @enum {string} */
+        ThinkingDisplayInput: "summarized" | "omitted";
+        ThinkingInput: {
+            /** @enum {string} */
+            type: "disabled";
+        } | {
+            /** Format: int32 */
+            budget_tokens: number;
+            display?: components["schemas"]["ThinkingDisplayInput"];
+            /** @enum {string} */
+            type: "enabled";
+        };
         TokenUsageResponse: {
             /** Format: int64 */
             cache_creation_input_tokens?: number | null;

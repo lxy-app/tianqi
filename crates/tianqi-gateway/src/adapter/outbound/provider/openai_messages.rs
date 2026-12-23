@@ -169,6 +169,12 @@ struct ChatToolCallFunction<'a> {
 
 impl<'a> ChatRequest<'a> {
     fn from_request(request: &'a AnthropicRequest<'a>) -> Result<Self, ProviderError> {
+        if request
+            .thinking
+            .is_some_and(|thinking| thinking.is_enabled())
+        {
+            return Err(ProviderError::before_send(ProviderErrorKind::Rejected));
+        }
         Ok(Self {
             model: &request.target.upstream_model,
             messages: chat_messages(request)?,
@@ -209,14 +215,25 @@ fn chat_messages<'a>(
     }
     for message in request.messages {
         match message.role {
-            MessageRole::User => push_user_message(&mut output, message),
+            MessageRole::User => push_user_message(&mut output, message)?,
             MessageRole::Assistant => push_assistant_message(&mut output, message)?,
         }
     }
     Ok(output)
 }
 
-fn push_user_message<'a>(output: &mut Vec<ChatMessage<'a>>, message: &'a InputMessage) {
+fn push_user_message<'a>(
+    output: &mut Vec<ChatMessage<'a>>,
+    message: &'a InputMessage,
+) -> Result<(), ProviderError> {
+    if message.content.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+        )
+    }) {
+        return Err(ProviderError::before_send(ProviderErrorKind::Rejected));
+    }
     // OpenAI expects tool results in `tool` messages right after the assistant
     // tool_calls turn. Emit them first, then remaining text/image blocks in
     // their original relative order.
@@ -248,11 +265,14 @@ fn push_user_message<'a>(output: &mut Vec<ChatMessage<'a>>, message: &'a InputMe
                     url: format!("data:{};base64,{}", media_type.as_str(), data),
                 },
             }),
-            ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. } => None,
+            ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. }
+            | ContentBlock::ToolUse { .. }
+            | ContentBlock::ToolResult { .. } => None,
         })
         .collect();
     if parts.is_empty() {
-        return;
+        return Ok(());
     }
     let content = match parts.as_slice() {
         [ChatPart::Text { text }] => ChatContent::Text(Cow::Borrowed(*text)),
@@ -264,12 +284,21 @@ fn push_user_message<'a>(output: &mut Vec<ChatMessage<'a>>, message: &'a InputMe
         tool_call_id: None,
         tool_calls: Vec::new(),
     });
+    Ok(())
 }
 
 fn push_assistant_message<'a>(
     output: &mut Vec<ChatMessage<'a>>,
     message: &'a InputMessage,
 ) -> Result<(), ProviderError> {
+    if message.content.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+        )
+    }) {
+        return Err(ProviderError::before_send(ProviderErrorKind::Rejected));
+    }
     let texts: Vec<&'a str> = message
         .content
         .iter()
@@ -990,6 +1019,7 @@ mod tests {
             messages,
             system,
             tools,
+            thinking: None,
             max_tokens: 123,
             stream,
         }
@@ -1235,6 +1265,43 @@ mod tests {
             "metadata",
         ] {
             assert!(body.get(forbidden).is_none(), "unexpected key {forbidden}");
+        }
+    }
+
+    #[test]
+    fn enabled_thinking_and_signed_history_fail_before_openai_serialization() {
+        let target = target(
+            "https://api.deepseek.com/v1",
+            ProviderProtocol::OpenAiCompatible,
+        );
+        let credential = ChannelApiKey::new("sk".to_owned());
+        let messages = sample_messages();
+        let tools = Vec::new();
+        let mut request = request_for(&target, &credential, &messages, &tools, None, true);
+        request.thinking = Some(crate::application::llm::ThinkingConfig::Enabled {
+            budget_tokens: 1024,
+            display: crate::application::llm::ThinkingDisplay::Summarized,
+        });
+        let error = ChatRequest::from_request(&request)
+            .err()
+            .expect("thinking must be rejected");
+        assert!(error.before_send);
+        assert_eq!(error.kind, ProviderErrorKind::Rejected);
+
+        for role in [MessageRole::User, MessageRole::Assistant] {
+            let messages = vec![InputMessage {
+                role,
+                content: vec![ContentBlock::Thinking {
+                    thinking: "reasoning".to_owned(),
+                    signature: "signed".to_owned(),
+                }],
+            }];
+            let request = request_for(&target, &credential, &messages, &tools, None, true);
+            let error = ChatRequest::from_request(&request)
+                .err()
+                .expect("thinking history must not be silently discarded");
+            assert!(error.before_send);
+            assert_eq!(error.kind, ProviderErrorKind::Rejected);
         }
     }
 

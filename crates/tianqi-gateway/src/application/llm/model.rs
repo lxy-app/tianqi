@@ -182,6 +182,13 @@ pub(crate) enum ContentBlock {
     Text {
         text: String,
     },
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
+    },
     Image {
         media_type: ImageMediaType,
         data: String,
@@ -247,12 +254,44 @@ pub(crate) struct ToolDefinition {
     pub(crate) input_schema: Value,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ThinkingConfig {
+    Disabled,
+    Enabled {
+        budget_tokens: u32,
+        display: ThinkingDisplay,
+    },
+}
+
+impl ThinkingConfig {
+    pub(crate) const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled { .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ThinkingDisplay {
+    #[default]
+    Summarized,
+    Omitted,
+}
+
+impl ThinkingDisplay {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Summarized => "summarized",
+            Self::Omitted => "omitted",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MessageCommand {
     pub(crate) logical_model: String,
     pub(crate) messages: Vec<InputMessage>,
     pub(crate) system: Option<String>,
     pub(crate) tools: Vec<ToolDefinition>,
+    pub(crate) thinking: Option<ThinkingConfig>,
     pub(crate) max_tokens: u32,
     pub(crate) stream: bool,
     pub(crate) request_bytes: usize,
@@ -262,6 +301,13 @@ pub(crate) struct MessageCommand {
 pub(crate) enum ResponseBlock {
     Text {
         text: String,
+    },
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
     },
     ToolUse {
         id: String,
@@ -283,12 +329,16 @@ pub(crate) struct MessageResult {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum BlockStart {
     Text,
+    Thinking { thinking: String, signature: String },
+    RedactedThinking { data: String },
     ToolUse { id: String, name: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum BlockDelta {
     Text { text: String },
+    Thinking { thinking: String },
+    Signature { signature: String },
     InputJson { partial_json: String },
 }
 

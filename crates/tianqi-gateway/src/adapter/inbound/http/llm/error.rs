@@ -38,6 +38,14 @@ impl MessagesError {
         )
     }
 
+    pub(crate) const fn unsupported_thinking() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "The selected model route does not support Extended Thinking.",
+        )
+    }
+
     pub(crate) const fn body_too_large() -> Self {
         Self::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -103,6 +111,7 @@ impl From<LlmError> for MessagesError {
                 "The request body exceeds the selected logical model size limit.",
             ),
             LlmError::UnsupportedInputModality => Self::unsupported_input_modality(),
+            LlmError::UnsupportedThinking => Self::unsupported_thinking(),
             LlmError::InvalidRequest | LlmError::ApiKeyCreationDisabled | LlmError::Conflict => {
                 Self::new(
                     StatusCode::BAD_REQUEST,
@@ -180,6 +189,17 @@ mod tests {
         assert_eq!(
             error.message(),
             "The logical model has no route that supports the request input modalities."
+        );
+    }
+
+    #[test]
+    fn unsupported_thinking_is_a_bad_request() {
+        let error = MessagesError::from(LlmError::UnsupportedThinking);
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.kind(), "invalid_request_error");
+        assert_eq!(
+            error.message(),
+            "The selected model route does not support Extended Thinking."
         );
     }
 

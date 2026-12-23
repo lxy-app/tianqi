@@ -389,7 +389,8 @@ impl From<LlmError> for ApiError {
             ),
             LlmError::InvalidRequest
             | LlmError::RequestBodyTooLarge
-            | LlmError::UnsupportedInputModality => Self::invalid_body(),
+            | LlmError::UnsupportedInputModality
+            | LlmError::UnsupportedThinking => Self::invalid_body(),
             LlmError::QuotaExceeded => Self::new(
                 StatusCode::CONFLICT,
                 "quota_exceeded",
