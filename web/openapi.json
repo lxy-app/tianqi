@@ -8295,6 +8295,12 @@
           }
         }
       },
+      "AnthropicBetaInput": {
+        "type": "string",
+        "enum": [
+          "interleaved-thinking-2025-05-14"
+        ]
+      },
       "AnthropicErrorBody": {
         "type": "object",
         "required": [
@@ -10037,6 +10043,13 @@
           "max_tokens"
         ],
         "properties": {
+          "betas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicBetaInput"
+            },
+            "description": "DSH sends this beta with Extended Thinking. Only\n`interleaved-thinking-2025-05-14` is accepted; it is not forwarded."
+          },
           "max_tokens": {
             "type": "integer",
             "format": "int32",

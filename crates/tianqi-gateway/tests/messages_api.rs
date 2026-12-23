@@ -356,6 +356,7 @@ async fn dsh_high_thinking_and_signed_history_pass_the_http_contract() {
                             "budget_tokens": 3072,
                             "display": "summarized"
                         },
+                        "betas": ["interleaved-thinking-2025-05-14"],
                         "messages": [
                             {"role": "user", "content": "hello"},
                             {"role": "assistant", "content": [

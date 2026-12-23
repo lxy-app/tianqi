@@ -135,7 +135,8 @@ struct UpstreamRequest<'a> {
     system: Option<&'a str>,
     max_tokens: u32,
     stream: bool,
-    thinking: UpstreamThinking,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<UpstreamThinking>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<UpstreamTool<'a>>,
 }
@@ -208,17 +209,18 @@ impl<'a> From<&AnthropicRequest<'a>> for UpstreamRequest<'a> {
             system: request.system,
             max_tokens: request.max_tokens,
             stream: request.stream,
-            // Keep the prior safe default for callers that do not request
-            // Extended Thinking; an explicit request retains its full meaning.
+            // An omitted preference lets the provider use its model default;
+            // explicit disabled and enabled retain their distinct meanings.
             thinking: match request.thinking {
-                None | Some(ThinkingConfig::Disabled) => UpstreamThinking::Disabled,
+                None => None,
+                Some(ThinkingConfig::Disabled) => Some(UpstreamThinking::Disabled),
                 Some(ThinkingConfig::Enabled {
                     budget_tokens,
                     display,
-                }) => UpstreamThinking::Enabled {
+                }) => Some(UpstreamThinking::Enabled {
                     budget_tokens,
                     display: display.as_str(),
-                },
+                }),
             },
             tools: request.tools.iter().map(UpstreamTool::from).collect(),
         }
@@ -1200,7 +1202,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_request_disables_default_thinking_and_uses_the_internal_contract() {
+    async fn upstream_request_omits_default_thinking_and_uses_the_internal_contract() {
         let observed = Arc::new(Mutex::new(None));
         let observed_handler = observed.clone();
         let app = Router::new().route(
@@ -1209,7 +1211,8 @@ mod tests {
                 let observed = observed_handler.clone();
                 async move {
                     let body: Value = serde_json::from_slice(&body).expect("request JSON");
-                    let thinking_disabled = body["thinking"]["type"] == "disabled";
+                    let thinking_disabled =
+                        body["thinking"].is_null() || body["thinking"]["type"] == "disabled";
                     *observed.lock().expect("observed request") = Some((headers, body));
                     let mut response = complete_json();
                     if !thinking_disabled {
@@ -1288,10 +1291,10 @@ mod tests {
                 ],
                 "system": "Be concise",
                 "max_tokens": 64,
-                "stream": false,
-                "thinking": {"type": "disabled"}
+                "stream": false
             })
         );
+        assert!(headers.get("anthropic-beta").is_none());
     }
 
     #[test]
@@ -1500,7 +1503,6 @@ mod tests {
                 "system": "Be concise",
                 "max_tokens": 64,
                 "stream": false,
-                "thinking": {"type": "disabled"},
                 "tools": [{
                     "name": "bash",
                     "description": "run a command",
@@ -1600,6 +1602,13 @@ mod tests {
             body["thinking"],
             json!({"type":"enabled","budget_tokens":3072,"display":"omitted"})
         );
+        let disabled = AnthropicRequest {
+            thinking: Some(ThinkingConfig::Disabled),
+            ..request
+        };
+        let body = serde_json::to_value(UpstreamRequest::from(&disabled))
+            .expect("serialize disabled thinking request");
+        assert_eq!(body["thinking"], json!({"type":"disabled"}));
         assert_eq!(
             body["messages"][0]["content"],
             json!([

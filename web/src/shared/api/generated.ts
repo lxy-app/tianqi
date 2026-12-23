@@ -1291,6 +1291,8 @@ export interface components {
             usage: components["schemas"]["AdminTokenUsageResponse"];
             usage_source: string;
         };
+        /** @enum {string} */
+        AnthropicBetaInput: "interleaved-thinking-2025-05-14";
         AnthropicErrorBody: {
             message: string;
             type: string;
@@ -1728,6 +1730,11 @@ export interface components {
         /** @enum {string} */
         MessageRoleDto: "user" | "assistant";
         MessagesRequest: {
+            /**
+             * @description DSH sends this beta with Extended Thinking. Only
+             *     `interleaved-thinking-2025-05-14` is accepted; it is not forwarded.
+             */
+            betas?: components["schemas"]["AnthropicBetaInput"][];
             /** Format: int32 */
             max_tokens: number;
             messages: components["schemas"]["MessageInput"][];

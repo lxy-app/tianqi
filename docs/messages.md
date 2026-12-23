@@ -47,6 +47,7 @@ x-api-key: <gateway-api-key>
 | `stream` | 可选，默认 `false`；`true` 时返回 SSE |
 | `tools` | 可选，最多 128 个自定义工具定义；包含 `name`、可选 `description` 和必须为 JSON object 的 `input_schema`；工具名不能重复 |
 | `thinking` | 可选；`{"type":"disabled"}` 或 `{"type":"enabled","budget_tokens":N,"display":"summarized"|"omitted"}`；`N >= 1024` 且小于 `max_tokens`，`display` 缺省为 `summarized`；enabled 仅支持 `anthropic_messages` 路由 |
+| `betas` | 可选；为兼容 DSH Extended Thinking，仅允许 `interleaved-thinking-2025-05-14`，接受后不向上游转发；其他 beta 明确拒绝 |
 
 DSH 等 Anthropic SDK 调用方的 API 根地址应填写网关根地址（例如 `http://127.0.0.1:5173`），由 SDK 自行追加 `/v1/messages`；把 `/v1` 写进 baseURL 会请求不存在的 `/v1/v1/messages`。网关的 Provider `base_url` 是上游地址，规则相反：可以带 `/v1`。
 
@@ -56,7 +57,7 @@ base64 图片、工具定义、工具结果及其余完整 JSON 请求体都计�
 
 路由按请求实际需要的输入模态过滤候选：文本、系统提示和工具要求 `text`，图片要求 `image`，图文混合请求要求同一 ChannelModel 对应的 ProviderModel 同时声明两者。过滤后在剩余候选内按权重选择；没有支持所需模态组合的路由时返回 400 `invalid_request_error`，不调用上游。请在 Provider 的供应商模型目录中准确配置 `input_modalities`，只修改逻辑模型名称或 ChannelModel 映射不会授予图片能力。所属 Provider 协议为 `anthropic_messages` 或 `openai_compatible` 的启用渠道均可参与本接口（见第 5 节）。
 
-为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。URL 图片、Batch、Files、温度、`tool_choice`、`metadata`、adaptive thinking、`output_config` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。未提供 `thinking` 或显式 disabled 时，`anthropic_messages` 上游请求仍携带 `thinking: {"type":"disabled"}`；enabled 时原样保留 `budget_tokens` 与 `display`。`openai_compatible` 不猜测厂商推理参数：enabled 或历史消息携带 thinking/redacted_thinking 时返回 400 `unsupported_thinking`，且不调用上游。混合协议候选不会自动降级，thinking 请求应使用只含 Anthropic Messages 渠道的路由。`/v1/chat/completions` 仍未注册。
+为兼容 DSH 等客户端，请求中的 `cache_control`、工具定义的 `eager_input_streaming` 和 `strict` 字段会被接受但不转发；网关当前不启用 Prompt 缓存或细粒度工具输入流。URL 图片、Batch、Files、温度、`tool_choice`、`metadata`、adaptive thinking、`output_config` 及其他 Anthropic 字段尚未纳入白名单，不会静默丢弃。`betas` 只接受上表列出的 DSH thinking beta，不表示网关已开放其他 Anthropic beta 能力。未提供 `thinking` 时，`anthropic_messages` 上游请求省略该字段并使用模型默认值；显式 disabled 时发送 `{"type":"disabled"}`；enabled 时原样保留 `budget_tokens` 与 `display`。`openai_compatible` 不猜测厂商推理参数：enabled 或历史消息携带 thinking/redacted_thinking 时返回 400 `unsupported_thinking`，且不调用上游。混合协议候选不会自动降级，thinking 请求应使用只含 Anthropic Messages 渠道的路由。`/v1/chat/completions` 仍未注册。
 
 非流式响应和 SSE `message_start.message.model` 均恢复为请求的逻辑模型名，不暴露实际上游模型名。Anthropic 上游响应内容块支持 `text`、`tool_use`、`thinking` 与 `redacted_thinking`；thinking 的 `signature` 和 redacted_thinking 的 `data` 会原样交给客户端，后续 assistant 历史也必须按原顺序原样回放。`stop_reason` 可为 `end_turn`、`max_tokens` 或 `tool_use`（Anthropic 上游也可能返回 `stop_sequence` 及透传的合法 `stop_sequence` 文本）。错误使用 Anthropic 风格 `{"type":"error","error":{"type":"...","message":"..."}}`，不复用管理 API 错误信封，也不透传上游错误正文。主要错误映射：
 
@@ -179,7 +180,7 @@ Web 用户控制台以 `/console/models` 为默认入口，提供已授权模型
 
 - URL：Base URL 以 `/v1` 结尾时固定追加 `messages`，否则追加 `/v1/messages`。例如 `https://api.deepseek.com/anthropic` 会请求 `https://api.deepseek.com/anthropic/v1/messages`。
 - 凭证与 Header：只注入所选渠道凭证的 `x-api-key` 和固定 `anthropic-version: 2023-06-01`，以及 `Content-Type: application/json`。
-- 请求：发送 `model`、`messages`（`text`、`image` base64 source、`tool_use`、`tool_result`、`thinking`、`redacted_thinking`）、可选 `system`、`max_tokens`、`stream` 和 `tools`（`input_schema`）。thinking 缺省或 disabled 时发送 `{"type":"disabled"}`；enabled 时发送原请求的 `budget_tokens` 与 `display`。不额外注入 `anthropic-beta`。
+- 请求：发送 `model`、`messages`（`text`、`image` base64 source、`tool_use`、`tool_result`、`thinking`、`redacted_thinking`）、可选 `system`、`max_tokens`、`stream` 和 `tools`（`input_schema`）。thinking 缺省时省略该字段，显式 disabled 时发送 `{"type":"disabled"}`；enabled 时发送原请求的 `budget_tokens` 与 `display`。
 - 非流式响应与 SSE：校验 `type=message`、`role=assistant`、非空 `id`/`model`、usage 必填字段；SSE 支持 `message_start`、text、thinking、redacted_thinking 与 tool_use 块的 start/delta/stop（`text_delta`、`thinking_delta`、`signature_delta` 与 `input_json_delta`）、`message_delta`、`message_stop` 和 `ping`。thinking start 的初始内容和签名会保留，redacted_thinking 的 `data` 必须非空；tool_use 块 start 的初始 `input` 必须为空对象或缺省。EOF 前未收到 `message_stop` 判为不完整流并失败处理，不伪造成功。
 
 ### 5.3 `openai_compatible` 上游（Chat Completions 转换）

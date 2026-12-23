@@ -94,6 +94,17 @@ pub(crate) struct MessagesRequest {
     pub(crate) tools: Vec<ToolInput>,
     #[serde(default)]
     pub(crate) thinking: Option<ThinkingInput>,
+    /// DSH sends this beta with Extended Thinking. Only
+    /// `interleaved-thinking-2025-05-14` is accepted; it is not forwarded.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) betas: Vec<AnthropicBetaInput>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) enum AnthropicBetaInput {
+    #[serde(rename = "interleaved-thinking-2025-05-14")]
+    InterleavedThinking,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -609,7 +620,8 @@ mod request_tests {
             ],
             "max_tokens":4096,
             "stream":true,
-            "thinking":{"type":"enabled","budget_tokens":3072,"display":"summarized"}
+            "thinking":{"type":"enabled","budget_tokens":3072,"display":"summarized"},
+            "betas":["interleaved-thinking-2025-05-14"]
         }))
         .expect("DSH high-thinking request");
         let command = request.try_into_command(2048).expect("command");
@@ -760,6 +772,12 @@ mod request_tests {
                 "messages":[{"role":"user","content":"hello"}],
                 "max_tokens":64,
                 "thinking":{"type":"adaptive"}
+            }),
+            serde_json::json!({
+                "model":"chat-default",
+                "messages":[{"role":"user","content":"hello"}],
+                "max_tokens":64,
+                "betas":["unsupported-beta"]
             }),
             serde_json::json!({
                 "model":"chat-default",
