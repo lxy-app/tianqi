@@ -1,14 +1,27 @@
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  DownOutlined,
   KeyOutlined,
+  LoadingOutlined,
   LogoutOutlined,
   MoonOutlined,
   PieChartOutlined,
   SunOutlined,
+  UserOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Button, Layout, Menu, Space, Typography } from 'antd';
+import {
+  App as AntdApp,
+  Avatar,
+  Button,
+  Dropdown,
+  Layout,
+  Menu,
+  Typography,
+} from 'antd';
+import type { MenuProps } from 'antd';
+import { useEffect } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { logout } from '../../features/auth/api';
 import { useSession } from '../../features/auth/session-context';
@@ -42,6 +55,10 @@ export function ConsoleLayout() {
   const { message } = AntdApp.useApp();
   const { user } = useSession();
   const { theme, toggleTheme } = useTheme();
+  useEffect(() => {
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [location.pathname]);
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: () => {
@@ -55,44 +72,50 @@ export function ConsoleLayout() {
   const selectedKey =
     navigationItems.find((item) => location.pathname.startsWith(item.key))
       ?.key ?? '';
+  const userEmail = user.email ?? '';
+  const displayName = user.display_name || userEmail || '当前用户';
+  const canOpenAdmin = user.roles.length > 0;
+  const accountMenuItems: MenuProps['items'] = [
+    ...(canOpenAdmin
+      ? [
+          {
+            key: 'admin',
+            icon: <ArrowLeftOutlined aria-hidden="true" />,
+            label: '返回管理后台',
+          },
+          { key: 'account-divider', type: 'divider' as const },
+        ]
+      : []),
+    {
+      key: 'logout',
+      icon: logoutMutation.isPending ? (
+        <LoadingOutlined aria-hidden="true" />
+      ) : (
+        <LogoutOutlined aria-hidden="true" />
+      ),
+      label: logoutMutation.isPending ? '正在退出登录…' : '退出登录',
+      danger: true,
+      disabled: logoutMutation.isPending,
+    },
+  ];
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Layout.Header
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 16,
-          height: 'auto',
-          minHeight: 72,
-          padding: '12px 24px',
-          borderBottom: '1px solid var(--tq-border)',
-          background: 'var(--tq-bg-container)',
-          lineHeight: 'normal',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flex: '0 0 auto',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <BrandMark />
-          <div>
-            <Typography.Title level={4} style={{ margin: 0 }}>
-              用户控制台
+    <Layout className="console-shell">
+      <Layout.Header className="console-header">
+        <div className="console-brand" aria-label="天启 AI 网关用户控制台">
+          <BrandMark className="console-brand__mark" size={36} />
+          <div className="console-brand__text">
+            <Typography.Title level={4} className="console-brand__title">
+              天启 AI 网关
             </Typography.Title>
-            <Typography.Text type="secondary">
-              {user.display_name || user.email}
-            </Typography.Text>
+            <Typography.Text type="secondary">用户控制台</Typography.Text>
           </div>
         </div>
         <Menu
           aria-label="用户控制台导航"
+          className="console-header__navigation"
           mode="horizontal"
+          disabledOverflow
           items={navigationItems.map((item) => ({
             ...item,
             'aria-label': item.label,
@@ -101,43 +124,67 @@ export function ConsoleLayout() {
           }))}
           selectedKeys={selectedKey ? [selectedKey] : []}
           onClick={({ key }) => navigate(key)}
-          style={{ flex: '1 1 360px', minWidth: 0, borderBottom: 'none' }}
         />
-        <Space wrap>
+        <div className="console-header__actions">
           <Button
             type="text"
+            className="console-header__icon-button"
             icon={theme === 'dark' ? <SunOutlined /> : <MoonOutlined />}
             aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
             title={theme === 'dark' ? '切换到浅色主题' : '切换到暗黑主题'}
             onClick={toggleTheme}
           />
-          {user.roles.length > 0 ? (
-            <Button
-              icon={<ArrowLeftOutlined />}
-              aria-label="返回管理后台"
-              onClick={() => navigate('/admin/overview')}
-            >
-              返回管理后台
-            </Button>
-          ) : null}
-          <Button
-            icon={<LogoutOutlined />}
-            aria-label="登出"
-            loading={logoutMutation.isPending}
-            onClick={() => logoutMutation.mutate()}
+          <Dropdown
+            menu={{
+              items: accountMenuItems,
+              onClick: ({ key }) => {
+                if (key === 'admin') navigate('/admin/overview');
+                if (key === 'logout') logoutMutation.mutate();
+              },
+            }}
+            trigger={['click']}
+            placement="bottomRight"
+            autoFocus
+            destroyOnHidden
+            disabled={logoutMutation.isPending}
           >
-            登出
-          </Button>
-        </Space>
+            <button
+              type="button"
+              className="console-header__identity"
+              aria-label="当前用户菜单"
+              aria-busy={logoutMutation.isPending}
+              aria-haspopup="menu"
+              disabled={logoutMutation.isPending}
+            >
+              <Avatar
+                className="console-header__avatar"
+                size={32}
+                icon={<UserOutlined />}
+              />
+              <span className="console-header__user">
+                <Typography.Text strong title={displayName}>
+                  {displayName}
+                </Typography.Text>
+                {userEmail ? (
+                  <Typography.Text
+                    className="console-header__user-email"
+                    type="secondary"
+                    title={userEmail}
+                  >
+                    {userEmail}
+                  </Typography.Text>
+                ) : null}
+              </span>
+              {logoutMutation.isPending ? (
+                <LoadingOutlined className="console-header__account-caret" />
+              ) : (
+                <DownOutlined className="console-header__account-caret" />
+              )}
+            </button>
+          </Dropdown>
+        </div>
       </Layout.Header>
-      <Layout.Content
-        style={{
-          width: '100%',
-          maxWidth: 1440,
-          margin: '0 auto',
-          padding: 24,
-        }}
-      >
+      <Layout.Content className="console-content">
         <Outlet />
       </Layout.Content>
     </Layout>
