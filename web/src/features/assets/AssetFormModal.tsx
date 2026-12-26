@@ -67,6 +67,12 @@ import type {
   RouteScopeKind,
 } from './routeScopeForm';
 import {
+  TOKEN_COUNT_HELP,
+  parseTokenCount,
+  tokenCountInputFromValue,
+  validateTokenCountInput,
+} from './tokenCountForm';
+import {
   useAssetQuery,
   useEnabledAssetsQuery,
   useEnabledChannelOptionsQuery,
@@ -119,7 +125,7 @@ interface CandidateFormValue {
 interface AssetFormValues extends RouteScopeFormValue {
   name: string;
   display_name: string;
-  max_context_tokens: number | null;
+  max_context_tokens: string;
   pricing: ModelPricingFormValue;
   provider_id: string;
   protocol: ProviderProtocol;
@@ -182,7 +188,7 @@ function emptyValues(): AssetFormValues {
   return {
     name: '',
     display_name: '',
-    max_context_tokens: null,
+    max_context_tokens: '',
     pricing: emptyModelPricing(),
     provider_id: '',
     protocol: 'openai_compatible',
@@ -230,7 +236,9 @@ function initialFormState(
   const definition = asset.definition;
   if (kind === 'model' && isModelDefinition(definition)) {
     values.display_name = definition.display_name ?? '';
-    values.max_context_tokens = definition.max_context_tokens;
+    values.max_context_tokens = tokenCountInputFromValue(
+      definition.max_context_tokens,
+    );
     values.pricing = modelPricingFromDefinition(definition.pricing);
   } else if (kind === 'provider' && isProviderDefinition(definition)) {
     values.display_name = definition.display_name ?? '';
@@ -317,9 +325,13 @@ function validateForm(
 
   if (kind === 'model') {
     errors.display_name = displayNameError(values.display_name);
-    errors.max_context_tokens = positiveIntegerError(
+    errors.max_context_tokens = validateTokenCountInput(
       values.max_context_tokens,
-      '最大上下文 Token 数',
+      {
+        required: '请输入最大上下文 Token 数。',
+        invalid: '最大上下文 Token 数必须为正整数。',
+        outOfRange: '最大上下文 Token 数不能超过 4294967295。',
+      },
     );
     errors.pricing = validateModelPricing(values.pricing);
   }
@@ -1090,7 +1102,10 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     setDiscoveryError(null);
   };
 
-  const applyDiscovery = (selected: Set<string>) => {
+  const applyDiscovery = (
+    selected: Set<string>,
+    discoveredItems: ModelDiscoveryResponse['items'],
+  ) => {
     if (!discoveryResult) return;
     if (
       !asset ||
@@ -1107,7 +1122,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
     }
     const merged = mergeDiscoveredChannelModels(
       values.channelModels,
-      discoveryResult.items,
+      discoveredItems,
       selected,
       channelProviderModels,
     );
@@ -1170,7 +1185,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
           body = {
             name: values.name.trim(),
             display_name: values.display_name.trim() || null,
-            max_context_tokens: values.max_context_tokens as number,
+            max_context_tokens: parseTokenCount(values.max_context_tokens) as number,
             max_request_bytes: MODEL_REQUEST_BYTES,
             pricing: modelPricingToRequest(values.pricing),
           };
@@ -1212,7 +1227,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
           body = {
             name: values.name.trim(),
             display_name: values.display_name.trim() || null,
-            max_context_tokens: values.max_context_tokens as number,
+            max_context_tokens: parseTokenCount(values.max_context_tokens) as number,
             max_request_bytes: MODEL_REQUEST_BYTES,
             pricing: modelPricingToRequest(values.pricing),
           };
@@ -1385,13 +1400,17 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                 validateStatus={
                   errors.max_context_tokens ? 'error' : undefined
                 }
-                help={errors.max_context_tokens}
+                help={errors.max_context_tokens ?? TOKEN_COUNT_HELP}
               >
-                <InputNumber
+                <Input
                   aria-label="最大上下文 Token 数"
                   value={values.max_context_tokens}
-                  onChange={(max_context_tokens) =>
-                    updateValues({ ...values, max_context_tokens })
+                  placeholder="例如 1M"
+                  onChange={(event) =>
+                    updateValues({
+                      ...values,
+                      max_context_tokens: event.target.value,
+                    })
                   }
                   style={{ width: '100%' }}
                 />
@@ -1712,7 +1731,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                   </Space>
                 </Flex>
                 <Typography.Text type="secondary">
-                  渠道模型只能绑定 Provider 目录中的模型；发现的新模型若元数据完整，会在保存渠道时同事务登记到当前 Provider。实际上游模型填写在每行。模型发现使用已保存且启用的 Channel、其当前 Provider 的协议/Base URL，以及与当前 Origin 匹配的启用凭证，不会发送未保存的 Provider 切换或 API Key；更新目录只修改本表单，保存后才生效。
+                   渠道模型只能绑定 Provider 目录中的模型；发现的新模型会在保存渠道时同事务登记到当前 Provider，元数据不足时可在弹窗中补填。实际上游模型填写在每行。模型发现使用已保存且启用的 Channel、其当前 Provider 的协议/Base URL，以及与当前 Origin 匹配的启用凭证，不会发送未保存的 Provider 切换或 API Key；更新目录只修改本表单，保存后才生效。
                 </Typography.Text>
                 {values.channelModels.length === 0 ? (
                   <Alert
@@ -1744,6 +1763,7 @@ function AssetFormModalSession(props: AssetFormModalProps) {
                 currentModels={values.channelModels.filter(
                   (model) => model.upstream_model !== '',
                 )}
+                providerModels={channelProviderModels ?? []}
                 onRetry={() => void startDiscovery()}
                 onCancel={closeDiscovery}
                 onApply={applyDiscovery}

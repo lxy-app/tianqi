@@ -1,0 +1,17 @@
+.git
+.gitignore
+.DS_Store
+.cargo-home
+.pnpm-store
+.env
+config.toml
+config.docker.toml
+coverage
+dev
+secrets
+target
+web/coverage
+web/dist
+web/node_modules
+*.log
+*.tsbuildinfo

@@ -230,6 +230,73 @@ sudo install -m 0755 target/release/tianqi-gateway /opt/tianqi/bin/tianqi-gatewa
 sudo cp -a web/dist/. /opt/tianqi/web/
 ```
 
+### 3.1 Docker 镜像
+
+根目录 `Dockerfile` 使用多阶段构建，提供两个独立运行目标：
+
+| 目标 | 内容 | 容器内地址 |
+|---|---|---|
+| `gateway`（默认） | release 网关二进制、CA 证书和健康检查工具；以 UID/GID `10001` 运行 | `0.0.0.0:9090`（由挂载配置决定） |
+| `web` | `web/dist` 与 Nginx 同源入口；使用非 root 的 `nginx-unprivileged` 基础镜像 | `0.0.0.0:8080` |
+
+构建镜像：
+
+```bash
+docker build --target gateway -t tianqi-gateway:local .
+docker build --target web -t tianqi-web:local .
+```
+
+镜像不包含 `config.toml`、数据库 URL、Dex client secret 或 Channel 主密钥。先按第 5 节准备生产配置和 secret 文件，并为容器调整以下配置：
+
+```toml
+[server]
+listen_addr = "0.0.0.0:9090"
+
+[database]
+url_file = "/run/secrets/tianqi-database-url"
+
+[auth]
+# issuer、client_id、public_origin、bootstrap_subject 等仍按实际环境填写。
+client_secret_file = "/run/secrets/dex-client-secret"
+# 填写 web 容器在 Docker 网络中的实际 IP；不能用 CIDR 或服务名。
+trusted_proxies = ["REPLACE_WITH_NGINX_CONTAINER_IP"]
+
+# 如需 Channel 凭证，另外挂载并配置：
+# [credentials]
+# master_key_file = "/run/secrets/tianqi-provider-master-key"
+```
+
+以下命令假设 `config.docker.toml` 和 `secrets/` 已存在且包含真实环境配置；挂载源必须使用已存在文件的绝对路径。示例只把 Nginx 的明文 HTTP 绑定到宿主机回环地址，外部仍应由 TLS Ingress/Nginx 提供 `auth.public_origin` 对应的 HTTPS 入口，不能把 8080 或 9090 直接暴露为生产明文服务。
+
+```bash
+docker network create tianqi
+
+docker run -d \
+  --name tianqi-gateway \
+  --network tianqi \
+  --network-alias gateway \
+  --restart unless-stopped \
+  --mount type=bind,src="$PWD/config.docker.toml",dst=/etc/tianqi/config.toml,readonly \
+  --mount type=bind,src="$PWD/secrets/database-url",dst=/run/secrets/tianqi-database-url,readonly \
+  --mount type=bind,src="$PWD/secrets/dex-client-secret",dst=/run/secrets/dex-client-secret,readonly \
+  tianqi-gateway:local
+
+docker run -d \
+  --name tianqi-web \
+  --network tianqi \
+  --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  tianqi-web:local
+```
+
+若使用 Docker 动态分配的 IP，首次启动时可暂时将 `trusted_proxies` 设为 `[]`，启动 web 后执行 `docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' tianqi-web` 获取地址，再写入配置并重启网关。生产验收前必须完成这一步；为空时网关不会信任 Nginx 传入的 `X-Forwarded-For`。有固定网络规划时，应改用预留子网和静态 web IP，避免容器重建后代理地址变化。
+
+如需 Channel 主密钥，为网关增加 `--mount type=bind,src="$PWD/secrets/tianqi-provider-master-key",dst=/run/secrets/tianqi-provider-master-key,readonly`。挂载的配置和 secret 文件必须可由容器内 UID/GID `10001` 读取，但不应放宽为全局可读；由 root 拥有并设置 `0640`、组 ID `10001` 是一种可选方式。若数据库 URL 引用了 PostgreSQL CA 等其他文件，也要按 URL 中的容器内路径另行挂载。
+
+`deploy/nginx.container.conf` 固定通过 `gateway:9090` 转发，因此网关容器必须加入同一用户自定义网络并具有 `gateway` 网络别名。该配置托管 SPA，同时转发认证、管理 API、文档、探针、`/v1/` 与 `/mcp/`；Messages SSE 已关闭代理响应缓冲。访问日志使用 `$uri`，不记录 URL 查询参数。若网关容器名称或端口发生变化，必须同步修改此配置，不能只修改 Docker 端口映射。
+
+两个目标都配置了基于 `/healthz` 的容器健康检查。网关启动仍会先连接 PostgreSQL、执行迁移、初始化 Dex Discovery 并加载完整资产快照，任何一步失败都会退出，不会以匿名或降级模式启动。`readyz` 的既有快照语义保持不变。
+
 ## 4. 配置生产 Dex
 
 ### 4.1 准备数据库

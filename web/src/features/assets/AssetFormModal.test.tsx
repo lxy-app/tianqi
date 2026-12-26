@@ -425,6 +425,50 @@ describe('AssetFormModal', () => {
     expect(createAssetMock).not.toHaveBeenCalled();
   });
 
+  it('validates required, format, and u32 bounds for friendly model context input', async () => {
+    const user = userEvent.setup();
+    const { onSuccess } = renderModal();
+    const input = screen.getByLabelText('最大上下文 Token 数');
+    expect(input).toHaveAttribute('placeholder', '例如 1M');
+    expect(
+      screen.getByText(
+        '支持十进制整数或 K/M 后缀（1K=1024，1M=1048576），例如 1M / 128K。',
+      ),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('模型 ID'), 'friendly-context');
+    await user.type(screen.getByLabelText('输入单价（每百万 Token）'), '2');
+    await user.type(screen.getByLabelText('输出单价（每百万 Token）'), '8');
+
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      await screen.findByText('请输入最大上下文 Token 数。'),
+    ).toBeInTheDocument();
+
+    await user.type(input, '1G');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      await screen.findByText('最大上下文 Token 数必须为正整数。'),
+    ).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, '4096M');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      await screen.findByText('最大上下文 Token 数不能超过 4294967295。'),
+    ).toBeInTheDocument();
+    expect(createAssetMock).not.toHaveBeenCalled();
+
+    await user.clear(input);
+    await user.type(input, ' 1M ');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(createAssetMock).toHaveBeenCalledWith(
+      'model',
+      expect.objectContaining({ max_context_tokens: 1_048_576 }),
+    );
+  });
+
   it('creates a model with its ID, display name, and exact numeric request body', async () => {
     const user = userEvent.setup();
     const { onClose, onSuccess } = renderModal();
@@ -581,8 +625,17 @@ describe('AssetFormModal', () => {
     );
     await user.click(screen.getByRole('button', { name: '添加模型' }));
     await user.type(screen.getByLabelText('上游模型 ID 1'), 'k3.1-pro');
-    await user.type(screen.getByLabelText('上下文窗口 1'), '32000');
-    await user.type(screen.getByLabelText('最大输出 token 1'), '8000');
+    const contextInput = screen.getByLabelText('上下文窗口 1');
+    const outputInput = screen.getByLabelText('最大输出 token 1');
+    expect(contextInput).toHaveAttribute('placeholder', '例如 1M');
+    expect(outputInput).toHaveAttribute('placeholder', '例如 128K');
+    expect(
+      screen.getAllByText(
+        '支持十进制整数或 K/M 后缀（1K=1024，1M=1048576），例如 1M / 128K。',
+      ),
+    ).toHaveLength(2);
+    await user.type(contextInput, '1M');
+    await user.type(outputInput, '128K');
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
 
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
@@ -595,8 +648,8 @@ describe('AssetFormModal', () => {
         {
           upstream_model: 'k3.1-pro',
           display_name: null,
-          max_context_tokens: 32_000,
-          max_output_tokens: 8_000,
+          max_context_tokens: 1_048_576,
+          max_output_tokens: 131_072,
           input_modalities: ['text'],
           reasoning: null,
         },
@@ -604,6 +657,53 @@ describe('AssetFormModal', () => {
     });
     const body = createAssetMock.mock.calls[0][1];
     expect(body).not.toHaveProperty('api_key');
+  }, 30_000);
+
+  it('validates provider catalog token formats, u32 limits, and output bounds', async () => {
+    const user = userEvent.setup();
+    renderModal({ kind: 'provider' });
+
+    await user.type(screen.getByLabelText('Provider ID'), 'token-bounds');
+    await user.type(
+      screen.getByLabelText('固定 Base URL'),
+      'https://provider.example.com',
+    );
+    await user.click(screen.getByRole('button', { name: '添加模型' }));
+    await user.type(screen.getByLabelText('上游模型 ID 1'), 'bounded-model');
+
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      (await screen.findAllByText('请输入上下文窗口。')).length,
+    ).toBeGreaterThan(0);
+    expect(
+      (await screen.findAllByText('请输入最大输出 token 数。')).length,
+    ).toBeGreaterThan(0);
+
+    const contextInput = screen.getByLabelText('上下文窗口 1');
+    const outputInput = screen.getByLabelText('最大输出 token 1');
+    await user.type(contextInput, '128K');
+    await user.type(outputInput, '1M');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      (await screen.findAllByText('最大输出不能超过上下文窗口。')).length,
+    ).toBeGreaterThan(0);
+
+    await user.clear(outputInput);
+    await user.type(outputInput, '4096M');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      (await screen.findAllByText('最大输出不能超过 4294967295。')).length,
+    ).toBeGreaterThan(0);
+
+    await user.clear(contextInput);
+    await user.type(contextInput, '1.5M');
+    await user.clear(outputInput);
+    await user.type(outputInput, '1K');
+    await user.click(screen.getByRole('button', { name: '保存并生效' }));
+    expect(
+      (await screen.findAllByText('上下文窗口必须为正整数。')).length,
+    ).toBeGreaterThan(0);
+    expect(createAssetMock).not.toHaveBeenCalled();
   }, 30_000);
 
   it('edits provider connection without requesting or displaying credentials', async () => {
@@ -1035,7 +1135,7 @@ describe('AssetFormModal', () => {
     expect(discoverChannelModelsMock).not.toHaveBeenCalled();
   });
 
-  it('discovers models through the saved channel and skips incomplete Provider metadata', async () => {
+  it('discovers models through the saved channel and completes missing Provider metadata', async () => {
     const user = userEvent.setup();
     const providerModels = [
       providerModel({
@@ -1089,17 +1189,40 @@ describe('AssetFormModal', () => {
 
     expect(updateAssetMock).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/目录已更新：新增 1 个、保留 0 个、移除 0 个/),
+      await within(discoveryDialog).findByText(
+        '请填写正整数上下文窗口。',
+      ),
     ).toBeInTheDocument();
-    expect(screen.getByText(/有 1 个发现项未加入/)).toBeInTheDocument();
+    expect(screen.queryByText(/目录已更新：/)).not.toBeInTheDocument();
+
+    await user.type(
+      within(discoveryDialog).getByLabelText(
+        'uncataloged-model 上下文窗口',
+      ),
+      '32768',
+    );
+    await user.click(
+      within(discoveryDialog).getByRole('button', { name: '更新目录' }),
+    );
+
+    expect(
+      await screen.findByText(/目录已更新：新增 2 个、保留 0 个、移除 0 个/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 个新模型将在保存时登记到 Provider 目录/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/发现项未加入/)).not.toBeInTheDocument();
     expect(
       screen.getByRole('group', { name: '渠道模型第 1 行' }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole('group', { name: '渠道模型第 2 行' }),
-    ).not.toBeInTheDocument();
+      screen.getByRole('group', { name: '渠道模型第 2 行' }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText('实际上游模型 1')).toHaveValue(
       'discovered-chat',
+    );
+    expect(screen.getByLabelText('实际上游模型 2')).toHaveValue(
+      'uncataloged-model',
     );
     expect(
       screen.getByLabelText('渠道模型 Provider 模型 1').closest('.ant-select'),
@@ -1107,7 +1230,8 @@ describe('AssetFormModal', () => {
 
     await user.click(screen.getByRole('button', { name: '保存并生效' }));
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-    expect(updateAssetMock).toHaveBeenCalledWith('channel', channel.id, {
+    const body = updateAssetMock.mock.calls[0][2];
+    expect(body).toMatchObject({
       provider_id: 'provider-a',
       account_label: 'team-a',
       plan_label: 'coding-plan',
@@ -1117,8 +1241,26 @@ describe('AssetFormModal', () => {
           upstream_model: 'discovered-chat',
           disabled: false,
         },
+        {
+          upstream_model: 'uncataloged-model',
+          disabled: false,
+        },
+      ],
+      provider_model_additions: [
+        {
+          upstream_model: 'uncataloged-model',
+          max_context_tokens: 32_768,
+          max_output_tokens: 4096,
+          input_modalities: ['text'],
+        },
       ],
     });
+    if (!('models' in body) || !('provider_model_additions' in body)) {
+      throw new Error('Expected a channel update with Provider additions');
+    }
+    expect(body.models[1].provider_model_id).toBe(
+      body.provider_model_additions?.[0].provider_model_id,
+    );
   }, 30_000);
 
   it('adds a newly discovered Provider model together with the retained channel model', async () => {

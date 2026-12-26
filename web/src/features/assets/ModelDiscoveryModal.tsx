@@ -6,8 +6,10 @@ import {
   Empty,
   Flex,
   Input,
+  InputNumber,
   Listy,
   Modal,
+  Select,
   Space,
   Spin,
   Tag,
@@ -18,8 +20,10 @@ import type {
   InputModality,
   ModelDiscoveryItem,
   ModelDiscoveryResponse,
+  ProviderModel,
   ReasoningLevel,
 } from './types';
+import { MAX_TOKEN_COUNT } from './tokenCountForm';
 
 export interface DiscoveryCurrentModel {
   upstream_model: string;
@@ -36,9 +40,16 @@ export interface ModelDiscoveryModalProps {
   result: ModelDiscoveryResponse | null;
   error: unknown | null;
   currentModels: DiscoveryCurrentModel[];
+  providerModels: ProviderModel[];
   onRetry: () => void;
   onCancel: () => void;
-  onApply: (selected: Set<string>) => void;
+  onApply: (selected: Set<string>, items: ModelDiscoveryItem[]) => void;
+}
+
+interface DiscoveryMetadataDraft {
+  max_context_tokens: number | null;
+  max_output_tokens: number | null;
+  input_modalities: InputModality[];
 }
 
 function selectedBaseline(currentModels: DiscoveryCurrentModel[]) {
@@ -82,19 +93,66 @@ function modelSummary(model: DiscoveryCurrentModel) {
   return [context, output, modalities, reasoning].filter(Boolean).join(' · ');
 }
 
+function metadataDraft(model: ModelDiscoveryItem): DiscoveryMetadataDraft {
+  return {
+    max_context_tokens: model.max_context_tokens ?? null,
+    max_output_tokens: model.max_output_tokens ?? null,
+    input_modalities: [...model.input_modalities],
+  };
+}
+
+function metadataValidationError(draft: DiscoveryMetadataDraft) {
+  if (
+    draft.max_context_tokens == null ||
+    !Number.isInteger(draft.max_context_tokens) ||
+    draft.max_context_tokens <= 0
+  ) {
+    return '请填写正整数上下文窗口。';
+  }
+  if (draft.max_context_tokens > MAX_TOKEN_COUNT) {
+    return '上下文窗口不能超过 4294967295。';
+  }
+  if (
+    draft.max_output_tokens == null ||
+    !Number.isInteger(draft.max_output_tokens) ||
+    draft.max_output_tokens <= 0
+  ) {
+    return '请填写正整数最大输出。';
+  }
+  if (draft.max_output_tokens > MAX_TOKEN_COUNT) {
+    return '最大输出不能超过 4294967295。';
+  }
+  if (draft.max_output_tokens > draft.max_context_tokens) {
+    return '最大输出不能超过上下文窗口。';
+  }
+  if (draft.input_modalities.length === 0) {
+    return '请至少选择一种输入类型。';
+  }
+  return null;
+}
+
 interface ModelChoiceRowProps {
   model: ModelDiscoveryItem;
   existing: boolean;
   checked: boolean;
+  metadataRequired: boolean;
+  metadata: DiscoveryMetadataDraft;
+  showMetadataError: boolean;
   onChange: (checked: boolean) => void;
+  onMetadataChange: (patch: Partial<DiscoveryMetadataDraft>) => void;
 }
 
 function ModelChoiceRow({
   model,
   existing,
   checked,
+  metadataRequired,
+  metadata,
+  showMetadataError,
   onChange,
+  onMetadataChange,
 }: ModelChoiceRowProps) {
+  const metadataError = metadataValidationError(metadata);
   return (
     <div>
       <div className="full-width">
@@ -106,6 +164,9 @@ function ModelChoiceRow({
             <Typography.Text strong>{model.upstream_model}</Typography.Text>
           </Checkbox>
           {existing ? <Tag color="blue">已加入</Tag> : null}
+          {!existing && metadataRequired ? (
+            <Tag color="orange">需补充参数</Tag>
+          ) : null}
         </Flex>
         <Space orientation="vertical" size={2} className="full-width">
           {model.display_name ? (
@@ -115,6 +176,55 @@ function ModelChoiceRow({
             {modelSummary(model)}
           </Typography.Text>
         </Space>
+        {checked && metadataRequired ? (
+          <Space
+            orientation="vertical"
+            size={6}
+            style={{ marginTop: 12, paddingInlineStart: 24 }}
+          >
+            <Flex gap="small" wrap>
+              <InputNumber
+                aria-label={`${model.upstream_model} 上下文窗口`}
+                min={1}
+                precision={0}
+                placeholder="上下文窗口"
+                value={metadata.max_context_tokens}
+                onChange={(value) =>
+                  onMetadataChange({ max_context_tokens: value })
+                }
+              />
+              <InputNumber
+                aria-label={`${model.upstream_model} 最大输出`}
+                min={1}
+                precision={0}
+                placeholder="最大输出"
+                value={metadata.max_output_tokens}
+                onChange={(value) =>
+                  onMetadataChange({ max_output_tokens: value })
+                }
+              />
+              <Select
+                aria-label={`${model.upstream_model} 输入类型`}
+                mode="multiple"
+                placeholder="输入类型"
+                style={{ minWidth: 180 }}
+                value={metadata.input_modalities}
+                options={[
+                  { value: 'text', label: '文本' },
+                  { value: 'image', label: '图片' },
+                ]}
+                onChange={(inputModalities: InputModality[]) =>
+                  onMetadataChange({ input_modalities: inputModalities })
+                }
+              />
+            </Flex>
+            {showMetadataError && metadataError ? (
+              <Typography.Text type="danger">
+                {metadataError}
+              </Typography.Text>
+            ) : null}
+          </Space>
+        ) : null}
       </div>
     </div>
   );
@@ -162,6 +272,7 @@ function OpenedModelDiscoveryModal({
   result,
   error,
   currentModels,
+  providerModels,
   onRetry,
   onCancel,
   onApply,
@@ -171,12 +282,18 @@ function OpenedModelDiscoveryModal({
   );
   const [query, setQuery] = useState('');
   const [previousResult, setPreviousResult] = useState(result);
+  const [metadataDrafts, setMetadataDrafts] = useState<
+    Record<string, DiscoveryMetadataDraft>
+  >({});
+  const [metadataValidated, setMetadataValidated] = useState(false);
 
   // Reset during rendering so a refreshed result never paints with stale choices.
   if (previousResult !== result) {
     setPreviousResult(result);
     setSelected(selectedBaseline(currentModels));
     setQuery('');
+    setMetadataDrafts({});
+    setMetadataValidated(false);
   }
 
   const hasError = error !== null && error !== undefined;
@@ -187,6 +304,13 @@ function OpenedModelDiscoveryModal({
   const discoveredIds = new Set(
     discoveredItems.map((model) => model.upstream_model),
   );
+  const providerUpstreamIds = new Set(
+    providerModels.map((model) => model.upstream_model),
+  );
+  const requiresMetadata = (model: ModelDiscoveryItem) =>
+    !currentIds.has(model.upstream_model) &&
+    !providerUpstreamIds.has(model.upstream_model) &&
+    metadataValidationError(metadataDraft(model)) !== null;
   const missingModels = uniqueByUpstream(currentModels).filter(
     (model) => !discoveredIds.has(model.upstream_model),
   );
@@ -205,6 +329,9 @@ function OpenedModelDiscoveryModal({
     (model) => !selected.has(model.upstream_model),
   ).length;
   const exceedsLimit = selected.size > 500;
+  const selectedMetadataRequiredCount = discoveredItems.filter(
+    (model) => selected.has(model.upstream_model) && requiresMetadata(model),
+  ).length;
   const canApply =
     result !== null && !loading && !hasError && !exceedsLimit;
 
@@ -225,6 +352,31 @@ function OpenedModelDiscoveryModal({
     });
   };
 
+  const applySelection = () => {
+    const hasInvalidMetadata = discoveredItems.some((model) => {
+      if (!selected.has(model.upstream_model) || !requiresMetadata(model)) {
+        return false;
+      }
+      const draft = metadataDrafts[model.upstream_model] ?? metadataDraft(model);
+      return metadataValidationError(draft) !== null;
+    });
+    if (hasInvalidMetadata) {
+      setMetadataValidated(true);
+      return;
+    }
+    const completedItems = discoveredItems.map((model) => {
+      const draft = metadataDrafts[model.upstream_model];
+      return draft
+        ? {
+            ...model,
+            ...draft,
+            input_modalities: [...draft.input_modalities],
+          }
+        : model;
+    });
+    onApply(new Set(selected), completedItems);
+  };
+
   return (
     <Modal
       open
@@ -240,7 +392,7 @@ function OpenedModelDiscoveryModal({
           <Button
             type="primary"
             disabled={!canApply}
-            onClick={() => onApply(new Set(selected))}
+            onClick={applySelection}
           >
             更新目录
           </Button>
@@ -286,6 +438,14 @@ function OpenedModelDiscoveryModal({
               description={`当前已选 ${selected.size} 个，请取消部分模型后再更新目录。`}
             />
           ) : null}
+          {selectedMetadataRequiredCount > 0 ? (
+            <Alert
+              type="info"
+              showIcon
+              title="请补充新模型参数"
+              description={`有 ${selectedMetadataRequiredCount} 个已选模型尚未登记到 Provider，且上游未返回完整参数。填写上下文窗口、最大输出和输入类型后才能加入目录。`}
+            />
+          ) : null}
 
           <Flex align="center" justify="space-between" wrap gap="small">
             <Input.Search
@@ -324,8 +484,23 @@ function OpenedModelDiscoveryModal({
                   model={model}
                   existing={currentIds.has(model.upstream_model)}
                   checked={selected.has(model.upstream_model)}
+                  metadataRequired={requiresMetadata(model)}
+                  metadata={
+                    metadataDrafts[model.upstream_model] ?? metadataDraft(model)
+                  }
+                  showMetadataError={metadataValidated}
                   onChange={(checked) =>
                     toggleModel(model.upstream_model, checked)
+                  }
+                  onMetadataChange={(patch) =>
+                    setMetadataDrafts((current) => ({
+                      ...current,
+                      [model.upstream_model]: {
+                        ...(current[model.upstream_model] ??
+                          metadataDraft(model)),
+                        ...patch,
+                      },
+                    }))
                   }
                 />
               )}

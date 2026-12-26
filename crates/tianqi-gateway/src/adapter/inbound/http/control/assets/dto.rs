@@ -1,7 +1,13 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Deserializer, Serialize};
-use utoipa::{IntoParams, ToSchema};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use utoipa::{
+    IntoParams, PartialSchema, ToSchema,
+    openapi::{
+        KnownFormat, ObjectBuilder, OneOfBuilder, RefOr, Schema, SchemaFormat,
+        schema::{SchemaType, Type},
+    },
+};
 use uuid::Uuid;
 
 use super::super::dto::{PricingDto, format_timestamp};
@@ -143,6 +149,107 @@ impl From<ReasoningLevelKey> for ReasoningLevelKeyDto {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum TokenCountInput {
+    Integer(u32),
+    HumanReadable(String),
+}
+
+impl PartialSchema for TokenCountInput {
+    fn schema() -> RefOr<Schema> {
+        OneOfBuilder::new()
+            .description(Some(
+                "Positive token count as an integer or a string with a binary K/M suffix, such as 128K or 1M",
+            ))
+            .item(
+                ObjectBuilder::new()
+                    .schema_type(SchemaType::Type(Type::Integer))
+                    .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int32)))
+                    .minimum(Some(1)),
+            )
+            .item(
+                ObjectBuilder::new()
+                    .schema_type(SchemaType::Type(Type::String))
+                    .pattern(Some("^\\s*[0-9]+[kKmM]?\\s*$")),
+            )
+            .into()
+    }
+}
+
+impl ToSchema for TokenCountInput {}
+
+fn deserialize_token_count<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match TokenCountInput::deserialize(deserializer)? {
+        TokenCountInput::Integer(value) => Ok(value),
+        TokenCountInput::HumanReadable(value) => {
+            parse_token_count(&value).map_err(de::Error::custom)
+        }
+    }
+}
+
+fn parse_token_count(value: &str) -> Result<u32, &'static str> {
+    const INVALID: &str = "expected a token count integer or a string such as \"128K\" or \"1M\"";
+    const OVERFLOW: &str = "token count exceeds the maximum supported value of 4294967295";
+
+    let value = value.trim();
+    let (digits, multiplier) = match value.as_bytes().last() {
+        Some(b'k' | b'K') => (&value[..value.len() - 1], 1024_u64),
+        Some(b'm' | b'M') => (&value[..value.len() - 1], 1024_u64 * 1024),
+        _ => (value, 1),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(INVALID);
+    }
+    let base = digits.parse::<u64>().map_err(|_| OVERFLOW)?;
+    let tokens = base.checked_mul(multiplier).ok_or(OVERFLOW)?;
+    u32::try_from(tokens).map_err(|_| OVERFLOW)
+}
+
+#[cfg(test)]
+mod token_count_tests {
+    use super::parse_token_count;
+
+    #[test]
+    fn parses_plain_and_binary_suffixed_counts_without_overflow() {
+        for (input, expected) in [
+            ("131072", 131_072),
+            ("128K", 131_072),
+            (" 128k ", 131_072),
+            ("1M", 1_048_576),
+            (" 1m ", 1_048_576),
+            ("4294967295", u32::MAX),
+            ("4095M", 4_293_918_720),
+        ] {
+            assert_eq!(parse_token_count(input), Ok(expected), "input: {input}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_and_out_of_range_counts() {
+        for input in [
+            "",
+            "K",
+            "1.5M",
+            "1 M",
+            "1G",
+            "-1K",
+            "+1K",
+            "1_000",
+            "１２８K",
+            "4294967296",
+            "4194304K",
+            "4096M",
+            "999999999999999999999999M",
+        ] {
+            assert!(parse_token_count(input).is_err(), "input: {input}");
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateModelRequest {
@@ -150,7 +257,8 @@ pub(crate) struct CreateModelRequest {
     #[serde(default)]
     tenant_id: Option<Uuid>,
     display_name: Option<String>,
-    #[schema(minimum = 1)]
+    #[serde(deserialize_with = "deserialize_token_count")]
+    #[schema(value_type = TokenCountInput, minimum = 1)]
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
     max_request_bytes: u32,
@@ -162,7 +270,8 @@ pub(crate) struct CreateModelRequest {
 pub(crate) struct UpdateModelRequest {
     name: String,
     display_name: Option<String>,
-    #[schema(minimum = 1)]
+    #[serde(deserialize_with = "deserialize_token_count")]
+    #[schema(value_type = TokenCountInput, minimum = 1)]
     max_context_tokens: u32,
     #[schema(minimum = 1, maximum = 4194304)]
     max_request_bytes: u32,
@@ -189,9 +298,11 @@ pub(crate) struct ProviderModelRequest {
     provider_model_id: Option<Uuid>,
     upstream_model: String,
     display_name: Option<String>,
-    #[schema(minimum = 1)]
+    #[serde(deserialize_with = "deserialize_token_count")]
+    #[schema(value_type = TokenCountInput, minimum = 1)]
     max_context_tokens: u32,
-    #[schema(minimum = 1)]
+    #[serde(deserialize_with = "deserialize_token_count")]
+    #[schema(value_type = TokenCountInput, minimum = 1)]
     max_output_tokens: u32,
     input_modalities: Vec<InputModalityDto>,
     reasoning: Option<ProviderModelReasoningRequest>,

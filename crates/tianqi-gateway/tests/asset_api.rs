@@ -249,6 +249,96 @@ fn channel_request(channel: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn human_readable_token_counts_are_normalized_by_asset_apis() {
+    let (state, token) = authenticated_asset_state(&["platform_admin"]).await;
+    let app = build_router(state);
+
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/models",
+        &token,
+        json!({
+            "name": "friendly-model",
+            "max_context_tokens": " 1m ",
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let model = json_body(response).await;
+    assert_eq!(
+        model["asset"]["definition"]["max_context_tokens"],
+        1_048_576
+    );
+    let model_id = model["asset"]["id"].as_str().expect("model ID");
+    let response = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/admin/v1/models/{model_id}"),
+        Some(&token),
+        Some(json!({
+            "name": "friendly-model",
+            "max_context_tokens": "64K",
+            "max_request_bytes": 1048576,
+            "pricing": model_pricing()
+        })),
+        true,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await["asset"]["definition"]["max_context_tokens"],
+        65_536
+    );
+
+    let response = mutate(
+        app.clone(),
+        "/api/admin/v1/providers",
+        &token,
+        json!({
+            "name": "friendly-provider",
+            "protocol": "anthropic_messages",
+            "base_url": "https://channel.example.com",
+            "models": [{
+                "upstream_model": "friendly-upstream",
+                "max_context_tokens": "1M",
+                "max_output_tokens": "128K",
+                "input_modalities": ["text"]
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let provider = json_body(response).await;
+    assert_eq!(
+        provider["asset"]["definition"]["models"][0]["max_context_tokens"],
+        1_048_576
+    );
+    assert_eq!(
+        provider["asset"]["definition"]["models"][0]["max_output_tokens"],
+        131_072
+    );
+
+    for invalid in ["1.5M", "1G", "4194304K", ""] {
+        let response = mutate(
+            app.clone(),
+            "/api/admin/v1/models",
+            &token,
+            json!({
+                "name": "invalid-friendly-model",
+                "max_context_tokens": invalid,
+                "max_request_bytes": 1048576,
+                "pricing": model_pricing()
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["error"]["code"], "invalid_body");
+    }
+}
+
+#[tokio::test]
 async fn asset_reads_and_writes_keep_existing_auth_and_csrf_boundaries() {
     let (state, token) = authenticated_asset_state(&["viewer"]).await;
     let app = build_router(state);
@@ -1012,8 +1102,8 @@ async fn channel_update_atomically_registers_discovered_provider_models() {
             "provider_model_id": pro_provider_model_id,
             "upstream_model": "deepseek-v4-pro",
             "display_name": "DeepSeek-V4-Pro",
-            "max_context_tokens": 1048576,
-            "max_output_tokens": 393216,
+            "max_context_tokens": "1M",
+            "max_output_tokens": "384K",
             "input_modalities": ["text"],
             "reasoning": {
                 "levels": [
@@ -1084,6 +1174,14 @@ async fn channel_update_atomically_registers_discovered_provider_models() {
     assert_eq!(
         provider["definition"]["models"][1]["upstream_model"],
         "deepseek-v4-pro"
+    );
+    assert_eq!(
+        provider["definition"]["models"][1]["max_context_tokens"],
+        1_048_576
+    );
+    assert_eq!(
+        provider["definition"]["models"][1]["max_output_tokens"],
+        393_216
     );
     assert_eq!(provider["definition"]["models"][1]["position"], 1);
     refresh_asset_snapshot(&state).await;

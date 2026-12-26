@@ -52,6 +52,7 @@ function renderDialog(overrides: Partial<ModelDiscoveryModalProps> = {}) {
     result: discoveryResult([]),
     error: null,
     currentModels: [],
+    providerModels: [],
     onRetry,
     onCancel,
     onApply,
@@ -183,6 +184,80 @@ describe('ModelDiscoveryModal', () => {
     expect(screen.getByRole('checkbox', { name: 'existing' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'second-new' })).not.toBeChecked();
     expect(screen.getByText('已选 1 / 当前结果 2')).toBeInTheDocument();
+  });
+
+  it('collects missing Provider metadata instead of silently dropping a selection', async () => {
+    const user = userEvent.setup();
+    const { onApply } = renderDialog({
+      result: discoveryResult([
+        discoveredModel('k3.1-pro', {
+          max_context_tokens: null,
+          max_output_tokens: null,
+        }),
+      ]),
+    });
+
+    await user.click(screen.getByRole('checkbox', { name: 'k3.1-pro' }));
+    await user.click(screen.getByRole('button', { name: '更新目录' }));
+
+    expect(onApply).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('请填写正整数上下文窗口。'),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText('k3.1-pro 上下文窗口'),
+      '262144',
+    );
+    await user.type(
+      screen.getByLabelText('k3.1-pro 最大输出'),
+      '32768',
+    );
+    await user.click(screen.getByRole('button', { name: '更新目录' }));
+
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect([...onApply.mock.calls[0][0]]).toEqual(['k3.1-pro']);
+    expect(onApply.mock.calls[0][1]).toEqual([
+      expect.objectContaining({
+        upstream_model: 'k3.1-pro',
+        max_context_tokens: 262_144,
+        max_output_tokens: 32_768,
+        input_modalities: ['text'],
+      }),
+    ]);
+  });
+
+  it('rejects manually entered discovery limits outside the u32 range', async () => {
+    const user = userEvent.setup();
+    const { onApply } = renderDialog({
+      result: discoveryResult([
+        discoveredModel('large-model', {
+          max_context_tokens: null,
+          max_output_tokens: null,
+        }),
+      ]),
+    });
+
+    await user.click(screen.getByRole('checkbox', { name: 'large-model' }));
+    const context = screen.getByLabelText('large-model 上下文窗口');
+    const output = screen.getByLabelText('large-model 最大输出');
+
+    await user.type(context, '4294967296');
+    await user.type(output, '1');
+    await user.click(screen.getByRole('button', { name: '更新目录' }));
+    expect(
+      screen.getByText('上下文窗口不能超过 4294967295。'),
+    ).toBeInTheDocument();
+
+    await user.clear(context);
+    await user.type(context, '1048576');
+    await user.clear(output);
+    await user.type(output, '4294967296');
+    await user.click(screen.getByRole('button', { name: '更新目录' }));
+    expect(
+      screen.getByText('最大输出不能超过 4294967295。'),
+    ).toBeInTheDocument();
+    expect(onApply).not.toHaveBeenCalled();
   });
 
   it('shows loading, failure and truncation states without an empty success', async () => {

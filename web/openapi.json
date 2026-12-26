@@ -9192,9 +9192,7 @@
             ]
           },
           "max_context_tokens": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
+            "$ref": "#/components/schemas/TokenCountInput"
           },
           "max_request_bytes": {
             "type": "integer",
@@ -10400,14 +10398,10 @@
             }
           },
           "max_context_tokens": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
+            "$ref": "#/components/schemas/TokenCountInput"
           },
           "max_output_tokens": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
+            "$ref": "#/components/schemas/TokenCountInput"
           },
           "provider_model_id": {
             "type": [
@@ -11146,6 +11140,20 @@
           }
         ]
       },
+      "TokenCountInput": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          {
+            "type": "string",
+            "pattern": "^\\s*[0-9]+[kKmM]?\\s*$"
+          }
+        ],
+        "description": "Positive token count as an integer or a string with a binary K/M suffix, such as 128K or 1M"
+      },
       "TokenUsageResponse": {
         "type": "object",
         "properties": {
@@ -11485,9 +11493,7 @@
             ]
           },
           "max_context_tokens": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 1
+            "$ref": "#/components/schemas/TokenCountInput"
           },
           "max_request_bytes": {
             "type": "integer",

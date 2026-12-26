@@ -420,7 +420,7 @@ POST     /api/admin/v1/channels/{id}/credentials/{credential_id}/disable
 - 渠道 API 维护 `provider_id`、账号/套餐标签和 ChannelModel 映射，不接受协议或 Base URL；路由候选保存 `channel_id + channel_model_id`，并要求引用对象启用且一致。
 - 渠道更新可以修改 `provider_id`；切换时允许保留 `channel_model_id` 并重绑目标 Provider 的 `provider_model_id`，未切换时已有绑定不可修改。`upstream_model`、禁用状态和排序可按规则修改。
 - 凭证列表只返回 `id`、`channel_id`、`label`、`disabled_at`、`origin`、`created_at`、`updated_at`，不回显秘密；创建和轮换的 `api_key` 只写，禁用接口无请求体且重复调用幂等。当前没有重新启用凭证接口。
-- 模型发现入口仍是渠道维度，但连接读取该 Channel 当前 Provider 的唯一协议/Base URL，凭证仍来自该 Channel；请求不接受任意 URL、Key、Header、方法或路径。ChannelModel 必须绑定 Provider 当前目录中的 `provider_model_id`；管理后台对元数据完整的新发现项生成目录身份，并在 Channel 保存时通过 `provider_model_additions` 与渠道模型同事务追加到 Provider，元数据不足的项明确跳过。
+- 模型发现入口仍是渠道维度，但连接读取该 Channel 当前 Provider 的唯一协议/Base URL，凭证仍来自该 Channel；请求不接受任意 URL、Key、Header、方法或路径。ChannelModel 必须绑定 Provider 当前目录中的 `provider_model_id`；管理后台对元数据完整的新发现项生成目录身份，并在 Channel 保存时通过 `provider_model_additions` 与渠道模型同事务追加到 Provider。元数据不足时可由管理员在发现弹窗中补填，未补齐或校验未通过的项不会加入，不编造模型限额。
 - 旧 `/api/admin/v1/providers/{id}/model-discovery` 已移除，Provider/Channel 拆分是已发生的管理 API 破坏性变更；不存在旧 Provider 写接口与新渠道写接口并存的双写实现。
 
 管理写操作和模型发现仍仅 `platform_admin`，资产读操作和凭证列表允许任一管理角色；进入执行后的成功/失败结果写入 `channel.model_discovery` 审计，渠道不存在、已禁用、限流或初始存储读取失败会在执行审计前直接返回。管理后台 `/admin/assets` 提供渠道标签页、渠道表单/详情、渠道模型编辑、凭证卡片和路由级联；凭证卡片只显示标签、状态、绑定 Origin 与更新时间，API Key 只写，写按钮按角色展示且服务端授权仍为最终边界。

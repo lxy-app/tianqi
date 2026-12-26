@@ -1517,8 +1517,7 @@ export interface components {
         };
         CreateModelRequest: {
             display_name?: string | null;
-            /** Format: int32 */
-            max_context_tokens: number;
+            max_context_tokens: components["schemas"]["TokenCountInput"];
             /** Format: int32 */
             max_request_bytes: number;
             name: string;
@@ -1821,10 +1820,8 @@ export interface components {
         ProviderModelRequest: {
             display_name?: string | null;
             input_modalities: components["schemas"]["InputModalityDto"][];
-            /** Format: int32 */
-            max_context_tokens: number;
-            /** Format: int32 */
-            max_output_tokens: number;
+            max_context_tokens: components["schemas"]["TokenCountInput"];
+            max_output_tokens: components["schemas"]["TokenCountInput"];
             /** Format: uuid */
             provider_model_id?: string | null;
             reasoning?: components["schemas"]["ProviderModelReasoningRequest"] | null;
@@ -2017,6 +2014,8 @@ export interface components {
             /** @enum {string} */
             type: "enabled";
         };
+        /** @description Positive token count as an integer or a string with a binary K/M suffix, such as 128K or 1M */
+        TokenCountInput: number | string;
         TokenUsageResponse: {
             /** Format: int64 */
             cache_creation_input_tokens?: number | null;
@@ -2105,8 +2104,7 @@ export interface components {
         };
         UpdateModelRequest: {
             display_name?: string | null;
-            /** Format: int32 */
-            max_context_tokens: number;
+            max_context_tokens: components["schemas"]["TokenCountInput"];
             /** Format: int32 */
             max_request_bytes: number;
             name: string;

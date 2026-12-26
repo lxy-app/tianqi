@@ -151,6 +151,27 @@ fn exported_document_matches_the_runtime_contract() {
         assert!(properties.contains_key(property));
     }
 
+    let token_count = &exported["components"]["schemas"]["TokenCountInput"];
+    assert_eq!(token_count["oneOf"][0]["type"], "integer");
+    assert_eq!(token_count["oneOf"][0]["minimum"], 1);
+    assert_eq!(token_count["oneOf"][1]["type"], "string");
+    for (schema, field) in [
+        ("CreateModelRequest", "max_context_tokens"),
+        ("UpdateModelRequest", "max_context_tokens"),
+        ("ProviderModelRequest", "max_context_tokens"),
+        ("ProviderModelRequest", "max_output_tokens"),
+    ] {
+        assert_eq!(
+            exported["components"]["schemas"][schema]["properties"][field]["$ref"],
+            "#/components/schemas/TokenCountInput"
+        );
+    }
+    assert_eq!(
+        exported["components"]["schemas"]["ProviderModelResponse"]["properties"]["max_context_tokens"]
+            ["type"],
+        "integer"
+    );
+
     let mut operation_ids = std::collections::BTreeSet::new();
     for path_item in exported["paths"].as_object().expect("paths").values() {
         for operation in path_item.as_object().expect("path item").values() {

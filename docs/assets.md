@@ -42,6 +42,8 @@
 
 更新请求不接受 `version`、`source_state` 等版本字段；带有未知字段的请求返回 `400 invalid_body`。只有模型 ID 可以通过更新修改：模型更新请求必须携带 `name`，改名与定义替换在同一事务提交，同租户内重名返回 `409 asset_name_conflict`，审计额外记录 `previous_name`；旧 ID 立即失效且不保留别名，路由和用户组授权按资产 UUID 引用，不受改名影响。Provider、Channel 和 Route 的更新请求不接受 `name`。模型创建和更新接受可选 `display_name`（模型名称）。Provider 创建和更新包含 `protocol`、`base_url` 与模型目录；Channel 只包含 `provider_id`、账号/套餐标签和渠道模型，不再接受自己的 `protocol`、`base_url`。Route 创建接受可选 `group_id` 与 `priority`，缺省表示默认路由；更新组路由必须显式携带作用域，缺失字段不能静默改成默认路由，显式 `group_id=null` 才表示默认作用域。Route 列表支持 `model_id`、`group_id` 过滤并返回作用域摘要；Route 详情返回 `group_id`、`route_group_name` 和 `priority`。Provider 和渠道的 `models` 分别是供应商模型目录和渠道模型目录：创建时省略等同空目录，更新时必填，传 `[]` 表示清空。Channel 更新另可携带 `provider_model_additions`，用于把本次发现的新模型与渠道目录在同一事务中保存；省略时保持原行为。Provider 和模型列表额外返回当前显示名称或模型名称，不展开目录。
 
+逻辑模型的 `max_context_tokens`、Provider 模型的 `max_context_tokens` / `max_output_tokens`（包括 Channel 更新的 `provider_model_additions`）继续接受 JSON 正整数，也接受十进制整数字符串或带 `K` / `M` 后缀的字符串。后缀按二进制换算：`K = 1024`、`M = 1024²`，例如 `"1M"` 保存为 `1048576`、`"128K"` 保存为 `131072`；大小写和前后空格不影响解析。小数、其他后缀及超过 `u32` 上限的值返回 `400 invalid_body`，零及上下文/输出关系仍由既有资产规则校验。所有响应始终返回转换后的 JSON 整数。
+
 渠道模型的 `channel_model_id` 在渠道内稳定：创建时省略由服务端分配；更新时省略会按 `provider_model_id` 保留已有 ID，显式提供不属于该渠道的 ID 会返回冲突。未切换 Provider 时，已有 ID 不能改变其 `provider_model_id`；切换 Provider 时则必须重绑，并继续保留原 `channel_model_id`，使现有路由候选无需改写。两种情况下都可以修改 `upstream_model`、启用/禁用状态和排列顺序，但被启用路由引用的模型不能删除或禁用。渠道模型实际出站使用的是自身的 `upstream_model`，不是 Provider 目录中的默认值。
 
 `GET /api/admin/v1/asset-snapshot` 返回**当前进程**的快照修订号（仅用于本实例刷新/对账状态，不是资产版本）、最近成功全量对账时间、最大陈旧阈值和健康状态；它不是多节点集中注册表。
@@ -60,7 +62,7 @@ POST /api/admin/v1/channels/{id}/model-discovery
 - 共享客户端禁代理和重定向，并在连接时返回经过 DNS/IP 策略校验的地址。发现具有进程内并发/频率限制、总超时、每页响应大小、页数和 500 条上限；上游 401/403、超时、不支持与损坏响应均返回明确错误，不伪装为空列表。
 - 成功响应包含 `channel_id`、`protocol`、`items`、`truncated` 和 `fetched_at`；进入执行后的成功/失败结果写入 `channel.model_discovery` 审计。渠道不存在、已禁用、限流或初始存储读取失败会在执行审计前直接返回。
 - 发现接口只把清洗后的模型与可选元数据返回给调用方，本身不写资产、不创建逻辑模型或路由；管理后台渠道表单可把发现结果合并到本地渠道模型，保存后才生效，上游也可继续全手动登记。
-- ChannelModel 必须绑定 Provider 目录中的 `provider_model_id`。发现结果未登记但上下文、最大输出和输入类型元数据完整时，管理后台会生成新的稳定 `provider_model_id`，并通过 Channel 更新请求的可选 `provider_model_additions` 随渠道保存；应用在同一事务内先追加 Provider 目录、再更新 Channel，任一引用校验或写入失败会整体回滚。每个 addition 必须被本次 Channel `models` 引用；该字段只允许追加，不能删除或替换已有 Provider 模型，也不会借渠道保存重新启用已禁用的 Provider。相同身份与定义的重复保存按 no-op 幂等处理，身份相同但元数据不同仍拒绝。元数据不足的发现项会明确跳过，不编造模型限额。
+- ChannelModel 必须绑定 Provider 目录中的 `provider_model_id`。发现结果未登记但上下文、最大输出和输入类型元数据完整时，管理后台会生成新的稳定 `provider_model_id`，并通过 Channel 更新请求的可选 `provider_model_additions` 随渠道保存；应用在同一事务内先追加 Provider 目录、再更新 Channel，任一引用校验或写入失败会整体回滚。每个 addition 必须被本次 Channel `models` 引用；该字段只允许追加，不能删除或替换已有 Provider 模型，也不会借渠道保存重新启用已禁用的 Provider。相同身份与定义的重复保存按 no-op 幂等处理，身份相同但元数据不同仍拒绝。上游未返回完整元数据的新发现项可由管理员在弹窗中补填正整数上下文、最大输出和输入类型，校验通过后再加入；未补齐或仍非法的项不会加入，不编造模型限额。
 
 ### 渠道凭证 API
 

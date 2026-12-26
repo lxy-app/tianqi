@@ -13,7 +13,6 @@ import {
   Flex,
   Form,
   Input,
-  InputNumber,
   Select,
   Space,
   Switch,
@@ -28,6 +27,7 @@ import type {
   ProviderModelFormErrors,
   ProviderModelFormValue,
 } from './providerModelCatalogForm';
+import { TOKEN_COUNT_HELP, parseTokenCount } from './tokenCountForm';
 
 const MAX_PROVIDER_MODELS = 500;
 const MAX_REASONING_LEVELS = 8;
@@ -64,8 +64,8 @@ function emptyProviderModel(): ProviderModelFormValue {
     key: formKey('provider-model'),
     upstream_model: '',
     display_name: '',
-    max_context_tokens: null,
-    max_output_tokens: null,
+    max_context_tokens: '',
+    max_output_tokens: '',
     input_modalities: ['text'],
     reasoning_enabled: false,
     reasoning_levels: [emptyReasoningLevel()],
@@ -73,11 +73,15 @@ function emptyProviderModel(): ProviderModelFormValue {
 }
 
 function modelSummary(model: ProviderModelFormValue) {
-  const context = model.max_context_tokens;
-  const output = model.max_output_tokens;
+  const context = tokenSummary(
+    model.max_context_tokens,
+    '上下文未填',
+    '上下文',
+  );
+  const output = tokenSummary(model.max_output_tokens, '输出未填', '输出');
   const parts = [
-    context == null ? '上下文未填' : `${context.toLocaleString('zh-CN')} 上下文`,
-    output == null ? '输出未填' : `${output.toLocaleString('zh-CN')} 输出`,
+    context,
+    output,
     model.input_modalities.length > 0
       ? model.input_modalities
           .map((modality) => (modality === 'text' ? '文本' : '图片'))
@@ -85,6 +89,14 @@ function modelSummary(model: ProviderModelFormValue) {
       : '输入类型未填',
   ];
   return parts.join(' · ');
+}
+
+function tokenSummary(value: string, emptyText: string, unit: string) {
+  const trimmed = value.trim();
+  if (!trimmed) return emptyText;
+  const parsed = parseTokenCount(value);
+  const display = parsed !== null ? parsed.toLocaleString('zh-CN') : trimmed;
+  return `${display} ${unit}`;
 }
 
 function firstModelError(errors?: ProviderModelFieldErrors) {
@@ -344,18 +356,16 @@ export function ProviderModelCatalog({
                         validateStatus={
                           modelErrors?.max_context_tokens ? 'error' : undefined
                         }
-                        help={modelErrors?.max_context_tokens}
+                        help={modelErrors?.max_context_tokens ?? TOKEN_COUNT_HELP}
                         className="provider-model-field"
                       >
-                        <InputNumber
+                        <Input
                           aria-label={`上下文窗口 ${index + 1}`}
-                          min={1}
-                          precision={0}
                           value={model.max_context_tokens}
-                          placeholder="例如 1048576"
-                          onChange={(value) =>
+                          placeholder="例如 1M"
+                          onChange={(event) =>
                             updateModel(model.key, {
-                              max_context_tokens: value,
+                              max_context_tokens: event.target.value,
                             })
                           }
                           style={{ width: '100%' }}
@@ -367,18 +377,16 @@ export function ProviderModelCatalog({
                         validateStatus={
                           modelErrors?.max_output_tokens ? 'error' : undefined
                         }
-                        help={modelErrors?.max_output_tokens}
+                        help={modelErrors?.max_output_tokens ?? TOKEN_COUNT_HELP}
                         className="provider-model-field"
                       >
-                        <InputNumber
+                        <Input
                           aria-label={`最大输出 token ${index + 1}`}
-                          min={1}
-                          precision={0}
                           value={model.max_output_tokens}
-                          placeholder="例如 131072"
-                          onChange={(value) =>
+                          placeholder="例如 128K"
+                          onChange={(event) =>
                             updateModel(model.key, {
-                              max_output_tokens: value,
+                              max_output_tokens: event.target.value,
                             })
                           }
                           style={{ width: '100%' }}

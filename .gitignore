@@ -1,6 +1,8 @@
 target/
 /.cargo-home/
 /config.toml
+/config.docker.toml
+/secrets/
 /web/node_modules/
 /web/dist/
 /web/coverage/
